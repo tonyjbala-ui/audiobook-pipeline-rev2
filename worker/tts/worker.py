@@ -310,6 +310,7 @@ class TTSWorker:
                 job_id = job["job_id"]
                 # Check if job is already complete (idempotency for at-least-once delivery)
                 try:
+                    claim_token = job.get("_claim_token")
                     response = self.http.get(
                         f"{self.coordinator_url}/jobs/{job_id}",
                         headers=self._headers(),
@@ -322,6 +323,8 @@ class TTSWorker:
                         self.ack_job(job)
                         continue
                     job = job_data
+                    if claim_token:
+                        job["_claim_token"] = claim_token
                 except Exception as e:
                     logger.warning("Could not check job status: %s", e)
                 self.heartbeat(job_id)

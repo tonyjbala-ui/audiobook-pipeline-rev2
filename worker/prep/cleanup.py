@@ -11,10 +11,9 @@ try:
 except ImportError:
     _dict = None
 
-from worker.prep import bookio_old as bookio
 from worker.prep import dicts
 from worker.prep import pageparts
-from worker.prep import pdftext_old as pdftext
+from worker.prep import pdftext
 from worker.prep import structure
 
 WORD_RE = re.compile(r"[A-Za-z]+(?:'[A-Za-z]+)?")
@@ -150,7 +149,7 @@ def unit_lines(unit, title, heading, first_unit, notes, running=(), start_line=0
             if i > last_body:
                 notes.append(("caption-removed", where, "all-capitals line '%s' below the text (picture caption or label)" % ln.strip()))
                 continue
-            spoken = bookio.title_case(" ".join(ln.split()))
+            spoken = pageparts.title_case(" ".join(ln.split()))
             notes.append(("heading-kept", where, "all-capitals line above the text kept as a section heading: '%s' -> '%s'" % (ln.strip(), spoken)))
             ln = " " * (len(ln) - len(ln.lstrip())) + spoken
         g = geom[i] if i < len(geom) else None
