@@ -1,8 +1,8 @@
-httpx
-redis
-pyyaml
-pymupdf
-pillow
-isbnlib
-pytesseract
-pyspellchecker
+httpx==0.29.0
+redis==8.2.0
+pyyaml==6.0.4
+pymupdf==1.26.7
+pillow==13.0.0
+isbnlib==3.10.14
+pytesseract==0.3.13
+pyspellchecker==0.9.1

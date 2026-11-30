@@ -1,4 +1,4 @@
-httpx
-redis
-pyyaml
-docker
+httpx==0.29.0
+redis==8.2.0
+pyyaml==6.0.4
+docker==7.2.0

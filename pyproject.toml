@@ -1,0 +1,19 @@
+[project]
+name = "audiobook-pipeline"
+version = "0.0.0"
+description = "Distributed audiobook preparation and TTS pipeline"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+pythonpath = [".", "recipe"]
+testpaths = ["cli", "coordinator", "recipe", "supervisor", "tests", "worker"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+src = [".", "recipe"]
+
+[tool.ruff.lint]
+# Phase 0 baseline: keep the existing tree green. Broader style rules can
+# be adopted in a later pass once the suite is in CI.
+select = ["E9", "F63", "F7", "F82"]
