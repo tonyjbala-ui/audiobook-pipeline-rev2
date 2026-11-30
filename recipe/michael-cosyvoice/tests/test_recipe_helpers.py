@@ -1,41 +1,27 @@
 """Unit tests for pure helpers in run.py (no torch/cosyvoice required)."""
 
-import sys
 import pathlib
 
-# Make run.py importable without installing the recipe package, and the
-# system annotation module (recipe/common) importable the same way the
-# recipe image does it (PYTHONPATH=<recipe root> -> common.annotation).
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent))
+from common.testing import load_recipe_run
 
-# Suite-order isolation: another recipe's tests may have already cached
-# a module named "run" — purge it so THIS recipe's run.py is imported.
-sys.modules.pop("run", None)
-
-from run import (
-    chunk_text,
-    normalize_for_comparison,
-    validate_annotation,
-    first_annotation_mismatch,
-    style_base,
-    synthesis_mode,
-    zero_shot_prompt_text,
-    CAPABILITIES_PATH,
-    SYSTEM_PROMPT,
-    ENDOFPROMPT,
-    engine_flags,
-    parallel_workers,
-    chapter_filename,
-    output_layout,
-    SYSTEM_PROMPT,
-    ENDOFPROMPT,
+run = load_recipe_run(
+    pathlib.Path(__file__).resolve().parent.parent / "run.py",
+    "michael_cosyvoice_run",
 )
-
-# Bind the module object at collection time — a plain `import run`
-# inside a test body would resolve through sys.modules to whichever
-# recipe's run.py was imported last (suite-order trap).
-import run  # noqa: E402,F811
+chunk_text = run.chunk_text
+normalize_for_comparison = run.normalize_for_comparison
+validate_annotation = run.validate_annotation
+first_annotation_mismatch = run.first_annotation_mismatch
+style_base = run.style_base
+synthesis_mode = run.synthesis_mode
+zero_shot_prompt_text = run.zero_shot_prompt_text
+CAPABILITIES_PATH = run.CAPABILITIES_PATH
+SYSTEM_PROMPT = run.SYSTEM_PROMPT
+ENDOFPROMPT = run.ENDOFPROMPT
+engine_flags = run.engine_flags
+parallel_workers = run.parallel_workers
+chapter_filename = run.chapter_filename
+output_layout = run.output_layout
 
 
 def test_chunk_text_short():

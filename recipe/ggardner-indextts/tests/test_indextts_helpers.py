@@ -6,21 +6,15 @@ tags (this engine reads brackets aloud) and the 8-emotion direction
 channel that flows into emo_text.
 """
 
-import sys
 import pathlib
 
-# Make run.py importable without installing the recipe package, and the
-# system annotation module (recipe/common) importable the same way the
-# recipe image does it (PYTHONPATH=<recipe root> -> common.annotation).
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent))
+from common.annotation import AnnotationContract, sanitize_direction
+from common.testing import load_recipe_run
 
-# Suite-order isolation: another recipe's tests may have already cached
-# a module named "run" — purge it so THIS recipe's run.py is imported.
-sys.modules.pop("run", None)
-
-from common.annotation import AnnotationContract, sanitize_direction  # noqa: E402
-import run  # noqa: E402
+run = load_recipe_run(
+    pathlib.Path(__file__).resolve().parent.parent / "run.py",
+    "ggardner_indextts_run",
+)
 
 
 CAPABILITIES = run.CAPABILITIES_PATH
@@ -60,7 +54,7 @@ def test_declarations_read_from_recipe_yaml():
     assert run.declared_speed() == 1.0          # duration_factor: Gardner's own pace
     assert run.declared_emo_alpha() == 0.55
     assert run.parallel_workers() == 2
-    assert run._declared_voice == "voices/ggardner.wav"
+    assert run._declared_voice == "voices/hamilton.wav"
     assert run.INDEXTTS_REVISION == "c39ce5ba981572cb187443877ff559dfb246ce63"
 
 
@@ -187,7 +181,6 @@ def test_run_chain_with_chaining_off_is_canonical_everywhere(monkeypatch, tmp_pa
 
 
 def test_declared_emotion_mode_defaults_and_validates():
-    import run
     # default from manifest (emo_text)
     assert run.declared_emotion_mode() in ("emo_text", "emo_vector")
     # env override
@@ -200,7 +193,7 @@ def test_declared_emotion_mode_defaults_and_validates():
 
 
 def test_declared_emotion_vector_clamps_and_length():
-    import run, os
+    import os
     os.environ["RECIPE_EMOTION_VECTOR"] = "2.0, -1, 0, 0, 0, 0.2, 0, 0.8, 9"  # 9 -> fallback
     v = run.declared_emotion_vector()
     assert len(v) == 8

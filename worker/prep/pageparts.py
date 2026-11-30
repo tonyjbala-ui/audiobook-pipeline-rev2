@@ -25,6 +25,15 @@ def similar(a, b):
     return SequenceMatcher(None, norm(a), norm(b)).ratio()
 
 
+def title_case(text):
+    small = {"a", "an", "and", "as", "at", "but", "by", "for", "in", "of", "on", "or", "the", "to"}
+    words = text.lower().split()
+    out = []
+    for i, w in enumerate(words):
+        out.append(w if (w in small and 0 < i < len(words) - 1) else w[:1].upper() + w[1:])
+    return " ".join(out)
+
+
 def _mostly_upper(text):
     letters = [c for c in text if c.isalpha()]
     return (not letters) or sum(c.isupper() for c in letters) / len(letters) > 0.7

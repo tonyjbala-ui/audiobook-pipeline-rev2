@@ -4,27 +4,21 @@ Pure inputs only — no torch, no engine. The silence scan and tail cut
 are deterministic, so synthetic waveforms pin them down exactly.
 """
 
-import sys
 import pathlib
 
-# Same import bootstrap as test_recipe_helpers.py: recipe root for `run`,
-# recipe/ parent for `common.annotation` (run.py imports it at top).
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent))
+from common.testing import load_recipe_run
 
-# Suite-order isolation: another recipe's tests may have already cached
-# a module named "run" — purge it so THIS recipe's run.py is imported.
-sys.modules.pop("run", None)
-
-from run import (  # noqa: E402
-    priming_enabled,
-    prime_selection,
-    priming_tail_ms,
-    prime_tail_slice,
-    silence_gaps,
-    split_sentences,
-    window_rms_db,
+_run = load_recipe_run(
+    pathlib.Path(__file__).resolve().parent.parent / "run.py",
+    "michael_cosyvoice_run",
 )
+priming_enabled = _run.priming_enabled
+prime_selection = _run.prime_selection
+priming_tail_ms = _run.priming_tail_ms
+prime_tail_slice = _run.prime_tail_slice
+silence_gaps = _run.silence_gaps
+split_sentences = _run.split_sentences
+window_rms_db = _run.window_rms_db
 
 
 def _speech(seconds: float, sr: int, amp: float = 0.3) -> list[float]:
