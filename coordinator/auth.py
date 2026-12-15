@@ -117,6 +117,9 @@ def get_principal(request: Request, conn: Connection = Depends(get_conn)) -> Pri
         scopes=NODE_SCOPES,
     )
     request.state.principal = principal
+    # #99: node control-plane traffic (heartbeat/claim/register/presign) is
+    # high-frequency and unattributed; the audit middleware skips it.
+    request.state.skip_audit = True
     return principal
 
 

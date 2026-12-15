@@ -10,6 +10,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+from coordinator.audit import AuditMiddleware
 from coordinator.config import Settings, load_settings
 from coordinator.db.postgres import apply_schema, make_pool
 from coordinator.errors import ApiError
@@ -69,6 +70,7 @@ def create_app(settings: Settings) -> FastAPI:
             pool.close()
 
     app = FastAPI(lifespan=lifespan)
+    app.add_middleware(AuditMiddleware)
     app.include_router(health.router)
     app.include_router(nodes.router, prefix="/api/v1/nodes")
     app.include_router(workers.router, prefix="/api/v1/workers")
