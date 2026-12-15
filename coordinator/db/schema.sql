@@ -108,3 +108,84 @@ CREATE INDEX IF NOT EXISTS job_claims_lease_idx ON job_claims (lease_expires_at)
 
 INSERT INTO schema_version (version) VALUES (1) ON CONFLICT DO NOTHING;
 INSERT INTO schema_version (version) VALUES (2) ON CONFLICT DO NOTHING;
+
+-- #99 identity core: principals, roles, bindings, tokens, audit_log.
+CREATE TABLE IF NOT EXISTS principals (
+    principal_id uuid PRIMARY KEY,
+    kind         text NOT NULL CHECK (kind IN ('human','service','user')),
+    display_name text NOT NULL DEFAULT '',
+    status       text NOT NULL DEFAULT 'active',
+    created_at   timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS roles (
+    name text PRIMARY KEY
+);
+
+CREATE TABLE IF NOT EXISTS role_scopes (
+    role  text NOT NULL REFERENCES roles(name),
+    scope text NOT NULL,
+    PRIMARY KEY (role, scope)
+);
+
+CREATE TABLE IF NOT EXISTS bindings (
+    binding_id   uuid PRIMARY KEY,
+    principal_id uuid NOT NULL REFERENCES principals(principal_id) ON DELETE CASCADE,
+    role         text NOT NULL REFERENCES roles(name),
+    scope_kind   text NOT NULL DEFAULT 'instance' CHECK (scope_kind IN ('instance','channel','fleet')),
+    scope_id     uuid,
+    granted_at   timestamptz NOT NULL DEFAULT now(),
+    expires_at   timestamptz,
+    revoked_at   timestamptz
+);
+
+CREATE TABLE IF NOT EXISTS tokens (
+    token_id     uuid PRIMARY KEY,
+    principal_id uuid NOT NULL REFERENCES principals(principal_id) ON DELETE CASCADE,
+    label        text NOT NULL DEFAULT '',
+    key_hash     text NOT NULL UNIQUE,
+    attenuation  text[],
+    expires_at   timestamptz,
+    revoked_at   timestamptz,
+    last_used_at timestamptz,
+    created_at   timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS audit_log (
+    id           bigserial PRIMARY KEY,
+    ts           timestamptz NOT NULL DEFAULT now(),
+    principal_id uuid,
+    roles        text[],
+    action       text NOT NULL,
+    target_type  text,
+    target_id    text,
+    outcome      text NOT NULL CHECK (outcome IN ('allowed','denied','error')),
+    status_code  int,
+    request_id   uuid NOT NULL,
+    source_ip    text
+);
+
+-- #99 attribution columns. The legacy owner text stays for back-compat;
+-- owner_id is the new stable reference. Historical rows backfill lazily.
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS owner_id uuid REFERENCES principals(principal_id);
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS customer_id text;
+CREATE INDEX IF NOT EXISTS jobs_owner_id_idx ON jobs (owner_id);
+CREATE INDEX IF NOT EXISTS jobs_customer_id_idx ON jobs (customer_id);
+ALTER TABLE uploads ADD COLUMN IF NOT EXISTS owner_id uuid REFERENCES principals(principal_id);
+CREATE INDEX IF NOT EXISTS uploads_owner_id_idx ON uploads (owner_id);
+
+-- Seeded roles and their scopes (static, additive). #189 splits admin/operator.
+INSERT INTO roles (name) VALUES ('admin'), ('operator'), ('agent'), ('user')
+    ON CONFLICT (name) DO NOTHING;
+INSERT INTO role_scopes (role, scope) VALUES
+    ('admin',    'admin:all'),
+    ('admin',    'jobs:write'), ('admin', 'jobs:read'), ('admin', 'artifacts:read'),
+    ('admin',    'jobs:pin'), ('admin', 'telemetry:read:instance'),
+    ('operator', 'admin:all'),
+    ('operator', 'jobs:write'), ('operator', 'jobs:read'), ('operator', 'artifacts:read'),
+    ('operator', 'jobs:pin'), ('operator', 'telemetry:read:instance'),
+    ('agent',    'jobs:write'), ('agent', 'jobs:read'), ('agent', 'artifacts:read'),
+    ('user',     'jobs:write'), ('user', 'jobs:read'), ('user', 'artifacts:read')
+    ON CONFLICT (role, scope) DO NOTHING;
+
+INSERT INTO schema_version (version) VALUES (3) ON CONFLICT DO NOTHING;

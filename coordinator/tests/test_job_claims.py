@@ -438,7 +438,7 @@ def test_progress_with_valid_token_succeeds(app, sql):
 def test_node_cannot_read_job(app, sql):
     s = _setup_claimed_prep(app)
     response = app.get(f"/api/v1/jobs/{s['job_id']}", headers=_node_headers(s["key"]))
-    assert response.status_code == 401, response.text
+    assert response.status_code == 403, response.text
 
 
 def test_heartbeat_renews_active_claim_lease(app, sql):

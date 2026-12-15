@@ -1,14 +1,16 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from fastapi import Depends, Request
 from psycopg import Connection
 
+from coordinator.clock import utcnow
 from coordinator.errors import ApiError
 from coordinator.services.rules import hash_key
 
-# #106: two preseeded principals. The operator key holds every scope; the
-# preshared agent key holds only the three agent scopes below. Node keys stay
-# on the worker control plane and carry no API scopes.
+# #99: a scope is the capability atom. Roles bundle scopes; a binding grants a
+# role to a principal within a scope; tokens are the credentials a principal
+# presents. The two preseeded principals (operator, agent) are seeded from
+# config at startup and resolve through the same path as any minted principal.
 JOBS_WRITE = "jobs:write"
 JOBS_READ = "jobs:read"
 ARTIFACTS_READ = "artifacts:read"
@@ -17,9 +19,9 @@ ADMIN_ALL = "admin:all"
 # this scope — a customer pin is a targeted-DoS primitive and a bypass burns
 # GPU outside configured hours.
 PIN_JOBS = "jobs:pin"
+# Reserved for the surface-split slice (gated ops /health); no route uses it yet.
+TELEMETRY_READ_INSTANCE = "telemetry:read:instance"
 
-ALL_SCOPES = frozenset({JOBS_WRITE, JOBS_READ, ARTIFACTS_READ, ADMIN_ALL, PIN_JOBS})
-AGENT_SCOPES = frozenset({JOBS_WRITE, JOBS_READ, ARTIFACTS_READ})
 NODE_SCOPES = frozenset()
 
 
@@ -27,8 +29,10 @@ NODE_SCOPES = frozenset()
 class Principal:
     name: str
     key_class: str
+    principal_id: str | None = None
     node_id: str | None = None
-    scopes: frozenset[str] = NODE_SCOPES
+    roles: frozenset[str] = field(default_factory=frozenset)
+    scopes: frozenset[str] = field(default_factory=frozenset)
 
 
 def get_conn(request: Request):
@@ -52,13 +56,49 @@ def _bearer(request: Request) -> str:
 def get_principal(request: Request, conn: Connection = Depends(get_conn)) -> Principal:
     token = _bearer(request)
     digest = hash_key(token)
-    operator_hashes = request.app.state.operator_hashes
-    for operator_hash in operator_hashes:
-        if _digest_match(digest, operator_hash):
-            return Principal(name="operator", key_class="operator", scopes=ALL_SCOPES)
-    for agent_hash in getattr(request.app.state, "agent_hashes", ()):
-        if _digest_match(digest, agent_hash):
-            return Principal(name="agent", key_class="agent", scopes=AGENT_SCOPES)
+    row = conn.execute(
+        """
+        SELECT t.principal_id, p.kind, p.display_name, p.status,
+               t.attenuation, t.expires_at, t.revoked_at,
+               COALESCE(array_agg(DISTINCT r.scope) FILTER (
+                   WHERE b.revoked_at IS NULL
+                     AND (b.expires_at IS NULL OR b.expires_at > now())
+               ), '{}') AS scopes,
+               COALESCE(array_agg(DISTINCT b.role) FILTER (
+                   WHERE b.revoked_at IS NULL
+                     AND (b.expires_at IS NULL OR b.expires_at > now())
+               ), '{}') AS roles
+        FROM tokens t
+        JOIN principals p ON p.principal_id = t.principal_id
+        LEFT JOIN bindings b ON b.principal_id = p.principal_id
+        LEFT JOIN role_scopes r ON r.role = b.role
+        WHERE t.key_hash = %s
+        GROUP BY t.principal_id, p.kind, p.display_name, p.status,
+                 t.attenuation, t.expires_at, t.revoked_at
+        """,
+        (digest,),
+    ).fetchone()
+    if row is not None:
+        if row["status"] != "active":
+            raise ApiError(401, "unauthorized", "principal is disabled")
+        if row["revoked_at"] is not None:
+            raise ApiError(401, "unauthorized", "token revoked")
+        if row["expires_at"] is not None and row["expires_at"] <= utcnow():
+            raise ApiError(401, "unauthorized", "token expired")
+        scopes = frozenset(row["scopes"] or ())
+        if row["attenuation"]:
+            # Attenuation is intersection-only: it can shrink the role's scopes,
+            # never expand them, never resurrect a scope the role lost.
+            scopes &= frozenset(row["attenuation"])
+        principal = Principal(
+            name=row["display_name"] or str(row["principal_id"]),
+            key_class=row["kind"],
+            principal_id=str(row["principal_id"]),
+            roles=frozenset(row["roles"] or ()),
+            scopes=scopes,
+        )
+        request.state.principal = principal
+        return principal
     row = conn.execute(
         """
         SELECT node_id
@@ -70,28 +110,26 @@ def get_principal(request: Request, conn: Connection = Depends(get_conn)) -> Pri
     ).fetchone()
     if row is None:
         raise ApiError(401, "unauthorized", "missing or invalid API key")
-    return Principal(
+    principal = Principal(
         name=f"node:{row['node_id']}",
         key_class="node",
         node_id=row["node_id"],
         scopes=NODE_SCOPES,
     )
-
-
-def _digest_match(left: str, right: str) -> bool:
-    import hmac
-
-    return hmac.compare_digest(left, right)
+    request.state.principal = principal
+    return principal
 
 
 def require_scope(scope: str):
-    """FastAPI dependency: the resolved principal must carry ``scope``."""
+    """FastAPI dependency: the resolved principal must carry ``scope``.
+
+    A valid credential without the scope is 403, not 401 — the principal is
+    authenticated, just not authorized.
+    """
 
     def _require(principal: Principal = Depends(get_principal)) -> Principal:
         if scope not in principal.scopes:
-            # Keep the pre-#106 status for a key that lacks the capability:
-            # callers saw 401 on these routes before scopes were introduced.
-            raise ApiError(401, "unauthorized", f"missing scope: {scope}")
+            raise ApiError(403, "forbidden", f"missing scope: {scope}")
         return principal
 
     return _require
@@ -99,7 +137,7 @@ def require_scope(scope: str):
 
 def require_operator(principal: Principal = Depends(get_principal)) -> Principal:
     if ADMIN_ALL not in principal.scopes:
-        raise ApiError(401, "unauthorized", "operator key required")
+        raise ApiError(403, "forbidden", "operator key required")
     return principal
 
 

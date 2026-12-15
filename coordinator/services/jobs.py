@@ -14,7 +14,7 @@ from psycopg.types.json import Json
 
 import os
 
-from coordinator.auth import Principal
+from coordinator.auth import ADMIN_ALL, Principal
 from coordinator.clock import iso, utcnow
 from coordinator.config import Settings
 from coordinator.errors import ApiError
@@ -234,9 +234,9 @@ def _require_artifact_owner(row: dict, principal: Principal) -> None:
     job exists. All agent keys resolve to the "agent" principal, so ownership
     is keyed on the job's owner column (#106).
     """
-    if principal.key_class == "operator":
+    if ADMIN_ALL in principal.scopes:
         return
-    if principal.key_class == "agent" and row["owner"] == principal.name:
+    if row["owner"] == principal.name:
         return
     raise ApiError(404, "artifacts_not_found", "no artifacts available for this job")
 
@@ -544,7 +544,7 @@ def _require_claim(conn: Connection, job_id, body: dict, principal: Principal) -
     which silently skipped verification when the token or claim was
     missing — the gap a compromised node used to act across the fleet.
     """
-    if principal.key_class == "operator":
+    if ADMIN_ALL in principal.scopes:
         return None
     token = body.get("claim_token")
     if not token:

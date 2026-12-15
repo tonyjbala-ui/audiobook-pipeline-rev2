@@ -62,7 +62,7 @@ def test_node_key_cannot_invite(app):
             "working_hours": HOURS,
         },
     ).status_code
-    assert status == 401
+    assert status == 403
 
 
 def test_invite_key_is_not_on_get(app):

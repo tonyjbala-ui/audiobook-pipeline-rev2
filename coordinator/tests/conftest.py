@@ -33,6 +33,7 @@ def settings():
     return Settings(
         coordinator_id="coord-test",
         operator_api_keys=["operator-secret"],
+        agent_api_keys=["agent-secret"],
         postgres_dsn=DSN,
         redis_host=os.environ.get("REDIS_HOST", "127.0.0.1"),
         redis_port=6379,

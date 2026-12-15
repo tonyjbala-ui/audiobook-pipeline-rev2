@@ -26,7 +26,7 @@ from datetime import timedelta
 
 import pytest
 
-from coordinator.auth import Principal
+from coordinator.auth import ADMIN_ALL, Principal
 from coordinator.clock import utcnow
 from coordinator.config import Settings
 from coordinator.errors import ApiError
@@ -37,7 +37,7 @@ from coordinator.services.reaper import run_reaper
 pytestmark = pytest.mark.usefixtures("clean_db")
 
 OP = {"Authorization": "Bearer operator-secret"}
-OPERATOR = Principal(name="operator", key_class="operator")
+OPERATOR = Principal(name="operator", key_class="service", scopes=frozenset({ADMIN_ALL}))
 
 
 def _settings(*, s3: bool = False, **overrides) -> Settings:

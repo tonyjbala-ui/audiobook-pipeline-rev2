@@ -4,8 +4,6 @@ from uuid import uuid4
 
 import pytest
 
-from coordinator.auth import hash_key
-
 pytestmark = pytest.mark.usefixtures("clean_db")
 
 OP = {"Authorization": "Bearer operator-secret"}
@@ -13,8 +11,7 @@ AGENT = {"Authorization": "Bearer agent-secret"}
 
 
 @pytest.fixture
-def agent_key(app, monkeypatch):
-    monkeypatch.setattr(app.app.state, "agent_hashes", [hash_key("agent-secret")], raising=False)
+def agent_key():
     return AGENT
 
 

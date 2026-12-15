@@ -4,12 +4,12 @@ from uuid import uuid4
 
 import pytest
 
-from coordinator.auth import Principal
+from coordinator.auth import ADMIN_ALL, Principal
 from coordinator.errors import ApiError
 from coordinator.services import jobs as job_service
 from coordinator.services import storage as storage_service
 
-OPERATOR = Principal(name="operator", key_class="operator")
+OPERATOR = Principal(name="operator", key_class="service", scopes=frozenset({ADMIN_ALL}))
 
 
 def _row(job_id, kind, url):

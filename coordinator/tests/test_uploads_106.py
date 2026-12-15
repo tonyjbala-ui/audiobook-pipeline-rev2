@@ -12,7 +12,6 @@ import pytest
 
 from coordinator.errors import ApiError
 from coordinator.services import storage
-from coordinator.services.rules import hash_key
 
 pytestmark = pytest.mark.usefixtures("clean_db")
 
@@ -37,8 +36,7 @@ def storage_root(monkeypatch, tmp_path):
 
 
 @pytest.fixture
-def with_agent_key(app, storage_root, monkeypatch):
-    monkeypatch.setattr(app.app.state, "agent_hashes", [hash_key("agent-secret")], raising=False)
+def with_agent_key(storage_root):
     return storage_root
 
 

@@ -10,15 +10,8 @@ from uuid import uuid4
 
 import pytest
 
-from coordinator.auth import (
-    AGENT_SCOPES,
-    ALL_SCOPES,
-    PIN_JOBS,
-    Principal,
-    require_scope,
-)
+from coordinator.auth import PIN_JOBS, Principal, require_scope
 from coordinator.errors import ApiError
-from coordinator.services.rules import hash_key
 
 pytestmark = pytest.mark.usefixtures("clean_db")
 
@@ -29,8 +22,7 @@ PREP_BODY = {"type": "prep", "input_format": "pdf", "input_url": "file:///input/
 
 
 @pytest.fixture
-def agent_headers(app, monkeypatch):
-    monkeypatch.setattr(app.app.state, "agent_hashes", [hash_key("agent-secret")], raising=False)
+def agent_headers():
     return AGENT
 
 
@@ -79,13 +71,15 @@ def _submit(client, **pin):
 
 
 def test_jobs_pin_scope_is_operator_only():
-    assert PIN_JOBS in ALL_SCOPES
-    assert PIN_JOBS not in AGENT_SCOPES
-    agent = Principal(name="agent", key_class="agent", scopes=AGENT_SCOPES)
-    # require_scope keeps its pre-existing 401; only pin-field rejection uses 403.
+    agent = Principal(
+        name="agent",
+        key_class="service",
+        scopes=frozenset({"jobs:write", "jobs:read", "artifacts:read"}),
+    )
+    # A valid principal lacking jobs:pin is authenticated but forbidden.
     with pytest.raises(ApiError) as exc:
         require_scope(PIN_JOBS)(agent)
-    assert exc.value.status == 401
+    assert exc.value.status == 403
 
 
 def test_operator_submit_persists_pin_fields_and_queue_message(app, sql):

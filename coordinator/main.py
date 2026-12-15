@@ -15,8 +15,8 @@ from coordinator.db.postgres import apply_schema, make_pool
 from coordinator.errors import ApiError
 from coordinator.logging_setup import setup_logging
 from coordinator.routers import health, jobs, nodes, storage, uploads, workers
+from coordinator.seed import seed_principals
 from coordinator.services.reaper import run_reaper
-from coordinator.services.rules import hash_key as hash_key_fn
 
 logger = logging.getLogger(__name__)
 
@@ -34,13 +34,12 @@ def create_app(settings: Settings) -> FastAPI:
         )
         with pool.connection() as conn:
             apply_schema(conn)
+            seed_principals(conn, settings)
             conn.commit()
         client.ping()
         app.state.pool = pool
         app.state.redis = client
         app.state.settings = settings
-        app.state.operator_hashes = [hash_key_fn(key) for key in settings.operator_api_keys]
-        app.state.agent_hashes = [hash_key_fn(key) for key in settings.agent_api_keys]
 
         # Start job reaper as background task
         visibility_timeout = int(settings.raw.get("job", {}).get("visibility_timeout_seconds") or 2700)
