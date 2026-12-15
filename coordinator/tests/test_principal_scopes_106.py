@@ -79,17 +79,18 @@ def test_agent_can_list_and_download_artifacts(app, sql, tmp_path):
     package.mkdir()
     (package / "book.epub").write_bytes(b"EPUBDATA")
     job_id = str(uuid4())
+    owner_id = sql("SELECT principal_id FROM principals WHERE display_name = 'agent'")[0]["principal_id"]
     sql(
         """
         INSERT INTO jobs (
-            job_id, type, status, owner, input_format, input_url, package_url,
+            job_id, type, status, owner, owner_id, input_format, input_url, package_url,
             metadata, prep, convert, progress, error, retry_count, created_at, updated_at
         ) VALUES (
-            %s, 'prep', 'prep_complete', 'agent', 'pdf', 'file:///input/x.pdf', %s,
+            %s, 'prep', 'prep_complete', 'agent', %s, 'pdf', 'file:///input/x.pdf', %s,
             '{}'::jsonb, '{}'::jsonb, '{}'::jsonb, '{}'::jsonb, NULL, 0, now(), now()
         )
         """,
-        (job_id, f"file://{package}/"),
+        (job_id, owner_id, f"file://{package}/"),
     )
 
     listed = app.get(f"/api/v1/jobs/{job_id}/artifacts", headers=AGENT)

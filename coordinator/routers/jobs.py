@@ -79,21 +79,21 @@ def list_jobs(
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     customer_id: str | None = None,
-    _: Principal = Depends(require_scope(JOBS_READ)),
+    principal: Principal = Depends(require_scope(JOBS_READ)),
     conn: Connection = Depends(get_conn),
 ):
-    return job_service.list_jobs(conn, status, limit, offset, customer_id)
+    return job_service.list_jobs(conn, status, limit, offset, customer_id, principal)
 
 
 @router.get("/{job_id}")
 def get_job(
     job_id: UUID,
-    _: Principal = Depends(require_scope(JOBS_READ)),
+    principal: Principal = Depends(require_scope(JOBS_READ)),
     conn: Connection = Depends(get_conn),
 ):
     # #125 item 5: broad node job reads removed — the claim endpoint returns
     # the authoritative job row to the claiming node.
-    return job_service.get_job(conn, job_id)
+    return job_service.get_job(conn, job_id, principal)
 
 
 @router.post("/{job_id}/claim")

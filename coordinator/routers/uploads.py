@@ -13,7 +13,7 @@ which a worker on another host cannot do. Without S3 the local file:// path
 is unchanged (the agreed dev/test fallback).
 """
 
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, File, Request, UploadFile
 from psycopg import Connection
@@ -57,9 +57,15 @@ async def upload_source(
         path, size = storage.save_upload(upload_id, filename, file.file, max_bytes, allowed)
         input_url = f"file://{path}"
     conn.execute(
-        """INSERT INTO uploads (id, owner, filename, size_bytes, created_at)
-           VALUES (%s, %s, %s, %s, now())""",
-        (upload_id, principal.name, filename, size),
+        """INSERT INTO uploads (id, owner, owner_id, filename, size_bytes, created_at)
+           VALUES (%s, %s, %s, %s, %s, now())""",
+        (
+            upload_id,
+            principal.name,
+            UUID(principal.principal_id) if principal.principal_id else None,
+            filename,
+            size,
+        ),
     )
     return {
         "id": str(upload_id),

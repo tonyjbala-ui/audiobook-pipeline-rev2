@@ -6,7 +6,7 @@ import os
 import re
 import secrets
 from datetime import timedelta
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import redis
 from psycopg import Connection
@@ -228,17 +228,34 @@ def _load_job(conn: Connection, job_id) -> dict:
 
 
 def _require_artifact_owner(row: dict, principal: Principal) -> None:
-    """Artifact reads are owner-scoped for agents; operators may read any job.
+    """Artifact reads are owner-scoped for non-admin principals.
 
     A non-owner gets 404, not 403, so the response does not confirm that the
-    job exists. All agent keys resolve to the "agent" principal, so ownership
-    is keyed on the job's owner column (#106).
+    job exists (#99). Admin principals (admin:all) may read any job.
     """
     if ADMIN_ALL in principal.scopes:
         return
-    if row["owner"] == principal.name:
+    if (
+        principal.principal_id
+        and row.get("owner_id") is not None
+        and str(row["owner_id"]) == principal.principal_id
+    ):
         return
     raise ApiError(404, "artifacts_not_found", "no artifacts available for this job")
+
+
+def _require_job_owner(row: dict, principal: Principal | None) -> None:
+    """Job reads are owner-scoped for non-admin principals (#99)."""
+    if principal is not None and ADMIN_ALL in principal.scopes:
+        return
+    if (
+        principal is not None
+        and principal.principal_id
+        and row.get("owner_id") is not None
+        and str(row["owner_id"]) == principal.principal_id
+    ):
+        return
+    raise ApiError(404, "job_not_found", "job not found")
 
 
 def _public(row: dict) -> dict:
@@ -327,22 +344,26 @@ def submit_job(
             raise ApiError(400, "invalid_request", f"unsupported bypass constraint: {unknown[0]}")
     job_id = uuid4()
     now = utcnow()
-    # #106: the job row records which principal submitted it. Internal callers
-    # that bypass HTTP keep the legacy operator attribution.
+    # #99: the job row records the acting principal (owner text for back-compat,
+    # owner_id as the stable reference) and the billing/beneficiary subject.
     owner = principal.name if principal is not None else "operator"
+    owner_id = UUID(principal.principal_id) if principal is not None and principal.principal_id else None
+    customer_id = metadata.get("customer_id")
     conn.execute(
         """
         INSERT INTO jobs (
-            job_id, type, status, owner, target_worker, bypass_constraints,
+            job_id, type, status, owner, owner_id, customer_id, target_worker, bypass_constraints,
             input_format, input_url, package_url, metadata,
             prep, convert, progress, error, retry_count, created_at, updated_at
         )
-        VALUES (%s, %s, 'submitted', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 0, %s, %s)
+        VALUES (%s, %s, 'submitted', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 0, %s, %s)
         """,
         (
             job_id,
             job_type,
             owner,
+            owner_id,
+            customer_id,
             target_worker,
             Json(bypass_constraints) if bypass_constraints is not None else None,
             input_format,
@@ -381,12 +402,20 @@ def submit_job(
     return {"job_id": str(job_id), "status": "submitted", "created_at": iso(now)}
 
 
-def get_job(conn: Connection, job_id) -> dict:
+def get_job(conn: Connection, job_id, principal: Principal | None = None) -> dict:
     row = _load_job(conn, job_id)
+    _require_job_owner(row, principal)
     return _public(row)
 
 
-def list_jobs(conn: Connection, status: str | None, limit: int, offset: int, customer_id: str | None) -> dict:
+def list_jobs(
+    conn: Connection,
+    status: str | None,
+    limit: int,
+    offset: int,
+    customer_id: str | None,
+    principal: Principal | None = None,
+) -> dict:
     clauses = []
     args: list = []
     if status:
@@ -395,6 +424,10 @@ def list_jobs(conn: Connection, status: str | None, limit: int, offset: int, cus
     if customer_id:
         clauses.append("metadata->>'customer_id' = %s")
         args.append(customer_id)
+    # #99: non-admin principals see only their own jobs.
+    if principal is not None and ADMIN_ALL not in principal.scopes:
+        clauses.append("owner_id = %s")
+        args.append(UUID(principal.principal_id) if principal.principal_id else None)
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     total_row = conn.execute(f"SELECT count(*) AS n FROM jobs {where}", args).fetchone()
     rows = conn.execute(

@@ -15,23 +15,28 @@ def agent_key():
     return AGENT
 
 
+def _principal_id(sql, name):
+    return sql("SELECT principal_id FROM principals WHERE display_name = %s", (name,))[0]["principal_id"]
+
+
 def _job_with_artifact(sql, tmp_path, owner: str) -> tuple[str, bytes]:
     package = tmp_path / f"pkg-{owner}"
     package.mkdir()
     payload = f"DATA-{owner}".encode()
     (package / "book.epub").write_bytes(payload)
     job_id = str(uuid4())
+    owner_id = _principal_id(sql, owner)
     sql(
         """
         INSERT INTO jobs (
-            job_id, type, status, owner, input_format, input_url, package_url,
+            job_id, type, status, owner, owner_id, input_format, input_url, package_url,
             metadata, prep, convert, progress, error, retry_count, created_at, updated_at
         ) VALUES (
-            %s, 'prep', 'prep_complete', %s, 'pdf', 'file:///input/x.pdf', %s,
+            %s, 'prep', 'prep_complete', %s, %s, 'pdf', 'file:///input/x.pdf', %s,
             '{}'::jsonb, '{}'::jsonb, '{}'::jsonb, '{}'::jsonb, NULL, 0, now(), now()
         )
         """,
-        (job_id, owner, f"file://{package}/"),
+        (job_id, owner, owner_id, f"file://{package}/"),
     )
     return job_id, payload
 

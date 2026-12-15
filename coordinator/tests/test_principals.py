@@ -46,3 +46,21 @@ def test_revoked_token_is_401(app, sql):
     headers = _issue_agent_token(sql, key)
     sql("UPDATE tokens SET revoked_at = now() WHERE key_hash = %s", (hash_key(key),))
     assert app.post("/api/v1/jobs", headers=headers, json=SUBMIT).status_code == 401
+
+
+def test_agent_cannot_read_foreign_job(app, sql):
+    op_job = app.post("/api/v1/jobs", headers=OP, json=SUBMIT)
+    assert op_job.status_code == 201
+    job_id = op_job.json()["job_id"]
+    assert app.get(f"/api/v1/jobs/{job_id}", headers=AGENT).status_code == 404
+
+
+def test_agent_list_is_owner_scoped(app, sql):
+    app.post("/api/v1/jobs", headers=OP, json=SUBMIT)
+    agent_job = app.post("/api/v1/jobs", headers=AGENT, json=SUBMIT)
+    assert agent_job.status_code == 201
+    listed = app.get("/api/v1/jobs", headers=AGENT)
+    assert listed.status_code == 200
+    ids = {job["job_id"] for job in listed.json()["jobs"]}
+    assert agent_job.json()["job_id"] in ids
+    assert len(ids) == 1
