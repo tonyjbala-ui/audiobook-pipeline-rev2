@@ -7,6 +7,7 @@ from psycopg.rows import dict_row
 
 from coordinator.config import Settings
 from coordinator.main import create_app
+from coordinator.seed import seed_principals
 
 DSN = os.environ.get(
     "DATABASE_URL",
@@ -56,8 +57,14 @@ def app(settings):
 def clean_db(app):
     pool = app.app.state.pool
     redis_client = app.app.state.redis
+    settings = app.app.state.settings
     with pool.connection() as conn:
-        conn.execute("TRUNCATE jobs, nodes, workers, probes CASCADE")
+        # audit_log/tokens/bindings accumulate across tests (unlike the seeded
+        # jobs/nodes/workers data); truncate and re-seed so runs do not carry
+        # stale rows. principals stay — their ids are a deterministic seed.
+        conn.execute("TRUNCATE jobs, nodes, workers, probes, audit_log, tokens, bindings CASCADE")
+        conn.commit()
+        seed_principals(conn, settings)
         conn.commit()
     redis_client.flushdb()
     yield

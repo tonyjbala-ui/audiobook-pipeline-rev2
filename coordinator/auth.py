@@ -14,6 +14,8 @@ from coordinator.services.rules import hash_key
 JOBS_WRITE = "jobs:write"
 JOBS_READ = "jobs:read"
 ARTIFACTS_READ = "artifacts:read"
+JOBS_READ_ALL = "jobs:read:all"
+ARTIFACTS_READ_ALL = "artifacts:read:all"
 ADMIN_ALL = "admin:all"
 # #107: pinning and constraint bypass are operator-only. Agent keys never get
 # this scope — a customer pin is a targeted-DoS primitive and a bypass burns

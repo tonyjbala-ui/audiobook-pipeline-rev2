@@ -9,6 +9,7 @@ from coordinator.services.rules import hash_key
 
 pytestmark = pytest.mark.usefixtures("clean_db")
 
+OP = {"Authorization": "Bearer operator-secret"}
 SUBMIT = {"type": "prep", "input_format": "pdf", "input_url": "file:///input/x.pdf"}
 
 
@@ -35,3 +36,21 @@ def test_attenuation_cannot_escalate(app, sql):
     # The agent role lacks admin:all; asking for it intersects to nothing.
     headers = _issue_token(sql, "agent", f"agent-escalate-{uuid.uuid4().hex}", ["admin:all"])
     assert app.get("/api/v1/nodes", headers=headers).status_code == 403
+
+
+def test_read_all_scope_grants_cross_owner_reads(app, sql):
+    # An operator token attenuated to read scopes (no admin:all, no jobs:write)
+    # can still read other principals' jobs and artifacts.
+    op_job = app.post("/api/v1/jobs", headers=OP, json=SUBMIT)
+    assert op_job.status_code == 201
+    job_id = op_job.json()["job_id"]
+    headers = _issue_token(
+        sql,
+        "operator",
+        f"op-readall-{uuid.uuid4().hex}",
+        ["jobs:read", "jobs:read:all", "artifacts:read", "artifacts:read:all"],
+    )
+    assert app.get(f"/api/v1/jobs/{job_id}", headers=headers).status_code == 200
+    listed = app.get("/api/v1/jobs", headers=headers)
+    assert listed.status_code == 200
+    assert job_id in {job["job_id"] for job in listed.json()["jobs"]}

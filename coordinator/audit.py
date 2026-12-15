@@ -1,8 +1,9 @@
 """#99: append-only audit of API requests.
 
-Runs on its own pool connection (autocommit) so a rolled-back mutation does not
-erase its own audit row, and so auth denials (401/403) and server errors (5xx)
-are recorded even though the request-scoped transaction never commits. Node
+Runs on its own pool connection, discarding any inherited transaction so it
+never commits the request's pending work; a rolled-back mutation does not erase
+its own audit row, and auth denials (401/403) and server errors (5xx) are
+recorded even though the request-scoped transaction never commits. Node
 control-plane traffic (heartbeat, claim, register, presign) is skipped — it is
 high-frequency and not attributed to a row in ``principals``.
 """
@@ -31,9 +32,6 @@ class AuditMiddleware(BaseHTTPMiddleware):
         if getattr(request.state, "skip_audit", False):
             return
         outcome = _outcome(status_code)
-        # Successful reads are noise; denials and errors always matter.
-        if outcome == "allowed" and request.method not in _MUTATING:
-            return
         principal = getattr(request.state, "principal", None)
         principal_id = None
         roles = None
@@ -44,6 +42,13 @@ class AuditMiddleware(BaseHTTPMiddleware):
                 principal_id = None
             if principal.roles:
                 roles = sorted(principal.roles)
+        # Successful reads are noise; denials and errors always matter.
+        if outcome == "allowed" and request.method not in _MUTATING:
+            return
+        # An unauthenticated 404 (scanner probe for a nonexistent route) is
+        # noise: log a 404 only when authenticated or on a mutating request.
+        if status_code == 404 and principal_id is None and request.method not in _MUTATING:
+            return
         try:
             with request.app.state.pool.connection() as conn:
                 # Discard any transaction inherited from a pooled connection —

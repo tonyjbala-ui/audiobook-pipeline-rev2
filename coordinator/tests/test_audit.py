@@ -15,14 +15,6 @@ SUBMIT = {"type": "prep", "input_format": "pdf", "input_url": "file:///input/x.p
 HOURS = {"enabled": False, "start": "00:00", "end": "23:59", "timezone": "UTC"}
 
 
-@pytest.fixture(autouse=True)
-def clean_audit(app):
-    with app.app.state.pool.connection() as conn:
-        conn.execute("TRUNCATE audit_log")
-        conn.commit()
-    yield
-
-
 def test_allowed_mutation_is_recorded(app, sql):
     response = app.post("/api/v1/jobs", headers=OP, json=SUBMIT)
     assert response.status_code == 201
@@ -81,4 +73,11 @@ def test_node_control_plane_is_skipped(app, sql):
     )
     assert registered.status_code == 200
     rows = sql("SELECT * FROM audit_log WHERE action = 'POST /api/v1/nodes/audit-node/register'")
+    assert rows == []
+
+
+def test_unauthenticated_404_is_not_recorded(app, sql):
+    response = app.get("/api/v1/definitely-not-a-real-route")
+    assert response.status_code == 404
+    rows = sql("SELECT * FROM audit_log WHERE action = 'GET /api/v1/definitely-not-a-real-route'")
     assert rows == []

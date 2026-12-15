@@ -14,7 +14,7 @@ from psycopg.types.json import Json
 
 import os
 
-from coordinator.auth import ADMIN_ALL, Principal
+from coordinator.auth import ADMIN_ALL, ARTIFACTS_READ_ALL, JOBS_READ_ALL, Principal
 from coordinator.clock import iso, utcnow
 from coordinator.config import Settings
 from coordinator.errors import ApiError
@@ -233,7 +233,7 @@ def _require_artifact_owner(row: dict, principal: Principal) -> None:
     A non-owner gets 404, not 403, so the response does not confirm that the
     job exists (#99). Admin principals (admin:all) may read any job.
     """
-    if ADMIN_ALL in principal.scopes:
+    if ADMIN_ALL in principal.scopes or ARTIFACTS_READ_ALL in principal.scopes:
         return
     if (
         principal.principal_id
@@ -246,7 +246,7 @@ def _require_artifact_owner(row: dict, principal: Principal) -> None:
 
 def _require_job_owner(row: dict, principal: Principal | None) -> None:
     """Job reads are owner-scoped for non-admin principals (#99)."""
-    if principal is not None and ADMIN_ALL in principal.scopes:
+    if principal is not None and (ADMIN_ALL in principal.scopes or JOBS_READ_ALL in principal.scopes):
         return
     if (
         principal is not None
@@ -425,7 +425,7 @@ def list_jobs(
         clauses.append("metadata->>'customer_id' = %s")
         args.append(customer_id)
     # #99: non-admin principals see only their own jobs.
-    if principal is not None and ADMIN_ALL not in principal.scopes:
+    if principal is not None and ADMIN_ALL not in principal.scopes and JOBS_READ_ALL not in principal.scopes:
         clauses.append("owner_id = %s")
         args.append(UUID(principal.principal_id) if principal.principal_id else None)
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""

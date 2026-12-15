@@ -180,9 +180,11 @@ INSERT INTO roles (name) VALUES ('admin'), ('operator'), ('agent'), ('user')
 INSERT INTO role_scopes (role, scope) VALUES
     ('admin',    'admin:all'),
     ('admin',    'jobs:write'), ('admin', 'jobs:read'), ('admin', 'artifacts:read'),
+    ('admin',    'jobs:read:all'), ('admin', 'artifacts:read:all'),
     ('admin',    'jobs:pin'), ('admin', 'telemetry:read:instance'),
     ('operator', 'admin:all'),
     ('operator', 'jobs:write'), ('operator', 'jobs:read'), ('operator', 'artifacts:read'),
+    ('operator', 'jobs:read:all'), ('operator', 'artifacts:read:all'),
     ('operator', 'jobs:pin'), ('operator', 'telemetry:read:instance'),
     ('agent',    'jobs:write'), ('agent', 'jobs:read'), ('agent', 'artifacts:read'),
     ('user',     'jobs:write'), ('user', 'jobs:read'), ('user', 'artifacts:read')
