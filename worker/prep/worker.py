@@ -364,14 +364,18 @@ class PrepWorker:
     def ack_job(self, job: dict) -> None:
         """Remove job from processing queue after successful completion."""
         job_id = job.get("job_id")
-        raw = self._raw_queue_payloads.pop(str(job_id))
+        raw = self._raw_queue_payloads.pop(str(job_id), None)
+        if raw is None:
+            raw = json.dumps(job, sort_keys=True)
         self.redis.lrem("prep:processing", 1, raw)
         self.redis.hdel("job:claims", job_id)
 
     def nack_job(self, job: dict, error: str) -> None:
         """Remove job from processing queue after failure."""
         job_id = job.get("job_id")
-        raw = self._raw_queue_payloads.pop(str(job_id))
+        raw = self._raw_queue_payloads.pop(str(job_id), None)
+        if raw is None:
+            raw = json.dumps(job, sort_keys=True)
         self.redis.lrem("prep:processing", 1, raw)
         self.redis.hdel("job:claims", job_id)
 

@@ -657,7 +657,7 @@ def normalize_pages(pages: list[dict], title: str = "", author: str = "", settin
 
 
 def _strip_leading_heading(text: str, ch: dict) -> str:
-    """Remove a chapter heading merged into leading body text by OCR (#218)."""
+    """Remove a chapter heading merged into leading body text by OCR or layout (#218)."""
     from worker.prep.narrator_script import _heading_forms
 
     collapsed = re.sub(
@@ -667,10 +667,19 @@ def _strip_leading_heading(text: str, ch: dict) -> str:
     )
     flat = re.sub(r"\s+", " ", collapsed).strip()
     compact = flat.replace(" ", "").casefold()
-    if not any(compact.startswith(f) for f in _heading_forms(ch) if len(f) >= 8):
+    matches = [f for f in _heading_forms(ch) if len(f) >= 8 and compact.startswith(f)]
+    if not matches:
         return text
+    best_form = max(matches, key=len)
     tokens = flat.split(" ")
+    # First consume tokens matching the known heading form (handles mixed-case
+    # headings like "Chapter 1 The First Garden When we studied...").
     i = 0
+    consumed = ""
+    while i < len(tokens) and len(consumed) < len(best_form):
+        consumed += tokens[i].casefold()
+        i += 1
+    # Then skip any remaining ALL-CAPS / digit / stray punctuation debris.
     while i < len(tokens):
         core = tokens[i].strip(".,:;!?\"'()[]")
         if not core or core.isupper() or core.isdigit():

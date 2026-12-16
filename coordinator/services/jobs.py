@@ -156,7 +156,7 @@ def list_artifacts(conn: Connection, job_id, principal: Principal, settings=None
     for current_root, dirnames, filenames in os.walk(directory):
         dirnames.sort()
         for name in sorted(filenames):
-            rel = os.path.relpath(os.path.join(current_root, name), directory)
+            rel = os.path.relpath(os.path.join(current_root, name), directory).replace(os.sep, "/")
             path = os.path.join(current_root, name)
             artifacts.append(
                 {
