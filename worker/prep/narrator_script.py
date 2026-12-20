@@ -124,7 +124,12 @@ def build_narrator_script(
                 if _is_chapter_heading(para, ch):
                     continue
                 # Skip short title lines that are part of the chapter heading
-                if page_num == ch["start_page"] and len(para) < 50 and not _looks_like_body_text(para):
+                if (
+                    not ch.get("frontmatter")
+                    and page_num == ch["start_page"]
+                    and len(para) < 50
+                    and not _looks_like_body_text(para)
+                ):
                     continue
                 segment_counter += 1
                 segments.append(

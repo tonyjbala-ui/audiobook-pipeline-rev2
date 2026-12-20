@@ -14,6 +14,11 @@ HEADING_RE = re.compile(r"^\s*([A-Z]{6,9}|CHAPTER)\b[\s.:]*(.*?)[\s.,:;]*$")
 # 'Chapter IV' / 'Chapter 4' / 'Chapter Four' set in mixed case (typeset books with a real text layer). Stricter than the
 # upper-case form: the word must be exactly 'Chapter' and the rest of the line exactly one numeral, so no guessing.
 MIXED_HEADING_RE = re.compile(r"^\s*Chapter\s+([IVXLC]+|\d{1,3}|[A-Z][a-z]+)\s*[.:]?\s*$")
+# Single-line numbered chapter with inline title (common in EPUB/DOCX):
+# 'Chapter 1: The Arrival', 'Chapter Two — Departure', 'CHAPTER 3 - Return'.
+INLINE_CHAPTER_RE = re.compile(
+    r"^\s*(?:Chapter|CHAPTER)\s+([IVXLC]+|\d{1,3}|[A-Z][a-z]+|[A-Z]+)\s*(?::|\u2014|\u2013|\s-\s)\s*(.+?)\s*$"
+)
 # Lessons instead of chapters (Ramacharaka/Atkinson course books, YOGeBooks editions): 'The First Lesson.' alone on its line,
 # then the lesson title. Also 'Lesson IV' / 'LESSON 4' / 'LESSON NUMBER 4'. The line must be only the heading: a contents line
 # ('The First Lesson.......The Coming of the Master.') or a sentence ('Thus endeth our First Lesson.') is never one.
@@ -73,6 +78,25 @@ def lesson_number(line):
             return None
         return chapter_number(tok.upper()) or None
     return None
+
+
+def _inline_chapter_heading(line):
+    """(number, title_text) for a single-line 'Chapter N: Title' heading, else None."""
+    m = INLINE_CHAPTER_RE.match(line)
+    if not m:
+        return None
+    tok = m.group(1)
+    if tok[1:].islower() and tok.upper() not in WORDS:
+        return None
+    n = chapter_number(tok.upper())
+    if n is None:
+        return None
+    title_text = m.group(2).strip()
+    if not title_text or len(title_text) > 80:
+        return None
+    if re.search(r"\.{3,}|\u2026", title_text):
+        return None
+    return n, title_text
 
 
 def heading_number(line, expected):
@@ -191,6 +215,12 @@ def find_headings(units):
                             got = (n_split, False)
                             split_after = j
                     break
+            inline_title = None
+            if got is None:
+                inline = _inline_chapter_heading(ln)
+                if inline is not None:
+                    got = (inline[0], False)
+                    inline_title = inline[1]
             if got is None:
                 # Check for unnumbered section headings (Introduction, Part I, etc.)
                 unum = unnumbered_section_number(ln, (found[-1]["number"] + 1) if found else 1)
@@ -248,41 +278,45 @@ def find_headings(units):
                     found.append(h)
                 continue
             n, guessed = got
-            k = (split_after + 1) if split_after is not None else li + 1
-            while k < len(lines) and not lines[k].strip():
-                k += 1
-            title = []
-            geom = u.get("geom") or []
-            tall = None                        # height of the first title line, when line positions are known
-            while k < len(lines) and lines[k].strip():
-                g = geom[k] if k < len(geom) else None
-                hgt = (g["y2"] - g["y"]) if g and "y2" in g else None
-                if tall and hgt and hgt < 0.8 * tall:
-                    break                      # a much smaller line right under the title is a subheading or the text
-                tall = tall or hgt
-                # Stop at the first line that looks like body text (long, mixed-case sentence)
-                line_text = lines[k].strip()
-                # Stop at an epigraph/poem line: chapter opening quotes open with a
-                # quotation mark, chapter titles never do (Unfinished Victory ch.2,
-                # 'THE POUND OF FLESH' followed by '"When we've wound up the watch...').
-                if line_text and line_text[0] in "\u201c\u201d\u2018\u2019\"'":
-                    break
-                if len(line_text) > 40 and not pageparts._mostly_upper(line_text) and "." in line_text:
-                    break
-                # Stop if the line looks like a full sentence (has punctuation, not a title)
-                if len(line_text) > 10 and any(c in line_text for c in ".!?") and not pageparts._mostly_upper(line_text):
-                    break
-                # Stop if the line is very long (likely body text, not a title)
-                if len(line_text) > 50:
-                    break
-                title.append(line_text)
-                k += 1
-            if len(" ".join(title)) > 100:        # no blank line after the title: keep the leading upper-case lines only
-                keep = 1
-                while keep < len(title) and keep < 3 and pageparts._mostly_upper(title[keep]):
-                    keep += 1
-                k = k - (len(title) - keep)
-                title = title[:keep]
+            if inline_title is not None:
+                title = [inline_title]
+                k = li + 1
+            else:
+                k = (split_after + 1) if split_after is not None else li + 1
+                while k < len(lines) and not lines[k].strip():
+                    k += 1
+                title = []
+                geom = u.get("geom") or []
+                tall = None                        # height of the first title line, when line positions are known
+                while k < len(lines) and lines[k].strip():
+                    g = geom[k] if k < len(geom) else None
+                    hgt = (g["y2"] - g["y"]) if g and "y2" in g else None
+                    if tall and hgt and hgt < 0.8 * tall:
+                        break                      # a much smaller line right under the title is a subheading or the text
+                    tall = tall or hgt
+                    # Stop at the first line that looks like body text (long, mixed-case sentence)
+                    line_text = lines[k].strip()
+                    # Stop at an epigraph/poem line: chapter opening quotes open with a
+                    # quotation mark, chapter titles never do (Unfinished Victory ch.2,
+                    # 'THE POUND OF FLESH' followed by '"When we've wound up the watch...').
+                    if line_text and line_text[0] in "\u201c\u201d\u2018\u2019\"'":
+                        break
+                    if len(line_text) > 40 and not pageparts._mostly_upper(line_text) and "." in line_text:
+                        break
+                    # Stop if the line looks like a full sentence (has punctuation, not a title)
+                    if len(line_text) > 10 and any(c in line_text for c in ".!?") and not pageparts._mostly_upper(line_text):
+                        break
+                    # Stop if the line is very long (likely body text, not a title)
+                    if len(line_text) > 50:
+                        break
+                    title.append(line_text)
+                    k += 1
+                if len(" ".join(title)) > 100:        # no blank line after the title: keep the leading upper-case lines only
+                    keep = 1
+                    while keep < len(title) and keep < 3 and pageparts._mostly_upper(title[keep]):
+                        keep += 1
+                    k = k - (len(title) - keep)
+                    title = title[:keep]
             h = {"unit": ui, "line": li, "title_end": k, "number": n, "title": heading_title(title)}
             if not h["title"]:
                 h["title"] = f"Chapter {n}"

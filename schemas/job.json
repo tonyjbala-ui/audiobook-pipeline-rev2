@@ -14,7 +14,7 @@
     },
     "input_format": {
       "type": "string",
-      "enum": ["pdf", "epub"],
+      "enum": ["pdf", "epub", "docx"],
       "description": "Prep only: source format."
     },
     "input_url": {

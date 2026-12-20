@@ -49,7 +49,7 @@ class Settings:
     # #106 upload hardening: request-size cap and source-format allowlist.
     # Dev/test defaults; both are operator-configurable in config/*.yaml.
     max_upload_bytes: int = 50 * 1024 * 1024
-    upload_allowed_formats: tuple[str, ...] = (".pdf", ".epub")
+    upload_allowed_formats: tuple[str, ...] = (".pdf", ".epub", ".docx")
 
     def redis_url(self) -> str:
         password = self.redis_password
@@ -84,7 +84,7 @@ def load_settings(path: str | Path) -> Settings:
     formats = (
         upload_cfg.get("allowed_formats")
         or upload_cfg.get("upload_allowed_formats")
-        or [".pdf", ".epub"]
+        or [".pdf", ".epub", ".docx"]
     )
     allowed_formats = []
     for fmt in formats:

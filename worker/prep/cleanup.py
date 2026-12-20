@@ -853,6 +853,8 @@ def strip_heading_lines(pages: list[dict], chapters: list[dict] | None) -> tuple
         kept = [drop_scanner_debris(line) for i, line in enumerate(lines) if i not in drop]
         out = dict(page)
         out["text"] = "\n".join(line for line in kept if line)
+        if "paragraphs" in out:
+            out["paragraphs"] = [line for line in out["text"].split("\n") if line.strip()]
         note = (
             "heading-removed",
             f"pdf p.{page_num}",

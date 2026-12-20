@@ -62,7 +62,7 @@ class JobSubmitIn(BaseModel):
         description="Convert only (#126): the completed prep job whose package is converted; the package is admission-validated before the job is queued",
     )
     input_format: str | None = Field(
-        default=None, description="Prep only: source format (pdf or epub)"
+        default=None, description="Prep only: source format (pdf, epub, or docx)"
     )
     input_url: str | None = Field(
         default=None, description="Prep only: source file location"
