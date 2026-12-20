@@ -163,10 +163,33 @@ def unnumbered_section_number(line, expected):
 
 # Standalone Roman numeral line (including non-standard additive forms like XXXX for 40).
 BARE_ROMAN_RE = re.compile(r"^\s*([IVXLC]{1,7})\s*\.?\s*$")
-# Printed TOC entry with dot/dash leaders and an optional page number.
+# Standalone Roman numeral line allowing common Tesseract I-confusables (], |, l, 1).
+_OCR_ROMAN_RE = re.compile(r"^\s*([IVXLC\]|l1]{1,7})\s*\.?\s*$")
+_OCR_ROMAN_TRANS = str.maketrans({"]": "I", "|": "I", "l": "I", "1": "I"})
+# Printed TOC entry with dot/dash leaders, optional short OCR leader-noise tokens
+# (e.g. "....... eee 1", "...................064 2"), and an optional page number.
 TOC_ENTRY_RE = re.compile(
-    r"^\s*(?:([IVXLC]{1,7})[.\s]+)?([A-Za-z][^.\n]{3,80}?)\s*(?:[.\u2026_\-]\s*){3,}(\d{1,4}|[ivxlc]{1,6})?\s*$"
+    r"^\s*(?:([IVXLC]{1,7})[.\s]+)?([A-Za-z][^.\n]{3,80}?)\s*"
+    r"(?:[.\u2026_\-]\s*){3,}"
+    r"(?:(?:[A-Za-z0-9.,:;~*'_\-\u2026]{1,8}\s+){0,2}?(\d{1,4}|[ivxlc]{1,6}))?\s*$"
 )
+
+
+def _parse_ocr_roman(line: str) -> int | None:
+    """Parse a standalone Roman numeral line, tolerating common Tesseract I-confusables.
+
+    Tesseract frequently misreads 'II' as 'I]', 'I|', or 'Il', and 'III' as 'II]' or 'II|'.
+    Requires at least one real Roman letter [IVXLC] so pure page numbers like '1', '2', '3'
+    never match.
+    """
+    m = _OCR_ROMAN_RE.match(line)
+    if not m:
+        return None
+    tok = m.group(1)
+    if not any(c in ROMAN for c in tok):
+        return None
+    normalized = tok.translate(_OCR_ROMAN_TRANS)
+    return chapter_number(normalized)
 
 
 def parse_toc_entries(toc_pages: list[dict]) -> list[dict]:
@@ -189,7 +212,7 @@ def parse_toc_entries(toc_pages: list[dict]) -> list[dict]:
                 prev = lines[idx - 1].strip()
                 if (
                     prev
-                    and not BARE_ROMAN_RE.match(prev)
+                    and _parse_ocr_roman(prev) is None
                     and not TOC_ENTRY_RE.match(prev)
                     and not re.search(r"\.{3,}|\d", prev)
                     and 4 <= len(prev) <= 55
@@ -218,7 +241,7 @@ def _is_caps_heading_line(line: str) -> bool:
     s = line.strip()
     if not s or len(s) > 65:
         return False
-    if BARE_ROMAN_RE.match(s):
+    if _parse_ocr_roman(s) is not None:
         return False
     if has_spaced_letters(s):
         return False
@@ -229,37 +252,67 @@ def _is_caps_heading_line(line: str) -> bool:
     return upper_ratio >= 0.72
 
 
-def find_roman_headings(units: list[dict]) -> list[dict]:
-    """Detect chapters headed by a bare Roman numeral followed by an ALL-CAPS title.
+def _is_title_heading_line(line: str) -> bool:
+    """True for a short standalone Title-Case chapter title line (not a Roman numeral or prose)."""
+    s = line.strip()
+    if len(s) < 4 or len(s) > 65:
+        return False
+    if _parse_ocr_roman(s) is not None:
+        return False
+    if has_spaced_letters(s):
+        return False
+    if s[-1] in ".!?":
+        return False
+    if len(s.split()) > 8:
+        return False
+    words = re.findall(r"[A-Za-z]+", s)
+    if not words:
+        return False
+    if not words[0][0].isupper():
+        return False
+    long_words = [w for w in words if len(w) > 3]
+    if long_words:
+        return sum(1 for w in long_words if w[0].isupper()) / len(long_words) >= 0.75
+    cap_words = sum(1 for w in words if w[0].isupper())
+    return cap_words >= 1 and (cap_words / len(words)) >= 0.5
 
-    Handles books that omit the word 'CHAPTER' (e.g. 'VI\\nTHE DUALITY OF ELECTRIC EFFECT')
-    and chapters that begin mid-page. Requires at least 2 headings across the book so a
-    single stray Roman numeral never triggers false splitting.
+
+def find_roman_headings(units: list[dict]) -> list[dict]:
+    """Detect chapters headed by a bare Roman numeral followed by an ALL-CAPS or Title-Case title.
+
+    Handles books that omit the word 'CHAPTER' (e.g. 'VI\\nTHE DUALITY OF ELECTRIC EFFECT'
+    or 'I]\\nCrossing the Ford') and chapters that begin mid-page. Requires at least 2 headings
+    across the book so a single stray Roman numeral never triggers false splitting.
     """
     found: list[dict] = []
     for ui, u in enumerate(units):
         lines = u["text"].split("\n")
         li = 0
         while li < len(lines):
-            m = BARE_ROMAN_RE.match(lines[li])
-            if not m:
-                li += 1
-                continue
-            tok = m.group(1)
-            n = chapter_number(tok)
+            n = _parse_ocr_roman(lines[li])
             if not n or n > 100:
                 li += 1
                 continue
             k = li + 1
             while k < len(lines) and not lines[k].strip():
                 k += 1
-            if k >= len(lines) or not _is_caps_heading_line(lines[k]):
+            if k >= len(lines):
                 li += 1
                 continue
-            title_lines = []
-            while k < len(lines) and len(title_lines) < 3 and _is_caps_heading_line(lines[k]):
-                title_lines.append(lines[k].strip().lstrip("‘'\""))
+            if _is_caps_heading_line(lines[k]):
+                title_lines = []
+                while k < len(lines) and len(title_lines) < 3 and _is_caps_heading_line(lines[k]):
+                    title_lines.append(lines[k].strip().lstrip("‘'\""))
+                    k += 1
+            elif _is_title_heading_line(lines[k]):
+                title_lines = [lines[k].strip().lstrip("‘'\"")]
                 k += 1
+                while k < len(lines) and len(title_lines) < 3 and _is_caps_heading_line(lines[k]):
+                    title_lines.append(lines[k].strip().lstrip("‘'\""))
+                    k += 1
+            else:
+                li += 1
+                continue
             title = heading_title(title_lines)
             if not title or len(re.sub(r"[^A-Za-z]", "", title)) < 4:
                 li = k

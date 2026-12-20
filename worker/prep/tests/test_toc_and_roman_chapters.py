@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 from worker.prep.pdf_parser import detect_chapters
-from worker.prep.structure import find_headings, find_roman_headings, parse_toc_entries
+from worker.prep.structure import (
+    _parse_ocr_roman,
+    find_headings,
+    find_roman_headings,
+    parse_toc_entries,
+)
 
 
 def _page(num: int, text: str) -> dict:
@@ -92,3 +97,93 @@ def test_explicit_chapter_headings_not_overridden_by_roman_fallback():
     heads = find_headings(units)
     assert len(heads) == 2
     assert [h["title"] for h in heads] == ["The Beginning", "The Middle"]
+
+
+def test_parse_toc_entries_tolerates_ocr_noisy_dot_leaders():
+    toc_pages = [
+        _page(
+            2,
+            "Contents\n"
+            "I. The Old Mill ....... eee 1\n"
+            "II. Crossing the Ford ...................064 2\n"
+            "III. The Stone Bridge ...................045 3\n"
+            "IV. The Mill Stream ....... cee 4\n",
+        )
+    ]
+    entries = parse_toc_entries(toc_pages)
+    assert [e["title"] for e in entries] == [
+        "The Old Mill",
+        "Crossing the Ford",
+        "The Stone Bridge",
+        "The Mill Stream",
+    ]
+    assert [e["page"] for e in entries] == [1, 2, 3, 4]
+
+
+def test_ocr_noisy_roman_numerals_with_title_case_headings():
+    units = [
+        {"pdf_page": 1, "half": None, "text": "I\nThe Old Mill\nThe old mill stood beside the narrow creek.", "geom": None, "normalized": {}},
+        {"pdf_page": 2, "half": None, "text": "I]\nCrossing the Ford\nEarly next morning they reached the crossing.", "geom": None, "normalized": {}},
+        {"pdf_page": 3, "half": None, "text": "II]\nThe Stone Bridge\nBuilt of gray limestone, the bridge spanned the gorge.", "geom": None, "normalized": {}},
+    ]
+    heads = find_roman_headings(units)
+    assert [h["number"] for h in heads] == [1, 2, 3]
+    assert [h["title"] for h in heads] == [
+        "The Old Mill",
+        "Crossing the Ford",
+        "The Stone Bridge",
+    ]
+    assert [h["title_end"] for h in heads] == [2, 2, 2]
+
+    pipe_units = [
+        {"pdf_page": 1, "half": None, "text": "I\nThe Old Mill\nOpening prose.", "geom": None, "normalized": {}},
+        {"pdf_page": 2, "half": None, "text": "I|\nCrossing the Ford\nSecond chapter prose.", "geom": None, "normalized": {}},
+    ]
+    pipe_heads = find_roman_headings(pipe_units)
+    assert [h["number"] for h in pipe_heads] == [1, 2]
+    assert [h["title"] for h in pipe_heads] == ["The Old Mill", "Crossing the Ford"]
+
+
+def test_pure_page_numbers_not_treated_as_roman_numerals():
+    assert _parse_ocr_roman("1") is None
+    assert _parse_ocr_roman("2") is None
+    assert _parse_ocr_roman("3") is None
+    assert _parse_ocr_roman("11") is None
+    assert _parse_ocr_roman("|") is None
+    assert _parse_ocr_roman("]") is None
+
+    assert _parse_ocr_roman("I]") == 2
+    assert _parse_ocr_roman("I|") == 2
+    assert _parse_ocr_roman("Il") == 2
+    assert _parse_ocr_roman("II]") == 3
+    assert _parse_ocr_roman("II|") == 3
+
+    units = [
+        {"pdf_page": 1, "half": None, "text": "2\nCrossing the Ford\nBody prose continues on page two.", "geom": None, "normalized": {}},
+        {"pdf_page": 2, "half": None, "text": "3\nThe Stone Bridge\nBody prose continues on page three.", "geom": None, "normalized": {}},
+    ]
+    assert find_roman_headings(units) == []
+
+
+def test_detect_chapters_splits_scanned_book_with_noisy_toc_and_ocr_romans():
+    pages = [
+        _page(1, "Title Page\nTales of the Valley\nJane Doe"),
+        _page(
+            2,
+            "Contents\n"
+            "I. The Old Mill ....... eee 1\n"
+            "II. Crossing the Ford ...................064 2\n"
+            "III. The Stone Bridge ...................045 3\n",
+        ),
+        _page(3, "I\nThe Old Mill\nThe old mill stood beside the narrow creek."),
+        _page(4, "2\nThe mill wheel turned slowly.\n\nI]\nCrossing the Ford\nEarly next morning they reached the crossing."),
+        _page(5, "3\nThe water was cold.\n\nII]\nThe Stone Bridge\nBuilt of gray limestone, the bridge spanned the gorge."),
+    ]
+    chapters = detect_chapters(pages)
+    assert [c["title"] for c in chapters] == [
+        "The Old Mill",
+        "Crossing the Ford",
+        "The Stone Bridge",
+    ]
+    assert [c["start_page"] for c in chapters] == [3, 4, 5]
+    assert [c["heading_end_line"] for c in chapters] == [2, 5, 5]

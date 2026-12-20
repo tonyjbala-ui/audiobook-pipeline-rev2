@@ -328,7 +328,10 @@ def parse_pdf(data: bytes, use_ocr: bool = True, ocr_dpi: int = 300, progress_ca
             from worker.prep import ocr
             from worker.prep import ocr_cleanup
 
-            candidate = ocr.ocr_page(page, dpi=ocr_dpi, language=language, clip=clip)
+            ocr_kwargs: dict = {"dpi": ocr_dpi, "language": language}
+            if clip is not None:
+                ocr_kwargs["clip"] = clip
+            candidate = ocr.ocr_page(page, **ocr_kwargs)
             cand_text = candidate["text"]
             use_candidate = bool(cand_text) and (
                 not garbled_embedded or _is_better_text(cand_text, text, language)
