@@ -29,6 +29,7 @@ Stages:
 
 from __future__ import annotations
 
+import itertools
 import json
 import logging
 import math
@@ -351,23 +352,128 @@ def engine_flags() -> dict[str, bool]:
 def parallel_workers() -> int:
     """Chapter chains in flight (#115; previously loose-chunk workers, #93).
 
-    Default 2: the twice-proven engine-process count on the 16 GB GPU 1
-    (0 failed segments across both measured runs; the one 3-worker run
-    that lost 2 segments to silence is undiagnosed — #111's per-segment
-    failure capture now makes any recurrence self-documenting). The unit
-    of work changed from loose chunks to chapter chains, so the count is
-    chapters in flight; chunks run serially inside each chain. Ty's call
-    stands on the measured data; RECIPE_PARALLEL overrides.
+    RECIPE_PARALLEL, when set, is honored as-is (explicit operator choice).
+    Otherwise the declared tts.engine_flags.parallel_workers is only an
+    UPPER bound: each parallel worker is its own spawned process that loads
+    its own CosyVoice 3 instance, and the live TonyB Docker run (16 GB
+    Docker RAM, 12 GB RTX 3080 Ti) showed both workers dying during model
+    load ("Cannot allocate memory" loading llm.pt, "Protobuf parsing
+    failed" on speech_tokenizer_v3.onnx) before the pool fell back. So the
+    default is memory-aware: the declared count is used only when host /
+    cgroup RAM and GPU VRAM can safely hold that many simultaneous
+    instances; otherwise it drops to what fits, never below 1.
     """
     declared = ((MANIFEST.get("tts") or {}).get("engine_flags") or {}).get("parallel_workers", 2)
     try:
         default = int(declared)
     except (TypeError, ValueError):
         default = 2
+    override = os.environ.get("RECIPE_PARALLEL")
+    if override is not None:
+        try:
+            return max(1, int(override))
+        except ValueError:
+            pass
+    requested = max(1, default)
+    if requested <= 1:
+        return 1
+    safe = memory_safe_workers(requested)
+    if safe < requested:
+        log.info(
+            "Parallel workers: declared %d reduced to %d (RAM available %s GiB, GPU VRAM total %s GiB); set RECIPE_PARALLEL to override",
+            requested, safe, _fmt_gib(available_ram_bytes()), _fmt_gib(gpu_vram_total_bytes()),
+        )
+    return safe
+
+
+# Memory budget per simultaneous CosyVoice 3 engine instance. Measured
+# failure: 2 instances loading at once exhausted 16 GB of Docker RAM.
+# RAM: the parent process plus each spawned worker hold model weights in
+# host memory while loading (llm.pt / flow.pt / ONNX sessions), so budget
+# generously per worker. VRAM: a loaded fp16 CosyVoice 3 instance plus
+# synthesis activations; a 12 GB card cannot be assumed to host 2.
+PARALLEL_RAM_PER_WORKER_GIB = 12.0
+PARALLEL_VRAM_PER_WORKER_GIB = 7.0
+_GIB = float(1 << 30)
+
+
+def _fmt_gib(value: int | None) -> str:
+    return "unknown" if value is None else f"{value / _GIB:.1f}"
+
+
+def _read_int_file(path: str) -> int | None:
     try:
-        return max(1, int(os.environ.get("RECIPE_PARALLEL", str(default))))
+        raw = pathlib.Path(path).read_text().strip()
+    except OSError:
+        return None
+    if not raw or raw == "max":
+        return None
+    try:
+        value = int(raw)
     except ValueError:
-        return max(1, default)
+        return None
+    # cgroup v1 reports a huge sentinel when unlimited.
+    if value <= 0 or value >= (1 << 60):
+        return None
+    return value
+
+
+def available_ram_bytes() -> int | None:
+    """Memory this process may still use: the smallest of host
+    MemAvailable and any cgroup (v2 or v1) limit minus current usage."""
+    candidates: list[int] = []
+    try:
+        for line in pathlib.Path("/proc/meminfo").read_text().splitlines():
+            if line.startswith("MemAvailable:"):
+                candidates.append(int(line.split()[1]) * 1024)
+                break
+    except (OSError, ValueError, IndexError):
+        pass
+    for limit_path, usage_path in (
+        ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory.current"),
+        ("/sys/fs/cgroup/memory/memory.limit_in_bytes", "/sys/fs/cgroup/memory/memory.usage_in_bytes"),
+    ):
+        limit = _read_int_file(limit_path)
+        if limit is not None:
+            usage = _read_int_file(usage_path) or 0
+            candidates.append(max(0, limit - usage))
+    return min(candidates) if candidates else None
+
+
+def gpu_vram_total_bytes() -> int | None:
+    """Total VRAM of the CUDA device (nvidia-smi), or None if unknown."""
+    try:
+        out = subprocess.run(
+            ["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=10, check=True,
+        ).stdout
+        first = out.strip().splitlines()[0].strip()
+        return int(float(first) * (1 << 20))
+    except Exception:  # noqa: BLE001 - no GPU / no nvidia-smi -> unknown
+        return None
+
+
+def memory_safe_workers(
+    requested: int,
+    ram_bytes: int | None = None,
+    vram_bytes: int | None = None,
+    probe: bool = True,
+) -> int:
+    """Largest worker count <= requested whose simultaneous engine
+    instances fit the RAM and VRAM budgets. Unknown RAM -> 1 (cannot
+    prove 2 fit). Unknown VRAM (CPU-only / no nvidia-smi) is not used
+    to reduce the count."""
+    if probe:
+        if ram_bytes is None:
+            ram_bytes = available_ram_bytes()
+        if vram_bytes is None:
+            vram_bytes = gpu_vram_total_bytes()
+    if ram_bytes is None:
+        return 1
+    fit = int(ram_bytes / (PARALLEL_RAM_PER_WORKER_GIB * _GIB))
+    if vram_bytes is not None:
+        fit = min(fit, int(vram_bytes / (PARALLEL_VRAM_PER_WORKER_GIB * _GIB)))
+    return max(1, min(requested, fit))
 
 
 def chapter_filename(chapter_number: int) -> str:
@@ -1594,6 +1700,229 @@ def synthesize_chains(
 
 
 # ---------------------------------------------------------------------------
+# Sentence-break pause floor
+# ---------------------------------------------------------------------------
+# CosyVoice renders its own inter-sentence pauses, and the 200 ms crossfade
+# at chunk joins eats part of the silence on either side of a seam. The live
+# TonyB Docker run measured 8 of 21 sentence breaks under 0.5 s (worst
+# 0.03 s at "stove. | For a while"). Anthony's standing preference: sentence
+# breaks never under ~0.5 s, standard breaks ~0.7 s. After a chapter is
+# assembled, each sentence break whose pause is short is topped up to the
+# target by inserting digital silence in the middle of the existing pause
+# (already ~zero, so no click), or — when the sentences run together with no
+# pause at all — at the quietest point between the two words, with short
+# fades on both sides of the cut.
+SENTENCE_PAUSE_TARGET_S = 0.70
+SENTENCE_PAUSE_FLOOR_S = 0.50
+SENTENCE_PAUSE_QUIET_DB = -45.0
+SENTENCE_PAUSE_FADE_MS = 8
+
+
+def sentence_pauses_enabled() -> bool:
+    return os.environ.get("RECIPE_SENTENCE_PAUSES", "1") not in ("0", "False", "false")
+
+
+def script_sentences(text: str) -> list[str]:
+    """Split narration text into sentences at . ! ? (plus closing quotes)."""
+    parts = re.split(r"(?<=[.!?])[\"\u201d\u2019']?\s+(?=[\"\u201c'(\[A-Z0-9])", text.strip())
+    return [p for p in parts if p.strip()]
+
+
+def _norm_word(word: str) -> str:
+    return re.sub(r"[^a-z0-9']", "", word.lower().replace("\u2019", "'"))
+
+
+def sentence_boundary_times(
+    words: list[tuple[float, float, str]],
+    sentences: list[str],
+) -> list[tuple[float, float, int]]:
+    """Map sentence breaks in the script onto ASR word times.
+
+    words: (start, end, text) from the ASR. Returns (prev_word_end,
+    next_word_start, sentence_index) for every sentence break whose two
+    neighbouring script words were both matched to ASR words. Breaks that
+    cannot be matched are skipped (never guessed).
+    """
+    import difflib
+
+    script_words: list[tuple[str, int]] = []
+    for si, sentence in enumerate(sentences):
+        for word in sentence.split():
+            if _norm_word(word):
+                script_words.append((_norm_word(word), si))
+    asr = [(_norm_word(w[2]), float(w[0]), float(w[1])) for w in words if _norm_word(w[2])]
+    matcher = difflib.SequenceMatcher(None, [a[0] for a in asr], [s[0] for s in script_words], autojunk=False)
+    matched: dict[int, int] = {}
+    for a, b, size in matcher.get_matching_blocks():
+        for k in range(size):
+            matched[a + k] = b + k
+    out: list[tuple[float, float, int]] = []
+    keys = sorted(matched)
+    for k1, k2 in itertools.pairwise(keys):
+        s1 = script_words[matched[k1]][1]
+        s2 = script_words[matched[k2]][1]
+        if s2 == s1 + 1:
+            out.append((asr[k1][2], asr[k2][1], s1))
+    return out
+
+
+def quiet_runs(
+    samples,
+    sample_rate: int,
+    threshold_db: float = SENTENCE_PAUSE_QUIET_DB,
+    window_ms: int = 5,
+    merge_ms: int = 60,
+    min_ms: int = 20,
+) -> tuple[list[tuple[float, float]], Any, int]:
+    """Low-energy runs (start_s, end_s), relative to the file peak. Nearby
+    runs separated by <= merge_ms are joined (brief stop-consonant bursts
+    inside a pause)."""
+    import numpy as np
+
+    x = np.asarray(samples, dtype=np.float64)
+    win = max(1, int(sample_rate * window_ms / 1000.0))
+    n = len(x) // win
+    if n == 0:
+        return [], np.zeros(0), win
+    ref = float(np.max(np.abs(x))) + 1e-12
+    frames = x[: n * win].reshape(n, win)
+    db = 20.0 * np.log10(np.sqrt(np.mean(frames ** 2, axis=1)) + 1e-12) - 20.0 * np.log10(ref)
+    quiet = db < threshold_db
+    runs: list[list[float]] = []
+    start: int | None = None
+    for i, q in enumerate(quiet):
+        if q and start is None:
+            start = i
+        if not q and start is not None:
+            runs.append([start * win / sample_rate, i * win / sample_rate])
+            start = None
+    if start is not None:
+        runs.append([start * win / sample_rate, n * win / sample_rate])
+    merged: list[list[float]] = []
+    for run in runs:
+        if merged and (run[0] - merged[-1][1]) * 1000.0 <= merge_ms:
+            merged[-1][1] = run[1]
+        else:
+            merged.append(run)
+    return [tuple(r) for r in merged if (r[1] - r[0]) * 1000.0 >= min_ms], db, win
+
+
+def plan_sentence_pause_inserts(
+    samples,
+    sample_rate: int,
+    boundaries: list[tuple[float, float, int]],
+    target_s: float = SENTENCE_PAUSE_TARGET_S,
+    search_s: float = 0.45,
+) -> list[tuple[float, float, int, str]]:
+    """For each sentence break, decide where and how much silence to add.
+
+    Returns (time_s, seconds_to_insert, sentence_index, kind) where kind is
+    "pad" (inside an existing pause) or "cut" (no pause found: quietest
+    point between the words, faded). Breaks already at the target are
+    left alone, so natural longer pauses are preserved.
+    """
+    import numpy as np
+
+    runs, db, win = quiet_runs(samples, sample_rate)
+    inserts: list[tuple[float, float, int, str]] = []
+    for prev_end, next_start, si in boundaries:
+        lo = min(prev_end, next_start) - search_s
+        hi = max(prev_end, next_start) + search_s
+        candidates = [(rs, re_) for rs, re_ in runs if re_ > lo and rs < hi]
+        # Ignore leading/trailing room tone: a run touching the file edges.
+        duration = len(samples) / float(sample_rate)
+        candidates = [c for c in candidates if c[0] > 0.0 and c[1] < duration]
+        if candidates:
+            rs, re_ = max(candidates, key=lambda r: r[1] - r[0])
+            gap = re_ - rs
+            if gap >= target_s - 0.005:
+                continue
+            inserts.append(((rs + re_) / 2.0, target_s - gap, si, "pad"))
+        else:
+            a = max(0, int((min(prev_end, next_start) - 0.1) * sample_rate / win))
+            z = min(len(db) - 1, int((max(prev_end, next_start) + 0.1) * sample_rate / win))
+            k = a + np.argmin(db[a : z + 1]).item() if z > a and len(db) else a
+            inserts.append((k * win / sample_rate, target_s, si, "cut"))
+    return inserts
+
+
+def apply_silence_inserts(samples, sample_rate: int, inserts, fade_ms: int = SENTENCE_PAUSE_FADE_MS):
+    """Insert silence at each planned point, latest first so earlier
+    times stay valid. "cut" insertions fade the audio out before and in
+    after the cut so the splice cannot click."""
+    import numpy as np
+
+    out = np.asarray(samples).copy()
+    fade = max(1, int(sample_rate * fade_ms / 1000.0))
+    for at, add, _si, kind in sorted(inserts, key=lambda t: -t[0]):
+        i = round(at * sample_rate)
+        i = max(0, min(len(out), i))
+        if kind == "cut":
+            a = max(0, i - fade)
+            if i > a:
+                out[a:i] = out[a:i] * np.linspace(1.0, 0.0, i - a)
+            b = min(len(out), i + fade)
+            if b > i:
+                out[i:b] = out[i:b] * np.linspace(0.0, 1.0, b - i)
+        silence = np.zeros(round(add * sample_rate), dtype=out.dtype)
+        out = np.concatenate([out[:i], silence, out[i:]])
+    return out
+
+
+def transcribe_words(path: pathlib.Path) -> list[tuple[float, float, str]]:
+    """ASR word timestamps for pause placement (whisper, word timestamps).
+    Uses the leak gate's baked-in whisper weights so offline containers work."""
+    import warnings
+
+    import whisper
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = whisper.load_model(
+            leak_gate_model_name(),
+            device=get_device(),
+            download_root=os.environ.get("LEAK_GATE_WHISPER_ROOT") or None,
+        )
+        result = model.transcribe(str(path), temperature=0, word_timestamps=True, language="en")
+    words: list[tuple[float, float, str]] = []
+    for seg in result.get("segments") or []:
+        for w in seg.get("words") or []:
+            words.append((float(w["start"]), float(w["end"]), str(w["word"])))
+    return words
+
+
+def enforce_sentence_pauses(wav_path: pathlib.Path, chapter_text: str, words=None) -> dict[str, Any]:
+    """Top up short sentence-break pauses in an assembled chapter WAV in
+    place. Returns measured evidence for logging. Never raises into the
+    pipeline: on any failure the chapter is left as rendered and the
+    failure is logged."""
+    import numpy as np
+    import soundfile as sf
+
+    sentences = script_sentences(chapter_text)
+    if len(sentences) < 2:
+        return {"breaks": 0, "padded": 0}
+    if words is None:
+        words = transcribe_words(wav_path)
+    data, sample_rate = sf.read(str(wav_path), dtype="float32", always_2d=True)
+    mono = data[:, 0]
+    boundaries = sentence_boundary_times(words, sentences)
+    inserts = plan_sentence_pause_inserts(mono, int(sample_rate), boundaries)
+    if inserts:
+        padded = apply_silence_inserts(mono, int(sample_rate), inserts)
+        if data.shape[1] > 1:
+            padded = np.repeat(padded[:, None], data.shape[1], axis=1)
+        sf.write(str(wav_path), padded, int(sample_rate), subtype="PCM_16")
+    return {
+        "sentences": len(sentences),
+        "breaks": len(sentences) - 1,
+        "matched_breaks": len(boundaries),
+        "padded": len(inserts),
+        "cuts": sum(1 for i in inserts if i[3] == "cut"),
+    }
+
+
+# ---------------------------------------------------------------------------
 # Main pipeline
 # ---------------------------------------------------------------------------
 
@@ -1981,7 +2310,10 @@ def main() -> int:
                 next_idx += 1
 
         chapter_wav_lists[ch_num] = wav_list
-        chapter_info.append({"chapter": ch_num, "title": ch_title, "temp_dir": ch_temp_dir})
+        chapter_info.append({
+            "chapter": ch_num, "title": ch_title, "temp_dir": ch_temp_dir,
+            "text": " ".join(str(seg.get("text") or "") for seg in segments),
+        })
         if chapter_chain:
             chains.append(chapter_chain)
 
@@ -2048,6 +2380,12 @@ def main() -> int:
         crossfade_join(wav_list, ch_wav, declared_overlap_ms())
         ch["wav"] = ch_wav
         log.info("Chapter %d complete", ch["chapter"])
+        if sentence_pauses_enabled():
+            try:
+                pause_stats = enforce_sentence_pauses(ch_wav, ch.get("text", ""))
+                log.info("Chapter %d sentence pauses: %s", ch["chapter"], pause_stats)
+            except Exception as exc:  # noqa: BLE001 - degrade, never fail the render on pause padding
+                log.warning("Chapter %d sentence pause padding skipped (%s)", ch["chapter"], exc)
 
     if not any("wav" in ch for ch in chapter_info):
         log.error("No chapters were generated")

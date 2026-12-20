@@ -1,7 +1,7 @@
 """mastering-chain.yaml drives the mastering step (#181 slice 1).
 
 The chain file declares the loudnorm params and resample rate; the code
-must read them, not hardcode I=-18.
+must read them, not hardcode I=-19.5.
 """
 
 import sys
@@ -23,7 +23,7 @@ def test_mastering_chain_loads_chain_file():
     chain = mastering_chain()
     assert chain.get("chain"), "mastering-chain.yaml must declare a chain"
     loudnorm = next(s for s in chain["chain"] if s.get("filter") == "loudnorm")
-    assert loudnorm["params"]["I"] == -18
+    assert loudnorm["params"]["I"] == -19.5
 
 
 def test_declared_loudness_within_acx_window():
