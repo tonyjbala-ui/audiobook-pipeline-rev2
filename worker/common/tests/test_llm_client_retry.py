@@ -25,9 +25,9 @@ _ANALYSIS = {
     "subject_summary": "A slow but successful analysis.",
     "author_tone": "Measured.",
     "narration_style_recommendations": [
-        {"style": "literary-fiction", "reason": "Prose", "confidence": "high"},
+        {"style": "noir-mystery", "reason": "Prose", "confidence": "high"},
         {"style": "neutral", "reason": "Broad", "confidence": "medium"},
-        {"style": "warm", "reason": "Tone", "confidence": "medium"},
+        {"style": "childrens-story", "reason": "Tone", "confidence": "medium"},
     ],
     "suggested_voice_recipes": [],
 }

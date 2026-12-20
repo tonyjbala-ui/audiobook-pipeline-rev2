@@ -12,6 +12,11 @@ Return a single JSON object with exactly these keys:
 - suggested_voice_recipes: array of objects, each with recipe, style, reason
 
 confidence must be one of: high, medium, low.
+When the user message lists available voice recipes, every "style" must be
+copied exactly from the styles those recipes declare, and every "recipe" must
+be copied exactly from those declared recipe names; never invent styles or
+recipe ids. If it says no recipe declarations are available, recommend styles
+freely as before.
 Do not include markdown. Do not include keys outside that schema.
 """
 
