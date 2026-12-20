@@ -37,6 +37,7 @@ from worker.prep.metadata_enrich import enrich_metadata
 from worker.prep.narrator_script import build_narrator_script, validate_script
 from worker.prep.page_ledger import build_page_ledger, validate_page_ledger
 from worker.prep.pdf_parser import classify_page, detect_chapters, parse_pdf
+from worker.prep.textutils import has_spaced_letter_debris
 
 logger = logging.getLogger("worker.prep")
 
@@ -105,6 +106,27 @@ def validate_epub_bytes(data: bytes) -> list[str]:
                     value = (element.text or "").strip() if element is not None else ""
                     if not value or value == placeholder:
                         errors.append(f"EPUB metadata has no real {tag}")
+                ident_el = root.find(f".//{dc}identifier")
+                identifier = (ident_el.text or "").strip() if ident_el is not None else ""
+                if not identifier.startswith("urn:uuid:"):
+                    errors.append("EPUB dc:identifier is not a urn:uuid identifier")
+                else:
+                    try:
+                        uuid.UUID(identifier[len("urn:uuid:"):])
+                    except ValueError:
+                        errors.append(f"EPUB dc:identifier is not a valid UUID: {identifier!r}")
+                for page_name in (n for n in names if n.endswith((".xhtml", ".html", ".htm"))):
+                    page_root = ET.fromstring(zf.read(page_name))
+                    if has_spaced_letter_debris(" ".join(page_root.itertext())):
+                        errors.append(f"EPUB {page_name} contains spaced-letter OCR debris")
+                for ncx_name in (n for n in names if n.endswith(".ncx")):
+                    ncx = ET.fromstring(zf.read(ncx_name))
+                    for meta in ncx.iter():
+                        if (meta.tag.endswith("meta") and meta.get("name") == "dtb:uid"
+                                and (meta.get("content") or "").strip() != identifier):
+                            errors.append(
+                                f"EPUB {ncx_name} dtb:uid does not match dc:identifier"
+                            )
     except Exception as exc:
         errors.append(f"EPUB is not a readable zip: {exc}")
     return errors
@@ -771,6 +793,10 @@ class PrepWorker:
         self.report_progress(job_id, {"stage": "epub", "percent": 90})
         epub_data = build_epub(title, author, language, doc["pages"], chapters, cover=cover_bytes)
         epub_errors = validate_epub_bytes(epub_data)
+        if epub_errors:
+            # #218: an invalid EPUB (bad identifier, dtb:uid mismatch, residual
+            # spaced-letter debris) fails prep; nothing is published.
+            raise ValueError("EPUB validation failed: " + "; ".join(epub_errors))
 
         # Cleanup fidelity report (#65): K/U/R per book — the customer-facing
         # quality statement. Zero unattributed changes is the mechanism

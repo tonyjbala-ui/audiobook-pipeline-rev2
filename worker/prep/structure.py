@@ -35,7 +35,7 @@ UNNUMBERED_SECTION_RE = re.compile(
     r"^\s*(Introduction|Introductory Note|Note to the Reader|Preface|Author's Note|Author's Foreword|"
     r"Foreword|Prologue|Epilogue|Afterword|Coda|"
     r"Part\s+[IVXLC]+|Part\s+\d+|Part\s+[A-Z][a-z]*|"
-    r"Book\s+[IVXLC]+|Book\s+\d+|Book\s+[A-Z][a-z]*|"
+    r"Book\s+(?:(?=[IVXLCivxlc])[Cc]{0,3}(?:[Xx][Cc]|[Xx][Ll]|[Ll]?[Xx]{0,3})(?:[Ii][Xx]|[Ii][Vv]|[Vv]?[Ii]{0,3})|\d+|One|Two|Three|Four|Five|Six|Seven|Eight|Nine|Ten|Eleven|Twelve|Thirteen|Fourteen|Fifteen|Sixteen|Seventeen|Eighteen|Nineteen|Twenty)|"
     r"Appendix\s+[A-Z0-9]+|Appendix\s+[A-Z][a-z]*|"
     r"Interlude|Intermezzo|Prelude|Overture|Curtain|Raise|Drop|"
     r"Act\s+[IVXLC]+|Act\s+\d+|Act\s+[A-Z][a-z]*|"
@@ -165,6 +165,23 @@ def heading_title(lines):
     if not text:
         return ""
     return _title_case(text) if pageparts._mostly_upper(text) else text
+
+
+_BOOK_PHRASE_RE = re.compile(r"^\s*Book\s+[A-Za-z]+\s*[.:]?\s*$", re.IGNORECASE)
+
+
+def _book_phrase_heading(lines, li, expected):
+    """A 'Book <word>' line that is not a numbered division ('BOOK CAME') starts no
+    section by itself, but when it is the middle line of a longer all-caps heading
+    ('HOW THIS' / 'BOOK CAME' / 'TO BE') that heading is still detected, labelled
+    by its own first line rather than by the 'Book ...' fragment (issue #218)."""
+    if not _BOOK_PHRASE_RE.match(lines[li]) or li == 0:
+        return None
+    prev = lines[li - 1].strip()
+    if not (prev and len(prev) <= 50 and pageparts._mostly_upper(prev)) or unnumbered_section_number(prev, expected):
+        return None
+    label = re.sub(r"\s+", " ", prev).strip(" .:")
+    return expected, (_title_case(label) if pageparts._mostly_upper(label) else label)
 
 
 def unnumbered_section_number(line, expected):
@@ -482,6 +499,10 @@ def find_headings(units, toc_entries: list[dict] | None = None):
             if got is None:
                 # Check for unnumbered section headings (Introduction, Part I, etc.)
                 unum = unnumbered_section_number(ln, (found[-1]["number"] + 1) if found else 1)
+                from_book_phrase = False
+                if unum is None:
+                    unum = _book_phrase_heading(lines, li, (found[-1]["number"] + 1) if found else 1)
+                    from_book_phrase = unum is not None
                 if unum is not None:
                     n, label = unum
                     if any(prev.get("unnumbered") and prev.get("label", "").casefold() == label.casefold()
@@ -514,19 +535,25 @@ def find_headings(units, toc_entries: list[dict] | None = None):
                         j >= 0 and lines[j].strip() and len(lines[j].strip()) <= 50
                         and pageparts._mostly_upper(lines[j])
                     )
-                    if title and mid_heading and pageparts._mostly_upper(lines[li]):
+                    if (title or from_book_phrase) and mid_heading and pageparts._mostly_upper(lines[li]):
                         title.insert(0, lines[li].strip())
                         while j >= 0 and lines[j].strip() and len(lines[j].strip()) <= 50 \
                                 and pageparts._mostly_upper(lines[j]):
                             title.insert(0, lines[j].strip())
                             j -= 1
-                    h = {"unit": ui, "line": li, "title_end": k, "number": n, "title": heading_title(title)}
+                    # The heading block starts at the first preceding caps line
+                    # when the matched line is mid-heading ('HOW THIS' / 'BOOK CAME').
+                    heading_start = j + 1 if ((title or from_book_phrase) and mid_heading and j + 1 < li) else li
+                    h = {"unit": ui, "line": heading_start, "title_end": k, "number": n, "title": heading_title(title)}
                     readable = label_from_heading_line(label)
                     if not h["title"]:
                         h["title"] = label
-                    elif readable and not h["title"].casefold().startswith(readable.casefold()) \
+                    elif readable and readable.casefold() != h["title"].casefold() \
                             and readable.casefold() in h["title"].casefold():
-                        readable = None   # a phrase inside the title, not a second spoken label
+                        # A phrase inside the title is not a second spoken label,
+                        # but the section keeps a label so it stays a named
+                        # section (section-<slug>), never 'Chapter N' (#218).
+                        readable = h["title"]
                     if readable:
                         h["label"] = readable
                     h["unnumbered"] = True

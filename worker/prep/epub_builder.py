@@ -29,7 +29,7 @@ def build_epub(
     cover: bytes | None = None,
 ) -> bytes:
     """Build a valid EPUB 3 from parsed pages and chapters."""
-    identifier = _identifier(title, author)
+    identifier = _identifier(title, author, language)
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         # mimetype must be the first, uncompressed entry.
@@ -47,9 +47,15 @@ def build_epub(
     return buf.getvalue()
 
 
-def _identifier(title: str, author: str) -> str:
-    """A real UUID: a package identifier is not a rendering of metadata (#218)."""
-    return f"urn:uuid:{uuid.uuid4()}"
+def _identifier(title: str, author: str, language: str) -> str:
+    """A real UUID: a package identifier is not a rendering of metadata (#218).
+
+    Name-based (RFC 4122 version 5) over title, author and language, so the
+    same book always gets the same identifier across rebuilds, while the
+    identifier itself stays a parseable UUID rather than a metadata slug.
+    """
+    name = f"{title}|{author}|{language}"
+    return f"urn:uuid:{uuid.uuid5(uuid.NAMESPACE_URL, name)}"
 
 
 def _container_xml() -> str:
