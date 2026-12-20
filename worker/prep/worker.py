@@ -29,6 +29,7 @@ from worker.common.storage import (
     upload_package_dir,
 )
 from worker.prep.cover import get_cover
+from worker.prep.docx_parser import classify_docx_item, parse_docx
 from worker.prep.epub_builder import build_epub
 from worker.prep.epub_parser import classify_epub_item, parse_epub
 from worker.prep.llm.analyzer import Analyzer, analyzer_from_settings
@@ -375,7 +376,7 @@ class PrepWorker:
 
     def process_job(self, job: dict) -> dict:
         job_id = job["job_id"]
-        input_format = job["input_format"]
+        input_format = job.get("input_format")
         input_url = job["input_url"]
 
         logger.info("Processing job %s (%s)", job_id, input_format)
@@ -389,7 +390,14 @@ class PrepWorker:
             self._stop_job_heartbeat()
             self._active_claim_token = None
 
-    def _process_job_inner(self, job: dict, job_id: str, input_format: str, input_url: str) -> dict:
+    def _process_job_inner(
+        self, job: dict, job_id: str, input_format: str | None, input_url: str
+    ) -> dict:
+        fmt = (input_format or "").strip().lower()
+        if fmt not in ("pdf", "epub", "docx"):
+            raise ValueError(
+                f"Unsupported input_format: {input_format!r} (expected 'pdf', 'epub', or 'docx')"
+            )
         self.check_cancelled(job_id)
         self.mark_in_progress(job_id)
         self.report_progress(job_id, {"stage": "downloading", "percent": 0})
@@ -414,7 +422,7 @@ class PrepWorker:
         # not a gap.
         abbyy_used = False
         ocr_used = False
-        if input_format == "pdf":
+        if fmt == "pdf":
             logger.info("Parsing PDF...")
             # Get LLM client for OCR cleanup if available
             llm_client = None
@@ -608,7 +616,7 @@ class PrepWorker:
                 for p in raw_pages
                 if p.get("ocr_quality")
             ]
-        else:
+        elif fmt == "epub":
             logger.info("Parsing EPUB...")
             doc = parse_epub(data)
             logger.info("Parsed %d items", doc["total_pages"])
@@ -628,6 +636,32 @@ class PrepWorker:
 
             raw_pages, hyphen_notes = join_cross_page_hyphens(
                 raw_pages, job.get("metadata", {}).get("language") or "eng"
+            )
+        elif fmt == "docx":
+            logger.info("Parsing DOCX...")
+            doc = parse_docx(data)
+            logger.info("Parsed %d sections", doc["total_pages"])
+            self.report_progress(job_id, {"stage": "classifying", "percent": 45})
+            for page in doc["pages"]:
+                action, reason = classify_docx_item(page)
+                page["action"] = action
+                page["reason"] = reason
+            raw_pages = doc["pages"]
+            from worker.prep.cleanup import strip_heading_lines
+            from worker.prep.frontmatter import classify_frontmatter
+
+            fm_sections = classify_frontmatter(raw_pages)
+            chapters = detect_chapters(raw_pages, fm_sections)
+            cleaned_pages, heading_notes = strip_heading_lines(raw_pages, chapters)
+            from worker.prep.cleanup import join_cross_page_hyphens
+
+            cleaned_pages, hyphen_notes = join_cross_page_hyphens(
+                cleaned_pages, job.get("metadata", {}).get("language") or "eng"
+            )
+            doc["pages"] = cleaned_pages
+        else:
+            raise ValueError(
+                f"Unsupported input_format: {input_format!r} (expected 'pdf', 'epub', or 'docx')"
             )
 
         self.check_cancelled(job_id)
@@ -651,7 +685,7 @@ class PrepWorker:
         metadata = doc["metadata"]
         title = metadata.get("title") or job.get("metadata", {}).get("title") or "Unknown Title"
         author = metadata.get("author") or job.get("metadata", {}).get("author") or "Unknown Author"
-        language = job.get("metadata", {}).get("language") or "en"
+        language = job.get("metadata", {}).get("language") or metadata.get("language") or "en"
 
         logger.info("Enriching metadata...")
         self.report_progress(job_id, {"stage": "metadata", "percent": 55})
@@ -671,7 +705,7 @@ class PrepWorker:
 
         logger.info("Getting cover...")
         self.report_progress(job_id, {"stage": "cover", "percent": 60})
-        cover_bytes, cover_source = get_cover(data, input_format, title, author, http=self.http)
+        cover_bytes, cover_source = get_cover(data, fmt, title, author, http=self.http)
 
         logger.info("Building page ledger...")
         self.report_progress(job_id, {"stage": "ledger", "percent": 65})
@@ -679,7 +713,7 @@ class PrepWorker:
         # line structure (title-page words, contents entries), and the
         # normalized pages only carry paragraphs. fm_sections was computed
         # once above and is reused (issue #42).
-        ledger = build_page_ledger(input_format, input_url, raw_pages, chapters, fm_sections)
+        ledger = build_page_ledger(fmt, input_url, raw_pages, chapters, fm_sections)
         ledger_errors = validate_page_ledger(ledger, doc["total_pages"])
         if ledger_errors:
             raise ValueError(f"Page ledger validation failed: {ledger_errors}")
@@ -687,7 +721,7 @@ class PrepWorker:
         logger.info("Building narrator script...")
         self.report_progress(job_id, {"stage": "script", "percent": 70})
         script = build_narrator_script(
-            job_id, input_format, input_url, title, author, language, doc["pages"], chapters
+            job_id, fmt, input_url, title, author, language, doc["pages"], chapters
         )
         script_errors = validate_script(script, ledger)
         if script_errors:
@@ -820,7 +854,7 @@ class PrepWorker:
         manifest = build_manifest(
             job_id,
             package_files,
-            source={"format": input_format, "url": input_url, "page_count": doc["total_pages"]},
+            source={"format": fmt, "url": input_url, "page_count": doc["total_pages"]},
             book={"title": title, "author": author, "language": language},
             cover={"source": cover_source},
             statistics={

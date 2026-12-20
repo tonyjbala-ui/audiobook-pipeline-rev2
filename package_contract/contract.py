@@ -208,10 +208,10 @@ def _resolve_ref(
 ) -> tuple[bool, set[int]]:
     """Resolve one source_ref. Returns (ok, covered_positions).
 
-    For pdf, positions are page numbers; for epub they are 1-based spine
+    For pdf, positions are page numbers; for epub and docx they are 1-based
     item positions (the ledger preserves parser order — page-ledger.md:
-    "no gaps or duplicates"). Raw hrefs resolve against the epub item set
-    but contribute no positional coverage.
+    "no gaps or duplicates"). Raw item names/hrefs resolve against the item
+    set but contribute no positional coverage.
     """
     if ref == "credits":
         return True, set()
@@ -234,7 +234,7 @@ def _resolve_ref(
             return ok, covered if ok else set()
         ok = end <= item_count
         return ok, set(range(start, end + 1)) if ok else set()
-    if fmt == "epub" and ref in item_set:
+    if fmt in ("epub", "docx") and ref in item_set:
         return True, set()
     return False, set()
 
@@ -243,8 +243,8 @@ def cross_reference_errors(script: dict, ledger: dict) -> list[str]:
     """Script segment/chapter refs must resolve to the ledger, and every kept
     page/item must be referenced by the script (book-package.md Validation)."""
     fmt = ledger.get("source_format")
-    if fmt not in ("pdf", "epub"):
-        return ["page ledger has no recognized source_format ('pdf' or 'epub'); cannot cross-reference the narrator script"]
+    if fmt not in ("pdf", "epub", "docx"):
+        return ["page ledger has no recognized source_format ('pdf', 'epub', or 'docx'); cannot cross-reference the narrator script"]
 
     if fmt == "pdf":
         entries = ledger.get("pages") or []

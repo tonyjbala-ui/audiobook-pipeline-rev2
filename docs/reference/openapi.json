@@ -1640,7 +1640,7 @@
               }
             ],
             "title": "Input Format",
-            "description": "Prep only: source format (pdf or epub)"
+            "description": "Prep only: source format (pdf, epub, or docx)"
           },
           "input_url": {
             "anyOf": [

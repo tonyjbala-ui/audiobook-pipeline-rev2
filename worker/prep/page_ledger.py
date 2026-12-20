@@ -79,7 +79,7 @@ def build_page_ledger(
             )
         structure = _build_structure(chapters, fm_sections, pages, item_mode=True)
         ledger = {
-            "source_format": "epub",
+            "source_format": source_format or "epub",
             "source_file": source_file,
             "total_items": len(entries),
             "items": entries,
