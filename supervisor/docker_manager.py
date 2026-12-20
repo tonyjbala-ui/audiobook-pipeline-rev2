@@ -157,10 +157,6 @@ class DockerManager:
             "REDIS_HOST": self.settings.redis_host,
             "REDIS_PORT": str(self.settings.redis_port),
             "REDIS_PASSWORD": self.settings.redis_password,
-            "S3_ENDPOINT": self.settings.s3_endpoint,
-            "S3_BUCKET": self.settings.s3_bucket,
-            "S3_ACCESS_KEY": self.settings.s3_access_key,
-            "S3_SECRET_KEY": self.settings.s3_secret_key,
             **self._llm_env(),
         }
         code = self.runner.run(name, self.settings.probe_image, env, timeout=60)
@@ -188,10 +184,6 @@ class DockerManager:
             "REDIS_HOST": self.settings.redis_host,
             "REDIS_PORT": str(self.settings.redis_port),
             "REDIS_PASSWORD": self.settings.redis_password,
-            "S3_ENDPOINT": self.settings.s3_endpoint,
-            "S3_BUCKET": self.settings.s3_bucket,
-            "S3_ACCESS_KEY": self.settings.s3_access_key,
-            "S3_SECRET_KEY": self.settings.s3_secret_key,
             "STORAGE_ROOT": "/var/lib/audiobook",
             "GPU_DEVICE": os.environ.get("GPU_DEVICE", ""),
             **self._llm_env(),

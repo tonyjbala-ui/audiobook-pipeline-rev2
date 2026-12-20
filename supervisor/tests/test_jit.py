@@ -21,10 +21,6 @@ def settings(**overrides) -> SupervisorSettings:
         redis_port=6379,
         redis_password="pw",
         redis_db=0,
-        s3_endpoint="",
-        s3_bucket="",
-        s3_access_key="",
-        s3_secret_key="",
         llm_base_url="http://llm:8080/v1",
         llm_api_key="llm-secret",
         llm_model="local-model",
@@ -178,3 +174,54 @@ def test_loop_starts_worker_on_queue_depth():
 
     run_loop(client, docker, sleep=lambda: None, stop=stop, hardware={"cpu": 2, "ram_gb": 4, "gpu": None})
     assert any(r[0] == "audiobook-worker-prep" for r in runner.runs)
+
+
+def test_docker_manager_injects_no_s3_env_from_s3_free_or_legacy_config(tmp_path, monkeypatch):
+    """#252: supervisor loads S3-free (and ignores legacy s3:) YAML and injects no S3_* env."""
+    import yaml
+
+    from supervisor.config import load_settings
+
+    for var in ("S3_ENDPOINT", "S3_BUCKET", "S3_ACCESS_KEY", "S3_SECRET_KEY"):
+        monkeypatch.delenv(var, raising=False)
+
+    cfg_path = tmp_path / "supervisor.yaml"
+    cfg_path.write_text(
+        yaml.safe_dump(
+            {
+                "node": {"id": "dev-node"},
+                "coordinator": {"url": "http://coordinator:8000/api/v1", "api_key": "k"},
+                "redis": {"host": "127.0.0.1", "port": 6379},
+                "docker": {
+                    "images": {
+                        "prep": "audiobook-prep:latest",
+                        "tts": "audiobook-tts:latest",
+                        "recipe": "audiobook-recipe:local",
+                        "probe": "audiobook-probe:dev",
+                    }
+                },
+                "queues": ["prep", "convert"],
+            }
+        )
+    )
+    loaded = load_settings(cfg_path)
+    for attr in ("s3_endpoint", "s3_bucket", "s3_access_key", "s3_secret_key"):
+        assert not hasattr(loaded, attr)
+
+    runner = FakeRunner()
+    docker = DockerManager(loaded, runner, _fake_client())
+    docker.start_worker("prep")
+    docker.start_worker("tts")
+    docker.start_probe("p-s3", "prep")
+
+    assert len(runner.runs) == 3
+    for run in runner.runs:
+        assert not any(k.startswith("S3_") for k in run[2]), f"unexpected S3_* env in {run[0]}: {run[2]}"
+
+    legacy_path = tmp_path / "legacy.yaml"
+    legacy_path.write_text(
+        cfg_path.read_text()
+        + yaml.safe_dump({"s3": {"endpoint": "http://minio:9000", "bucket": "b", "access_key": "a", "secret_key": "s"}})
+    )
+    legacy_loaded = load_settings(legacy_path)
+    assert not hasattr(legacy_loaded, "s3_endpoint")

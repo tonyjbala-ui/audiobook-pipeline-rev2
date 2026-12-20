@@ -116,3 +116,43 @@ def test_prep_keeps_the_local_prefix_when_no_s3_is_configured(tmp_path):
     package_dir = storage_root / "packages" / "j-local"
     assert (package_dir / "manifest.json").is_file()
     assert (package_dir / "book.epub").is_file()
+
+
+def test_prep_completes_s3_job_with_s3_free_node_env(tmp_path, monkeypatch):
+    """#252: prep worker completes an s3:// job with no S3_* env vars set."""
+    from worker.common.settings import flatten_worker_settings
+
+    for var in ("S3_ENDPOINT", "S3_BUCKET", "S3_ACCESS_KEY", "S3_SECRET_KEY"):
+        monkeypatch.delenv(var, raising=False)
+
+    uploaded = _stub_s3_transfer(monkeypatch)
+    recorder = _CompletionRecorder()
+    out = tmp_path / "out"
+    out.mkdir()
+    pdf_path = tmp_path / "book.pdf"
+    pdf_path.write_bytes(make_test_pdf())
+
+    settings = flatten_worker_settings(
+        {
+            "worker": {"node_id": "n", "type": "prep"},
+            "coordinator": {"url": "http://c/api/v1", "api_key": "k"},
+            "storage": {"root": str(tmp_path / "storage")},
+        }
+    )
+    assert not any(k.startswith("s3_") for k in settings)
+
+    worker = _stub_prep_worker(tmp_path, out, http=recorder)
+    worker.settings = settings
+    job = {
+        "job_id": "j-s3-clean",
+        "type": "prep",
+        "input_format": "pdf",
+        "input_url": f"file://{pdf_path}",
+        "output_prefix": "s3://pipeline-bucket/packages/j-s3-clean/",
+        "metadata": {"title": "T", "author": "A"},
+    }
+
+    worker.process_job(job)
+
+    assert "packages/j-s3-clean/manifest.json" in uploaded
+    assert recorder.completed[-1]["package_url"] == "s3://pipeline-bucket/packages/j-s3-clean/"
