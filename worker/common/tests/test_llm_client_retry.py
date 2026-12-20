@@ -25,9 +25,9 @@ _ANALYSIS = {
     "subject_summary": "A slow but successful analysis.",
     "author_tone": "Measured.",
     "narration_style_recommendations": [
-        {"style": "literary-fiction", "reason": "Prose", "confidence": "high"},
+        {"style": "noir-mystery", "reason": "Prose", "confidence": "high"},
         {"style": "neutral", "reason": "Broad", "confidence": "medium"},
-        {"style": "warm", "reason": "Tone", "confidence": "medium"},
+        {"style": "childrens-story", "reason": "Tone", "confidence": "medium"},
     ],
     "suggested_voice_recipes": [],
 }
@@ -250,12 +250,12 @@ def test_malformed_response_is_not_retried(scripted_endpoint):
 
 def test_retry_budget_resolves_from_config_then_env():
     nested = llm_settings_from_mapping(
-        {"llm": {"base_url": "http://x/v1", "retry_budget_seconds": 45}}
+        {"llm": {"base_url": "http://x/v1", "retry_budget_seconds": 45}}, environ={}
     )
     assert nested.retry_budget_seconds == 45
 
     flat = llm_settings_from_mapping(
-        {"llm_base_url": "http://x/v1", "llm_retry_budget_seconds": 75}
+        {"llm_base_url": "http://x/v1", "llm_retry_budget_seconds": 75}, environ={}
     )
     assert flat.retry_budget_seconds == 75
 

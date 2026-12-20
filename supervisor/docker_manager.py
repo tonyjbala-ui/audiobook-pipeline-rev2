@@ -208,6 +208,7 @@ class DockerManager:
             "LLM_MODEL": self.settings.llm_model,
             "LLM_TIMEOUT_SECONDS": str(self.settings.llm_timeout_seconds),
             "LLM_SLOTS": str(self.settings.llm_slots),
+            "LLM_RETRY_BUDGET_SECONDS": str(self.settings.llm_retry_budget_seconds),
         }
 
     def stop_worker(self, worker_type: str) -> None:

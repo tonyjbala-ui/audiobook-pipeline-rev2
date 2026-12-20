@@ -647,14 +647,14 @@ def test_node_install_writes_llm_into_config_yaml():
     supervisor = yaml.safe_load(host.read(prefix + "/config/supervisor.yaml"))
     prep = yaml.safe_load(host.read(prefix + "/config/worker-prep.yaml"))
     tts = yaml.safe_load(host.read(prefix + "/config/worker-tts.yaml"))
-    for doc in (supervisor, prep, tts):
-        assert doc["llm"]["base_url"] == "http://127.0.0.1:8080/v1"
-        assert doc["llm"]["model"] == "local-model"
-        assert doc["llm"]["api_key"] == "secret-llm"
-        assert int(doc["llm"]["slots"]) == 8
-        assert int(doc["llm"]["timeout_seconds"]) == 90
-    # The llm.required flag is dead: never written, never consumed.
-    assert "required" not in prep["llm"]
+    assert supervisor["llm"]["base_url"] == "http://127.0.0.1:8080/v1"
+    assert supervisor["llm"]["model"] == "local-model"
+    assert supervisor["llm"]["api_key"] == "secret-llm"
+    assert int(supervisor["llm"]["slots"]) == 8
+    assert int(supervisor["llm"]["timeout_seconds"]) == 90
+    # #97: the supervisor owns the llm block; worker YAML copies carry none.
+    assert "llm" not in prep
+    assert "llm" not in tts
     env = parse_env(host.read(linux_paths()["node_env"]))
     assert env["LLM_BASE_URL"] == "http://127.0.0.1:8080/v1"
     assert env["LLM_MODEL"] == "local-model"

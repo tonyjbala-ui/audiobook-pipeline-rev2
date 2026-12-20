@@ -519,7 +519,7 @@ def test_llm_analyzer_normalizes_response():
                               "author_tone": "Dark and slow.",
                               "narration_style_recommendations": [
                                 {"style": "noir-mystery", "reason": "Dark tone", "confidence": "high"},
-                                {"style": "literary-fiction", "reason": "Prose", "confidence": "medium"},
+                                {"style": "childrens-story", "reason": "Prose", "confidence": "medium"},
                                 {"style": "neutral", "reason": "Broad", "confidence": "medium"}
                               ],
                               "suggested_voice_recipes": [
@@ -554,7 +554,7 @@ def test_llm_analyzer_normalizes_response():
     )
     assert result["subject_summary"].startswith("A castle")
     assert len(result["narration_style_recommendations"]) == 3
-    assert result["suggested_voice_recipes"][0]["recipe"] == "narrator-deep-male-v2"
+    assert result["suggested_voice_recipes"] == []  # undeclared narrator-deep-male-v2 dropped (#216)
 
 
 def test_llm_required_without_endpoint_raises():
@@ -569,7 +569,8 @@ def test_llm_required_without_endpoint_raises():
         assert "base_url" in str(exc)
 
 
-def test_prep_worker_llm_timeout_not_inherited_from_coordinator_client():
+def test_prep_worker_llm_timeout_not_inherited_from_coordinator_client(monkeypatch):
+    monkeypatch.delenv("LLM_TIMEOUT_SECONDS", raising=False)
     """#126 D8: the analyzer's LLM client must honor the configured LLM
     timeout (default 120s) instead of inheriting the 30s coordinator-API
     client, which cut Fable off at exactly 30s mid-generation."""

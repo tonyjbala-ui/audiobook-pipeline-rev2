@@ -55,7 +55,7 @@ def test_job_json_schema_matches_model(app):
 
 
 def test_generated_openapi_reference_matches_app(app):
-    path = REPO_ROOT / "docs" / "api" / "openapi.json"
+    path = REPO_ROOT / "docs" / "reference" / "openapi.json"
     assert path.exists(), (
         "docs/reference/openapi.json is missing — regenerate with "
         ".venv/bin/python docs/reference/generate_openapi.py"

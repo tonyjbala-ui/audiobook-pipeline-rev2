@@ -59,8 +59,15 @@ class LLMSettings:
         return f"{root}/v1/chat/completions"
 
 
+_EXPLICIT_EMPTY = "\0explicit-empty"
+
+
 def llm_settings_from_mapping(settings: dict | None, environ: dict | None = None) -> LLMSettings:
-    """Resolve LLM settings from a flat/nested worker dict and process env."""
+    """Resolve LLM settings from a flat/nested worker dict and process env.
+
+    #97: the supervisor injects the LLM config as LLM_* env vars, so a set
+    LLM_* env var wins over a nested `llm:` block left in a worker YAML.
+    """
     import os
 
     env = environ if environ is not None else os.environ
@@ -76,36 +83,51 @@ def llm_settings_from_mapping(settings: dict | None, environ: dict | None = None
 
     base_url = first(
         data.get("llm_base_url"),
-        nested.get("base_url"),
         env.get("LLM_BASE_URL"),
+        nested.get("base_url"),
     )
     # Do not fall back to settings["api_key"] (that is the coordinator node key).
+    # When the supervisor injected the endpoint (LLM_BASE_URL), an empty
+    # LLM_API_KEY / LLM_MODEL is a deliberate value (open or endpoint-only
+    # server) and must not fall through to a stale worker `llm:` block.
+    injected = str(env.get("LLM_BASE_URL") or "").strip() != ""
+
+    def env_value(key: str) -> object:
+        value = env.get(key)
+        if injected:
+            # The injected endpoint owns key/model: an unset or empty value
+            # means "none", never a stale worker YAML value.
+            return str(value) if value not in (None, "") else _EXPLICIT_EMPTY
+        return value
+
     api_key = first(
         data.get("llm_api_key"),
+        env_value("LLM_API_KEY"),
         nested.get("api_key"),
-        env.get("LLM_API_KEY"),
     )
+    api_key = "" if api_key == _EXPLICIT_EMPTY else api_key
     model = first(
         data.get("llm_model"),
+        env_value("LLM_MODEL"),
         nested.get("model"),
-        env.get("LLM_MODEL"),
     )
+    model = "" if model == _EXPLICIT_EMPTY else model
     timeout_raw = first(
         data.get("llm_timeout_seconds"),
-        nested.get("timeout_seconds"),
         env.get("LLM_TIMEOUT_SECONDS"),
+        nested.get("timeout_seconds"),
         default="120",
     )
     slots_raw = first(
         data.get("llm_slots"),
-        nested.get("slots"),
         env.get("LLM_SLOTS"),
+        nested.get("slots"),
         default="0",
     )
     retry_budget_raw = first(
         data.get("llm_retry_budget_seconds"),
-        nested.get("retry_budget_seconds"),
         env.get("LLM_RETRY_BUDGET_SECONDS"),
+        nested.get("retry_budget_seconds"),
         default="600",
     )
     try:

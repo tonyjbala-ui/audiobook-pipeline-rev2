@@ -151,7 +151,9 @@ def test_validate_m4b_stik_flag(tmp_path):
     assert any("M4B" in e for e in errors)
 
 
-def test_tts_worker_process_job(tmp_path):
+def test_tts_worker_process_job(tmp_path, monkeypatch):
+    for var in ("LLM_BASE_URL", "LLM_API_KEY", "LLM_MODEL", "LLM_TIMEOUT_SECONDS", "LLM_SLOTS", "LLM_RETRY_BUDGET_SECONDS"):
+        monkeypatch.delenv(var, raising=False)
     input_dir = tmp_path / "input"
     input_dir.mkdir()
     (input_dir / "script.json").write_text(json.dumps({"chapters": []}))
