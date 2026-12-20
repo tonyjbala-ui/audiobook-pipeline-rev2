@@ -29,7 +29,10 @@ from __future__ import annotations
 
 import re
 
-from worker.prep.page_types import BACKMATTER_LABEL_RES as BACKMATTER_RE
+from worker.prep.page_types import (
+    BACKMATTER_LABEL_RES as BACKMATTER_RE,
+    is_scan_junk_page,
+)
 
 
 # Keywords that indicate a copyright PAGE (deliberately broader than
@@ -111,10 +114,11 @@ def _has_page_number(text: str, ignore_years: bool = False) -> bool:
     return False
 
 
-def _is_title_page(page_num: int, text: str, stats: dict) -> bool:
+def _is_title_page(page_num: int, text: str, stats: dict, max_page: int = 2) -> bool:
     """Check if a page looks like a title page."""
-    # Title pages are almost always page 1 (or 2 if page 1 is blank/half-title)
-    if page_num > 2:
+    # Title pages are almost always page 1 (or 2 if page 1 is blank/half-title;
+    # shifted when leading scan-junk pages were skipped ahead of it)
+    if page_num > max_page:
         return False
     if stats["non_empty_lines"] == 0 or stats["non_empty_lines"] > TITLE_PAGE_MAX_LINES:
         return False
@@ -240,6 +244,7 @@ def classify_frontmatter(pages: list[dict]) -> dict[int, str]:
     total_pages = len(pages)
     result: dict[int, str] = {}
     frontmatter_done = False
+    leading_scan_junk = 0
 
     for page in pages:
         page_num = page["page"]
@@ -248,6 +253,25 @@ def classify_frontmatter(pages: list[dict]) -> dict[int, str]:
 
         # Skip if no text
         if stats["non_empty_lines"] == 0:
+            continue
+        # Preserve already-skipped pages (blank / illustration only / prior scan-junk)
+        if page.get("action") == "skipped":
+            if page.get("reason") == "scan-junk" and not result and not frontmatter_done:
+                leading_scan_junk += 1
+            continue
+
+        # Scan/utility junk first (before copyright/title heuristics) so a
+        # centered library or digitization stamp can never steal the
+        # frontmatter-title slot, and a corner stamp is skipped instead of
+        # narrated as body prose (issue #61). Mutating action/reason in
+        # place propagates to both page_ledger and narrator_script. Runs
+        # independently of frontmatter_done: is_scan_junk_page is itself
+        # gated to the first SCAN_JUNK_MAX_PAGE pages.
+        if is_scan_junk_page(text, page_num):
+            page["action"] = "skipped"
+            page["reason"] = "scan-junk"
+            if not result and not frontmatter_done:
+                leading_scan_junk += 1
             continue
 
         # Frontmatter detection (only in the first N pages)
@@ -258,7 +282,9 @@ def classify_frontmatter(pages: list[dict]) -> dict[int, str]:
                 continue
             # Only one title page: p2 is often a dedication ('IN MEMORY OF
             # HENRY TENNANT') that also looks short and centered.
-            if "frontmatter-title" not in result.values() and _is_title_page(page_num, text, stats):
+            if "frontmatter-title" not in result.values() and _is_title_page(
+                page_num, text, stats, max_page=2 + leading_scan_junk
+            ):
                 result[page_num] = "frontmatter-title"
                 continue
             if _is_dedication_page(page_num, text, stats):

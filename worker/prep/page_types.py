@@ -68,7 +68,113 @@ BACKMATTER_LABEL_RES = {
 }
 
 
-def classify_text_page(text: str, images: int = 0) -> tuple[str, str]:
+# Leading scan/utility pages (library stamps, scan covers, digitization
+# notices, photocopier inserts) live at the front of scanned books and
+# must be skipped before title-page detection runs (issue #61).
+SCAN_JUNK_MAX_PAGE = 5
+SCAN_JUNK_MAX_CHARS = 600
+SCAN_JUNK_MAX_LINES = 15
+
+# Scan/digitization/library-stamp phrases. Deliberately avoids bare
+# 'library' (book titles like 'The Nag Hammadi Library', series like
+# "Everyman's Library") and bare 'scanned' (prose like 'He scanned the
+# horizon' or OCR test text like 'Scanned body text').
+SCAN_JUNK_KEYWORDS_RE = re.compile(
+    r"(?:"
+    r"\bdigitized\s+by\b"
+    r"|\bgoogle[- ]digitized\b"
+    r"|\bgoogle\s+book\s+search\b"
+    r"|\bbooks\.google\.com\b"
+    r"|\bhathitrust(?:\.org)?\b"
+    r"|\barchive\.org/details\b"
+    r"|\binternet\s+archive\b"
+    r"|\bdigital\s+copy\s+of\s+a\s+book\b"
+    r"|\bscanned\s+(?:for|by|from|with|at|on)\b"
+    r"|\bscan(?:ned)?\s+(?:cover|copy|sheet|stamp|target)\b"
+    r"|^\s*scanned(?:\s+(?:in\b|\d)|\s*[:\-—]|\s*$)"
+    r"|\bphotocop(?:ied|y)\b"
+    r"|\bmicrofilm(?:ed)?\s+(?:by|for|from|at)\b"
+    r"|\bpreservation\s+microfilm\b"
+    r"|\breproduced\s+from\s+(?:microfilm|the\s+original)\b"
+    r"|\b(?:property\s+of|withdrawn\s+from|discarded\s+(?:from|by)|presented\s+by|bequest\s+of)\b[\s\S]{0,80}\blibrary\b"
+    r"|\blibrary\s+(?:stamp|property|copy|bookplate|of\s+the\s+university)\b"
+    r"|\b(?:do\s+not\s+remove|not\s+to\s+be\s+taken)\s+from\s+(?:the\s+)?library\b"
+    r"|\bfor\s+library\s+use\s+only\b"
+    r"|\bex\s+libris\b"
+    r"|\bdate\s+due\b"
+    r"|\breturn\s+on\s+or\s+before\b"
+    r"|\bborrower'?s?\s+card\b"
+    r"|\b(?:call|accession)\s+(?:no\.?|number)\b"
+    r"|\bthis\s+page\s+(?:is\s+)?intentionally\s+(?:left\s+)?blank\b"
+    r")",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+# Real copyright pages often mention 'Library of Congress
+# Cataloging-in-Publication Data' or 'may not be photocopied'. Do not
+# misclassify a legal/copyright page as scan-junk.
+_BOOK_COPYRIGHT_GUARD_RE = re.compile(
+    r"all\s+rights\s+reserved"
+    r"|\bisbn\b"
+    r"|\bcopyright\s*,?\s*(?:©|\(c\)|\d{4}|by\b)"
+    r"|©\s*\d{4}"
+    r"|\bprinted\s+in\b"
+    r"|\bpublished\s+by\b"
+    r"|\bcatalogu?ing[- ]in[- ]publication\b"
+    r"|\bcatalog\s+card\b"
+    r"|\bfirst\s+published\b"
+    r"|\blibrary\s+of\s+congress\s+(?:catalog\w*|number|control\s+number)\b",
+    re.IGNORECASE,
+)
+
+
+# A leading line that opens a book section: the page is content, not a
+# scan stamp ('CHAPTER I', 'Chapter One', 'PREFACE', 'INTRODUCTION', ...).
+SECTION_HEADING_LINE_RE = re.compile(
+    r"^\s*(?:(?:" + NUMBERED_SECTION_WORDS + r")\b|contents\b|acknowledg)",
+    re.IGNORECASE,
+)
+
+
+def is_scan_junk_page(text: str, page_num: int) -> bool:
+    """Return True if a leading page is scan/library utility junk (issue #61).
+
+    Position-gated to the first ``SCAN_JUNK_MAX_PAGE`` pages and bounded by
+    size so body prose or copyright pages mentioning scans/libraries are
+    never skipped. Pages with fewer than 10 characters are left to the
+    blank / illustration-only rules.
+    """
+    if page_num < 1 or page_num > SCAN_JUNK_MAX_PAGE:
+        return False
+    if not text or len(text) < 10:
+        return False
+    lines = [ln.strip() for ln in text.split("\n") if ln.strip()]
+    if not lines or len(lines) > SCAN_JUNK_MAX_LINES:
+        return False
+    if sum(len(ln) for ln in lines) > SCAN_JUNK_MAX_CHARS:
+        return False
+    if _BOOK_COPYRIGHT_GUARD_RE.search(text):
+        return False
+    if SECTION_HEADING_LINE_RE.match(lines[0]):
+        return False
+    # The heading regexes anchor with ^...$ and are not MULTILINE, so test
+    # each top line on its own rather than the joined block.
+    for line in lines[:TOP_LINES]:
+        if (
+            TOC_HEADING_LINE_RE.match(line)
+            or DEDICATION_HEADING_RE.match(line)
+            or ACKNOWLEDGMENTS_HEADING_RE.match(line)
+            or BACKMATTER_HEADING_RE.match(line)
+        ):
+            return False
+    return bool(SCAN_JUNK_KEYWORDS_RE.search(text))
+
+
+def classify_text_page(
+    text: str,
+    images: int = 0,
+    page_num: int | None = None,
+) -> tuple[str, str]:
     """Classify one page (PDF) or spine item (EPUB) of text.
 
     Returns (action, reason). The single classifier behind
@@ -79,6 +185,9 @@ def classify_text_page(text: str, images: int = 0) -> tuple[str, str]:
         if images > 0:
             return "skipped", "illustration only"
         return "skipped", "blank"
+
+    if page_num is not None and is_scan_junk_page(text, page_num):
+        return "skipped", "scan-junk"
 
     lower = text.lower()
     if COPYRIGHT_KEYWORDS_RE.search(lower):
