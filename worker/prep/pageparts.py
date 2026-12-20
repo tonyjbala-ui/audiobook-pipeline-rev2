@@ -1,4 +1,4 @@
-"""Recognize the non-text parts of a page: running header, page number, figure caption."""
+"""Recognize the non-text parts of a page: running header, page number, figure caption, footnotes."""
 import re
 from difflib import SequenceMatcher
 
@@ -282,3 +282,247 @@ def footer_roman(lines):
     if zone:
         return zone[1] - 1, zone[2]
     return None
+
+
+# --- Footnote detection and inline marker stripping -------------------------
+
+_SUPERSCRIPT_NONZERO = "\u00b9\u00b2\u00b3\u2074\u2075\u2076\u2077\u2078\u2079"
+_SUPERSCRIPT_ALL = "\u2070" + _SUPERSCRIPT_NONZERO
+_SUPERSCRIPT_MAP = str.maketrans(_SUPERSCRIPT_ALL, "0123456789")
+_FOOTNOTE_SYMBOLS = "*\u2020\u2021\u00a7"
+_APOS = "'\u2019"
+_CLOSERS_CLASS = "\"'\u201d\u2019)\\]"
+_FOLLOW_PUNCT_CLASS = ",;:!?)\\]\"'\u201d\u2019\u2014\u2013"
+_RULE_CHARS_CLASS = "_\\-\u2013\u2014\u2015\u2500\u2501\u2550"
+
+# Word of >=2 ASCII letters (allowing an internal apostrophe like "don't").
+_WORD_CORE = rf"(?:[A-Za-z]{{2,}}(?:[{_APOS}][A-Za-z]+)?|[A-Za-z][{_APOS}][A-Za-z]+)"
+
+# Inline ASCII footnote marker: 1-2 digits (1..99) glued immediately after
+# a word (>=2 ASCII letters) + punctuation + optional closing quote/paren,
+# followed by whitespace, end-of-line, or punctuation (not a decimal continuation).
+_INLINE_ASCII_FOOTNOTE_RE = re.compile(
+    rf"(?<![A-Za-z0-9])({_WORD_CORE}[.!?;,][{_CLOSERS_CLASS}]*)"
+    rf"([1-9]\d?)"
+    rf"(?=\s|$|[{_FOLLOW_PUNCT_CLASS}]|\.(?!\d))"
+)
+
+# Inline Unicode superscript digits (1..99) glued after a word or punctuation.
+_INLINE_SUPERSCRIPT_FOOTNOTE_RE = re.compile(
+    rf"((?<![A-Za-z0-9]){_WORD_CORE}"
+    rf"|(?<=[A-Za-z0-9{_CLOSERS_CLASS}])[.!?;,][{_CLOSERS_CLASS}]*"
+    rf"|(?<=[A-Za-z0-9])[.!?;,]*[{_CLOSERS_CLASS}]+)"
+    rf"([{_SUPERSCRIPT_NONZERO}][{_SUPERSCRIPT_ALL}]?)"
+    rf"(?=\s|$|[{_FOLLOW_PUNCT_CLASS}]|\.)"
+)
+
+# Inline footnote symbol (*, †, ‡, §) glued immediately after sentence/clause punctuation.
+_INLINE_SYMBOL_FOOTNOTE_RE = re.compile(
+    rf"((?<=[A-Za-z0-9{_CLOSERS_CLASS}])[.!?;,][{_CLOSERS_CLASS}]*)"
+    rf"([{_FOOTNOTE_SYMBOLS}])"
+    rf"(?=\s|$|[{_FOLLOW_PUNCT_CLASS}]|\.(?!\d))"
+)
+
+# Footnote entry starts at the bottom of a page.
+_FOOTNOTE_NUMERIC_START_RE = re.compile(
+    r"^\s*(?:([1-9]\d?)[.)]|\[([1-9]\d?)\])\s+\S+"
+)
+_FOOTNOTE_SUPERSCRIPT_START_RE = re.compile(
+    rf"^\s*([{_SUPERSCRIPT_NONZERO}][{_SUPERSCRIPT_ALL}]?)\s+\S+"
+)
+_FOOTNOTE_SYMBOL_START_RE = re.compile(
+    rf"^\s*([{_FOOTNOTE_SYMBOLS}])\s+\S+"
+)
+_FOOTNOTE_RULE_RE = re.compile(rf"^\s*(?:[{_RULE_CHARS_CLASS}]\s*){{3,}}$")
+
+_MAX_FOOTNOTE_WRAP_LINES = 6
+_FOOTNOTE_HALF_PAGE_MIN_LINES = 8
+
+
+def find_inline_footnote_markers(lines: list[str]) -> set[str]:
+    """Extract inline footnote marker identifiers from body lines.
+
+    Returns normalized ASCII digit strings (e.g. ``"1"``, ``"2"``) and symbol
+    strings (``"*"``, ``"†"``, ``"‡"``, ``"§"``) matched by conservative rules:
+
+    - 1-2 ASCII digits (1..99) glued immediately after a word (>=2 ASCII letters)
+      plus punctuation (``[.!?;,]`` with optional closing quote/paren), followed
+      by whitespace, end-of-line, or punctuation (e.g. ``heartbeat.1``,
+      ``spray."2``, ``fog?3``, ``water,1``). Decimals (``3.14``), version numbers
+      (``v2.1``), years (``1898.``), single-letter abbreviations (``p.1``,
+      ``A.1``), and spaced numbers (``Chapter 1``) are never matched.
+    - 1-2 Unicode superscript digits (``¹``..``⁹⁹``) glued after a word or
+      punctuation, normalized to ASCII digits.
+    - Footnote symbols (``*``, ``†``, ``‡``, ``§``) glued immediately after
+      sentence/clause punctuation (e.g. ``heartbeat.*``, ``spray.†``).
+    """
+    markers: set[str] = set()
+    for line in lines:
+        if not line:
+            continue
+        for m in _INLINE_ASCII_FOOTNOTE_RE.finditer(line):
+            markers.add(m.group(2))
+        for m in _INLINE_SUPERSCRIPT_FOOTNOTE_RE.finditer(line):
+            markers.add(m.group(2).translate(_SUPERSCRIPT_MAP))
+        for m in _INLINE_SYMBOL_FOOTNOTE_RE.finditer(line):
+            markers.add(m.group(2))
+    return markers
+
+
+def _match_footnote_start(line: str) -> tuple[str, str] | None:
+    """Return ``(normalized_marker, kind)`` if ``line`` opens a footnote entry, else None.
+
+    ``kind`` is ``"numeric"``, ``"superscript"``, or ``"symbol"``.
+    """
+    if not line or ORNAMENT_RE.match(line) or _FOOTNOTE_RULE_RE.match(line):
+        return None
+    m = _FOOTNOTE_NUMERIC_START_RE.match(line)
+    if m:
+        return (m.group(1) or m.group(2)), "numeric"
+    m = _FOOTNOTE_SUPERSCRIPT_START_RE.match(line)
+    if m:
+        return m.group(1).translate(_SUPERSCRIPT_MAP), "superscript"
+    m = _FOOTNOTE_SYMBOL_START_RE.match(line)
+    if m:
+        return m.group(1), "symbol"
+    return None
+
+
+def _scan_footnote_entry_ending_at(
+    lines: list[str],
+    end_idx: int,
+    dropped: set[int],
+) -> tuple[int, int, str, str] | None:
+    """Find a footnote entry ending at ``end_idx`` (inclusive), allowing wrapped lines.
+
+    Walks upward from ``end_idx`` across contiguous non-dropped, non-empty lines
+    (at most ``_MAX_FOOTNOTE_WRAP_LINES`` continuation lines) until a footnote
+    entry start is found. Returns ``(start_idx, end_idx + 1, marker, kind)`` or
+    ``None``.
+    """
+    limit = max(0, end_idx - _MAX_FOOTNOTE_WRAP_LINES)
+    k = end_idx
+    while k >= limit:
+        if k in dropped:
+            return None
+        line = lines[k]
+        if not line.strip() or ORNAMENT_RE.match(line) or _FOOTNOTE_RULE_RE.match(line):
+            return None
+        found = _match_footnote_start(line)
+        if found is not None:
+            marker, kind = found
+            return k, end_idx + 1, marker, kind
+        k -= 1
+    return None
+
+
+def footnote_zone(
+    lines: list[str],
+    dropped: set[int] | None = None,
+) -> tuple[int, int, list[str]] | None:
+    """Detect a trailing bottom-of-page footnote block.
+
+    Scans the trailing non-dropped lines at the bottom of a page for one or more
+    footnote entries (including wrapped continuation lines) and an optional
+    horizontal rule separator immediately above the block.
+
+    Guard against stripping legitimate numbered lists in body prose: a purely
+    numeric trailing block is returned only if at least one of its footnote
+    numbers matches an inline footnote marker in the non-dropped lines above the
+    block, or if a horizontal footnote rule separates it from the body above.
+    Blocks using Unicode superscript or symbol markers (``*``, ``†``, ``‡``, ``§``)
+    are accepted directly.
+
+    Returns ``(start_idx, end_idx_exclusive, markers)`` or ``None``.
+    """
+    dropped_set = dropped or set()
+
+    last_idx = len(lines) - 1
+    while last_idx >= 0 and (last_idx in dropped_set or not lines[last_idx].strip()):
+        last_idx -= 1
+    if last_idx < 0:
+        return None
+
+    first_entry = _scan_footnote_entry_ending_at(lines, last_idx, dropped_set)
+    if first_entry is None:
+        return None
+
+    entries = [first_entry]
+    block_start = first_entry[0]
+    block_end = first_entry[1]
+    has_rule = False
+
+    while block_start > 0:
+        idx = block_start - 1
+        while idx >= 0 and idx not in dropped_set and not lines[idx].strip():
+            idx -= 1
+        if idx < 0 or idx in dropped_set:
+            break
+        if _FOOTNOTE_RULE_RE.match(lines[idx]):
+            has_rule = True
+            block_start = idx
+            break
+        prev_entry = _scan_footnote_entry_ending_at(lines, idx, dropped_set)
+        if prev_entry is None:
+            break
+        # Keep entries within the same marker series (numeric / superscript / symbol)
+        # so a numbered body list right above a symbol footnote is not swallowed.
+        if prev_entry[3] != entries[-1][3]:
+            break
+        # Numeric/superscript footnote numbers must ascend top-to-bottom.
+        prev_marker = prev_entry[2]
+        next_marker = entries[-1][2]
+        if prev_marker.isdigit() and next_marker.isdigit() and int(prev_marker) >= int(next_marker):
+            break
+        entries.append(prev_entry)
+        block_start = prev_entry[0]
+
+    entries.reverse()
+    markers = [e[2] for e in entries]
+    kinds = [e[3] for e in entries]
+
+    body_above = [
+        lines[i] for i in range(block_start) if i not in dropped_set and lines[i].strip()
+    ]
+    if not body_above:
+        return None
+
+    fn_non_empty = sum(
+        1
+        for i in range(block_start, block_end)
+        if i not in dropped_set and lines[i].strip() and not _FOOTNOTE_RULE_RE.match(lines[i])
+    )
+    total_non_empty = len(body_above) + fn_non_empty
+    if total_non_empty >= _FOOTNOTE_HALF_PAGE_MIN_LINES and fn_non_empty > len(body_above):
+        return None
+
+    has_non_numeric_marker = any(k in ("superscript", "symbol") for k in kinds)
+    if not (has_rule or has_non_numeric_marker):
+        inline_markers = find_inline_footnote_markers(body_above)
+        if not any(m in inline_markers for m in markers):
+            return None
+
+    return block_start, block_end, markers
+
+
+def strip_inline_footnote_markers(text: str) -> tuple[str, int]:
+    """Strip inline footnote markers from normalized paragraph text.
+
+    Uses the same conservative rules as :func:`find_inline_footnote_markers` so
+    decimals (``3.14``, ``0.5``), version numbers (``v2.1``), years (``in 1898.``),
+    spaced numbers (``Chapter 1``), single-letter abbreviations (``p.1``, ``A.1``),
+    and numbered list items (``1. First item``) are preserved unchanged.
+
+    Returns ``(cleaned_text, count_removed)``.
+    """
+    if not text:
+        return text, 0
+    total = 0
+    cleaned, n = _INLINE_ASCII_FOOTNOTE_RE.subn(r"\g<1>", text)
+    total += n
+    cleaned, n = _INLINE_SUPERSCRIPT_FOOTNOTE_RE.subn(r"\g<1>", cleaned)
+    total += n
+    cleaned, n = _INLINE_SYMBOL_FOOTNOTE_RE.subn(r"\g<1>", cleaned)
+    total += n
+    return cleaned, total
+

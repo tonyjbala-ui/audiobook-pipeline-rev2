@@ -716,6 +716,13 @@ def normalize_pages(pages: list[dict], title: str = "", author: str = "", settin
                 notes.append(("page-number-removed", where,
                               "footer page number %s (roman)" % rz[2]))
 
+        # Detect and remove bottom-of-page footnote block
+        fz = pageparts.footnote_zone(raw, dropped=drop)
+        if fz:
+            drop.update(range(fz[0], fz[1]))
+            notes.append(("footnote-removed", where,
+                          f"footnote block ({', '.join(fz[2])})"))
+
         # Build clean lines (skip dropped lines and ornaments)
         lines = []
         for i, ln in enumerate(raw):
@@ -739,6 +746,10 @@ def normalize_pages(pages: list[dict], title: str = "", author: str = "", settin
             t = fix_quotes(t, where, notes)
             t = re.sub(r"\s+", " ", t).strip()
             t = drop_scanner_debris(t)
+            t, fn_count = pageparts.strip_inline_footnote_markers(t)
+            if fn_count:
+                notes.append(("footnote-marker-removed", where,
+                              f"stripped {fn_count} inline footnote marker(s)"))
             if t:
                 paragraphs.append(t)
 
