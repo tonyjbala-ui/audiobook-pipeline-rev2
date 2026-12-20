@@ -649,3 +649,64 @@ def test_process_job_fails_the_job_when_packaging_is_invalid(tmp_path):
     with pytest.raises(RuntimeError, match="packaging validation failed"):
         worker.process_job(job)
     assert not any("complete" in call["url"] for call in http.calls)
+
+
+def test_tts_process_job_completes_s3_job_with_s3_free_node_env(tmp_path, monkeypatch):
+    """#252: TTS worker completes an s3:// job with no S3_* env vars set."""
+    import worker.tts.worker as tts_worker_module
+    from worker.common.settings import flatten_worker_settings
+
+    for var in ("S3_ENDPOINT", "S3_BUCKET", "S3_ACCESS_KEY", "S3_SECRET_KEY"):
+        monkeypatch.delenv(var, raising=False)
+
+    stored: dict[str, bytes] = {
+        "packages/j-prep/manifest.json": json.dumps(
+            {"checksums": {"script.json": "sha256:aaa", "cover.jpg": "sha256:bbb"}}
+        ).encode(),
+        "packages/j-prep/script.json": json.dumps({"chapters": []}).encode(),
+        "packages/j-prep/cover.jpg": b"fake jpg",
+    }
+    uploaded: list[str] = []
+
+    def fake_presign(coordinator_url, api_key, job_id, objects, claim_token=None, http_client=None):
+        return {obj["key"]: f"http://signed.test/{obj['key']}" for obj in objects}
+
+    def fake_get(url, http_client=None):
+        key = url[len("http://signed.test/"):]
+        if key not in stored:
+            raise FileNotFoundError(key)
+        return stored[key]
+
+    def fake_put(url, data, http_client=None):
+        uploaded.append(url[len("http://signed.test/"):])
+
+    monkeypatch.setattr(tts_worker_module, "presign_job_objects", fake_presign)
+    monkeypatch.setattr(tts_worker_module, "get_presigned", fake_get)
+    monkeypatch.setattr(tts_worker_module, "put_presigned", fake_put)
+
+    settings = flatten_worker_settings(
+        {
+            "worker": {"node_id": "test-node", "type": "tts"},
+            "coordinator": {"url": "http://coordinator:8000/api/v1", "api_key": "key"},
+            "storage": {"root": str(tmp_path)},
+        }
+    )
+    assert not any(k.startswith("s3_") for k in settings)
+
+    http = _FakeHttp()
+    worker = TTSWorker(settings, runner=StubRunner(code=0), http=http, redis_client=_FakeRedis())
+    job = {
+        "job_id": "j-tts-s3",
+        "type": "convert",
+        "package_url": "s3://pipeline-bucket/packages/j-prep/",
+        "output_prefix": "s3://pipeline-bucket/audio/j-tts-s3/",
+        "voice_recipe": {"name": "test", "version": "1.0", "image": "test-recipe:latest"},
+        "_claim_token": "tok-1",
+    }
+
+    result = worker.process_job(job)
+
+    assert result["output_url"] == "s3://pipeline-bucket/audio/j-tts-s3/"
+    assert "audio/j-tts-s3/m4b/audiobook.m4b" in uploaded
+    complete = next(c for c in http.calls if c["url"].endswith("/complete"))
+    assert complete["json"]["output_url"] == "s3://pipeline-bucket/audio/j-tts-s3/"

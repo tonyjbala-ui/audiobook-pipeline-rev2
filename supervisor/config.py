@@ -69,10 +69,6 @@ class SupervisorSettings:
     redis_port: int
     redis_password: str
     redis_db: int
-    s3_endpoint: str
-    s3_bucket: str
-    s3_access_key: str
-    s3_secret_key: str
     llm_base_url: str
     llm_api_key: str
     llm_model: str
@@ -106,7 +102,6 @@ def load_settings(path: str | Path) -> SupervisorSettings:
     node = data.get("node") or {}
     coordinator = data.get("coordinator") or {}
     redis_cfg = data.get("redis") or {}
-    s3 = data.get("s3") or {}
     llm = data.get("llm") or {}
     images = ((data.get("docker") or {}).get("images") or {})
     hours = data.get("working_hours") or {}
@@ -154,10 +149,6 @@ def load_settings(path: str | Path) -> SupervisorSettings:
         redis_port=int(redis_cfg.get("port") or 6379),
         redis_password=str(redis_cfg.get("password") or ""),
         redis_db=int(redis_cfg.get("db") or 0),
-        s3_endpoint=str(s3.get("endpoint") or ""),
-        s3_bucket=str(s3.get("bucket") or ""),
-        s3_access_key=str(s3.get("access_key") or ""),
-        s3_secret_key=str(s3.get("secret_key") or ""),
         # config/supervisor.yaml is the source of truth. LLM_* env only fills
         # blanks (e.g. older installs that still inject env without editing YAML).
         llm_base_url=str(llm.get("base_url") or "").strip() or str(os.environ.get("LLM_BASE_URL") or ""),

@@ -162,7 +162,7 @@ The supervisor is a container started by `audiobook-supervisor.service`. The uni
 
    No S3 values: workers receive storage instruction per job from the
    coordinator (`output_prefix` in the queue message, claim-time
-   presigned URLs). Any legacy `S3_*` lines can be deleted (#252).
+   presigned URLs). Any legacy `S3_*` lines can be deleted.
 
 6. Copy `config/supervisor.yaml`. Set `node.id` from `NODE_ID`, the coordinator URL, image references pinned by digest, and the model mount for TTS. Image names in the sample config (`registry.example.com/...:latest`) are placeholders. Pin a digest before the accept step. A floating tag makes a later probe unreproducible.
 7. Create the model directory, owned by the user that will run inside the TTS container. The image does not contain weights. ADR-003 mounts them from the host.
@@ -200,11 +200,9 @@ The supervisor passes the environment below on every start, probe or real. It do
 - `NODE_ID`, `WORKER_ID` (new UUID), `WORKER_TYPE`
 - `API_KEY` (the node key), `COORDINATOR_URL`
 - `REDIS_HOST`, `REDIS_PORT`, `REDIS_PASSWORD`
-- No S3 settings that any worker code reads. Storage arrives per job via
-  the coordinator's `output_prefix` and claim-time presigned URLs; the
-  supervisor's `S3_*` pass-through (`supervisor/docker_manager.py:160-163`)
-  is dead configuration no worker consumes, tracked for removal in #252,
-  and the node env should carry no S3 values.
+- No `S3_*` variables: storage arrives per job via the coordinator's
+  `output_prefix` and claim-time presigned URLs, and the node env carries
+  no S3 values.
 - `PROBE=1` only for a probe
 - GPU devices and the model mount only for `tts`, and only when the node hardware report includes a GPU
 - `GPU_DEVICE` (from `/etc/audiobook/node.env`), passed through to workers — only TTS uses it: it pins the worker and the recipe containers it starts to specific host GPUs (`all` or unset requests every GPU). See the GPU pinning section of the deploy README.

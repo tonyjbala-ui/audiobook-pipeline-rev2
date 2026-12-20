@@ -1,4 +1,4 @@
-"""Tests for the #124 P1 settings wiring: S3_ENDPOINT / S3_BUCKET from env."""
+"""Tests for worker settings flattening and job output prefix resolution."""
 
 from worker.common.settings import flatten_worker_settings, job_output_prefix
 
@@ -8,20 +8,23 @@ BASE_RAW = {
 }
 
 
-def test_flatten_reads_s3_endpoint_and_bucket_from_env(monkeypatch):
+def test_flatten_ignores_s3_env_vars(monkeypatch):
     monkeypatch.setenv("S3_ENDPOINT", "http://127.0.0.1:9000")
     monkeypatch.setenv("S3_BUCKET", "settings-bucket")
+    monkeypatch.setenv("S3_ACCESS_KEY", "ak")
+    monkeypatch.setenv("S3_SECRET_KEY", "sk")
     flat = flatten_worker_settings(dict(BASE_RAW))
-    assert flat["s3_endpoint"] == "http://127.0.0.1:9000"
-    assert flat["s3_bucket"] == "settings-bucket"
+    assert not any(key.startswith("s3_") for key in flat)
 
 
-def test_flatten_s3_keys_default_to_empty(monkeypatch):
+def test_flatten_succeeds_with_s3_free_node_env(monkeypatch):
     monkeypatch.delenv("S3_ENDPOINT", raising=False)
     monkeypatch.delenv("S3_BUCKET", raising=False)
+    monkeypatch.delenv("S3_ACCESS_KEY", raising=False)
+    monkeypatch.delenv("S3_SECRET_KEY", raising=False)
     flat = flatten_worker_settings(dict(BASE_RAW))
-    assert flat["s3_endpoint"] == ""
-    assert flat["s3_bucket"] == ""
+    assert flat["node_id"] == "node-test"
+    assert not any(key.startswith("s3_") for key in flat)
 
 
 def test_job_output_prefix_is_the_queue_message():

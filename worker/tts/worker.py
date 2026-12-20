@@ -542,16 +542,11 @@ class TTSWorker:
                     "packaging validation failed: " + "; ".join(packaging_errors)
                 )
 
-            root = storage_root
-            bucket = (
-                package_url[len("s3://"):].partition("/")[0]
-                if package_url.startswith("s3://")
-                else self.settings.get("s3_bucket", "")
-            )
             if package_url.startswith("s3://"):
+                bucket = package_url[len("s3://"):].partition("/")[0]
                 output_url = self._upload_s3_output(job, bucket, output_dir)
             else:
-                output_prefix = self.settings.get("output_prefix") or f"file://{root}/audio/{job_id}/"
+                output_prefix = self.settings.get("output_prefix") or f"file://{storage_root}/audio/{job_id}/"
                 output_url = upload_dir(output_dir, output_prefix)
             self.check_cancelled(job_id)
         except JobCancelled:

@@ -81,14 +81,6 @@ Both workers take the queue message's prefix first
 S3-shaped is written to `/etc/audiobook/node.env`, and any legacy `S3_*`
 lines already there can be deleted.
 
-Dead configuration, slated for removal (#252): `flatten_worker_settings`
-still reads `S3_ENDPOINT`/`S3_BUCKET` from the node env
-(`worker/common/settings.py:75-76`) and the supervisor still passes four
-`S3_*` values into worker containers
-(`supervisor/docker_manager.py:160-163`), but no worker code path consumes
-them — the bucket in use is parsed from the coordinator-issued `s3://`
-prefix (`worker/common/storage.py:19-24`). Do not add to this dead config.
-
 ## The three prefixes
 
 The pipeline scopes every job's objects under three prefix trees in the one
