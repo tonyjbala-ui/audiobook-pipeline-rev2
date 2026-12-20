@@ -27,6 +27,7 @@ from common import mp4  # noqa: E402
 from coordinator.config import Settings  # noqa: E402
 from coordinator.main import create_app  # noqa: E402
 from package_contract import MANIFEST_VERSION, build_manifest, validate_package_dir  # noqa: E402
+from tests.db_url import require_test_database_url
 from worker.prep.worker import PrepWorker  # noqa: E402
 
 
@@ -63,11 +64,6 @@ def stub_m4b_bytes(titles: tuple[str, ...] = ("Opening Credits", "Chapter One"))
     )
     return ftyp + _box(b"moov", mvhd, chpl, trak, udta) + _box(b"mdat", b"\x00" * 32)
 
-DSN = os.environ.get(
-    "DATABASE_URL",
-    "postgresql://audiobook:***@127.0.0.1:5432/audiobook_test",
-)
-
 OP = {"Authorization": "Bearer operator-secret"}
 
 HOURS = {"enabled": False, "start": "00:00", "end": "23:59", "timezone": "UTC"}
@@ -97,10 +93,11 @@ def _make_pdf() -> bytes:
 def e2e_app():
     import psycopg
 
+    dsn = require_test_database_url()
     try:
-        with psycopg.connect(DSN, connect_timeout=3) as conn:
+        with psycopg.connect(dsn, connect_timeout=3) as conn:
             conn.execute("SELECT 1")
-    except Exception:
+    except psycopg.Error:
         pytest.skip("DATABASE_URL is not reachable")
 
     # #125 P4/P5: the coordinator's artifact-prefix check and the workers'
@@ -113,7 +110,7 @@ def e2e_app():
     settings = Settings(
         coordinator_id="coord-e2e",
         operator_api_keys=["operator-secret"],
-        postgres_dsn=DSN,
+        postgres_dsn=dsn,
         redis_host="127.0.0.1",
         redis_port=6379,
         redis_password=os.environ.get("REDIS_PASSWORD", "audiobook-test"),

@@ -21,21 +21,17 @@ from fastapi.testclient import TestClient
 from coordinator.config import Settings
 from coordinator.main import create_app
 from coordinator.services import storage as storage_service
-
-DSN = os.environ.get(
-    "DATABASE_URL",
-    "postgresql://audiobook:***@127.0.0.1:5432/audiobook_test",
-)
+from tests.db_url import require_test_database_url
 
 OP = {"Authorization": "Bearer operator-secret"}
 HOURS = {"enabled": False, "start": "00:00", "end": "23:59", "timezone": "UTC"}
 
 
-def _settings() -> Settings:
+def _settings(dsn: str) -> Settings:
     return Settings(
         coordinator_id="coord-test",
         operator_api_keys=["operator-secret"],
-        postgres_dsn=DSN,
+        postgres_dsn=dsn,
         redis_host=os.environ.get("REDIS_HOST", "127.0.0.1"),
         redis_port=6379,
         redis_password=os.environ.get("REDIS_PASSWORD", ""),
@@ -52,7 +48,16 @@ def _settings() -> Settings:
 
 @pytest.fixture(scope="module")
 def s3_app():
-    application = create_app(_settings())
+    import psycopg
+
+    dsn = require_test_database_url()
+    try:
+        with psycopg.connect(dsn, connect_timeout=3) as conn:
+            conn.execute("SELECT 1")
+    except psycopg.Error:
+        pytest.skip("DATABASE_URL is not reachable")
+
+    application = create_app(_settings(dsn))
     with TestClient(application) as client:
         yield client
 
