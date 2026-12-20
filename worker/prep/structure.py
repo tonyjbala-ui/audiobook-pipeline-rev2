@@ -377,7 +377,7 @@ def toc_lesson_lines(units, before_unit):
 
 def unknown_words(text):
     """How many words of a title the spelling dictionary does not know (used to choose between two readings of one title)."""
-    from pipeline.text import cleanup
+    from worker.prep import cleanup
     return sum(1 for w in re.findall(r"[A-Za-z]+", text) if len(w) > 2 and not cleanup.known(w))
 
 
@@ -447,86 +447,3 @@ def check_single_chapter(chapters, limit):
                 "_pipeline/pipeline/text/structure.py, or, if this book really is one long piece, set structure.single_chapter_max_pages "
                 "(env AUDIOBOOK_SINGLE_CHAPTER_MAX_PAGES; 0 turns the check off) and run it again."
                 % (chapters[0]["title"], first, last, span, limit))
-
-
-def run(book_dir, book, pdf, cfg=None):
-    """Fills book['chapters']. Returns warnings. Fails (SystemExit) on a long book that yields only one chapter."""
-    units = pdftext.units(pdf)
-    heads = find_headings(units)
-    if book.get("type") == "treatise" or (len(heads) == 1 and heads[0].get("synthetic")):
-        from pipeline.text import treatise
-        t_chapters, t_warnings = treatise.build_chapters(units, book)
-        if t_chapters is not None:
-            book["type"] = "treatise"
-            book["chapters"] = t_chapters
-            return t_warnings
-    warnings = []
-    if not heads:
-        raise SystemExit("no chapter headings found and no page with a body of text to treat as a single chapter")
-    for h in heads:
-        if h.get("synthetic"):
-            warnings.append(("no-chapter-headings", "book", "no 'CHAPTER <number>' headings found; the text from pdf page %d on is treated as one chapter" % units[h["unit"]]["pdf_page"]))
-        if h.get("guessed"):
-            warnings.append(("chapter-number-guessed", "chapter %d" % h["number"], "the number after CHAPTER on pdf page %d was unreadable (OCR); taken as the next in sequence" % units[h["unit"]]["pdf_page"]))
-        if h.get("replaced_earlier"):
-            warnings.append(("heading-replaced", "chapter %d" % h["number"], "an earlier CHAPTER line with the same or a higher number (a contents entry or misread) was dropped in favour of the heading on pdf page %d" % units[h["unit"]]["pdf_page"]))
-    running = pageparts.running_lines(units)
-    pages, printed = book_pages(units, book["title"], running)
-    toc = {n: (t, p) for n, t, p in toc_chapters(units, heads[0]["unit"])}
-    for n, tp in toc_chapter_lines(units, heads[0]["unit"]).items():
-        toc.setdefault(n, tp)
-    if any(h.get("label") for h in heads):
-        for n, tp in toc_lesson_lines(units, heads[0]["unit"]).items():
-            toc.setdefault(n, tp)
-    old = {c["number"]: c for c in book.get("chapters", [])}
-    chapters = []
-    for k, h in enumerate(heads):
-        if k + 1 < len(heads):
-            nh = heads[k + 1]
-            last_unit = nh["unit"] - 1
-            lines = units[nh["unit"]]["text"].split("\n")
-            z = pageparts.header_zone(lines, book["title"], running)
-            stray = [l for i, l in enumerate(lines[:nh["line"]]) if l.strip() and not (z and z[0] <= i < z[1])]
-            if stray:
-                warnings.append(("chapter-starts-mid-page", "chapter %d" % nh["number"],
-                                 "text sits above the heading on its page; it is not assigned to the previous chapter"))
-        else:
-            last_unit = len(units) - 1
-            back = back_matter_unit(units, h["unit"], book["title"], running)
-            if back:
-                last_unit = back[0] - 1
-                warnings.append(("back-matter-excluded", "chapter %d" % h["number"],
-                                 "the last chapter ends before pdf page %d, which opens with '%s' (back matter, not read)" % (units[back[0]]["pdf_page"], back[1])))
-        ch = {
-            "number": h["number"],
-            "title": h["title"],
-            "first_unit": h["unit"],
-            "last_unit": last_unit,
-            "pdf_pages": [units[h["unit"]]["pdf_page"], units[last_unit]["pdf_page"]],
-            "book_pages": [pages[h["unit"]], pages[last_unit]],
-            "switches": old.get(h["number"], {}).get("switches", {}),
-        }
-        if h.get("label"):
-            ch["label"] = h["label"]
-        if h.get("synthetic"):
-            ch["synthetic"] = True             # no chapter headings: spoken under the book title alone (script.py)
-        if h["number"] in toc:
-            t_title, t_page = toc[h["number"]]
-            ch["toc_page"] = t_page
-            if t_page is not None and t_page != ch["book_pages"][0]:
-                warnings.append(("toc-mismatch", "chapter %d" % h["number"],
-                                 "table of contents says page %s, structure found page %s" % (t_page, ch["book_pages"][0])))
-            sim = pageparts.similar(t_title, h["title"])
-            if 0.5 <= sim < 1 and t_page is None and not h.get("synthetic") and unknown_words(t_title) < unknown_words(h["title"]):
-                warnings.append(("title-from-contents", "chapter %d" % h["number"], "heading read '%s' (OCR damage?); the contents page says '%s' with fewer unknown words, which is used" % (h["title"], t_title)))
-                ch["title"] = t_title
-            elif sim < 0.9:
-                warnings.append(("toc-mismatch", "chapter %d" % h["number"],
-                                 "table of contents title '%s' differs from heading '%s'" % (t_title, h["title"])))
-        chapters.append(ch)
-    check_single_chapter(chapters, single_chapter_limit(cfg))
-    if not any(w[0] == "back-matter-excluded" for w in warnings):
-        warnings.append(("last-chapter-end", "chapter %d" % chapters[-1]["number"],
-                         "no later heading, so the chapter is taken to the end of the book (back matter, if any, is included)"))
-    book["chapters"] = chapters
-    return warnings
