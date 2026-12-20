@@ -7,33 +7,27 @@ from psycopg.rows import dict_row
 
 from coordinator.config import Settings
 from coordinator.main import create_app
-
-DSN = os.environ.get(
-    "DATABASE_URL",
-    "postgresql://audiobook:audiobook@127.0.0.1:5432/audiobook_test",
-)
+from tests.db_url import require_test_database_url
 
 
-def _postgres_up() -> bool:
+def _postgres_up(dsn: str) -> bool:
     try:
-        with psycopg.connect(DSN, connect_timeout=3) as conn:
+        with psycopg.connect(dsn, connect_timeout=3) as conn:
             conn.execute("SELECT 1")
         return True
-    except Exception:
+    except psycopg.Error:
         return False
-
-
-pytestmark_skip = pytest.mark.skipif(not _postgres_up(), reason="DATABASE_URL is not reachable")
 
 
 @pytest.fixture(scope="session")
 def settings():
-    if not _postgres_up():
+    dsn = require_test_database_url()
+    if not _postgres_up(dsn):
         pytest.skip("DATABASE_URL is not reachable")
     return Settings(
         coordinator_id="coord-test",
         operator_api_keys=["operator-secret"],
-        postgres_dsn=DSN,
+        postgres_dsn=dsn,
         redis_host=os.environ.get("REDIS_HOST", "127.0.0.1"),
         redis_port=6379,
         redis_password=os.environ.get("REDIS_PASSWORD", "audiobook-test"),

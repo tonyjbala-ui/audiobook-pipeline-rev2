@@ -29,6 +29,7 @@ from coordinator.config import Settings
 from coordinator.main import create_app
 from coordinator.services import storage as storage_service
 from fastapi.testclient import TestClient
+from tests.db_url import require_test_database_url
 
 # Test-only credentials for the loopback MinIO instance (never production).
 MINIO_ROOT_USER = "minioadmin"
@@ -114,13 +115,11 @@ def s3_app(minio_endpoint, tmp_path_factory):
     """Coordinator app with S3 configured against the loopback MinIO."""
     import psycopg
 
-    dsn = os.environ.get(
-        "DATABASE_URL", "postgresql://audiobook:***@127.0.0.1:5432/audiobook_test"
-    )
+    dsn = require_test_database_url()
     try:
         with psycopg.connect(dsn, connect_timeout=3) as conn:
             conn.execute("SELECT 1")
-    except Exception:
+    except psycopg.Error:
         pytest.skip("DATABASE_URL is not reachable")
 
     storage_dir = str(tmp_path_factory.mktemp("uploads-213-storage"))
