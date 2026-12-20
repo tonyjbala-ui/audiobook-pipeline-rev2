@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from worker.prep.llm.recipe_catalog import RecipeCatalog, load_recipe_catalog
+
 SYSTEM_PROMPT = """You analyze books for an audiobook production pipeline.
 Return a single JSON object with exactly these keys:
 - subject_summary: string, brief subject summary
@@ -20,14 +22,10 @@ def build_user_prompt(
     author: str,
     language: str,
     sample_text: str,
-    available_recipes: list[str] | None = None,
+    recipe_catalog: RecipeCatalog | None = None,
 ) -> str:
-    recipes = available_recipes or [
-        "narrator-deep-male-v2",
-        "narrator-warm-female-v1",
-        "narrator-neutral-v1",
-    ]
-    recipe_line = ", ".join(recipes)
+    catalog = load_recipe_catalog() if recipe_catalog is None else recipe_catalog
+    recipe_block = catalog.format_for_prompt()
     sample = sample_text.strip()
     if len(sample) > 12000:
         sample = sample[:12000] + "\n…[truncated]"
@@ -35,7 +33,7 @@ def build_user_prompt(
         f"Title: {title}\n"
         f"Author: {author}\n"
         f"Language: {language}\n"
-        f"Known voice recipes (prefer these ids when suggesting): {recipe_line}\n\n"
+        f"{recipe_block}\n\n"
         f"Book sample text:\n{sample}\n"
     )
 
