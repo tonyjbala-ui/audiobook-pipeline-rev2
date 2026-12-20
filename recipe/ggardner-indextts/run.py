@@ -68,7 +68,7 @@ from common.audio import (
     wav_to_mp3,
 )
 from common.pkg import build_m4b_from_wav, chapter_filename, output_layout
-from common.text import chunk_text
+from common.text import chunk_text, filter_narrated_chapters
 from common import leak_gate
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -824,6 +824,19 @@ def load_script(input_dir: pathlib.Path) -> dict[str, Any]:
         script = json.load(f)
     if not script.get("chapters"):
         raise ValueError("script.json has no chapters")
+    narrated, skipped = filter_narrated_chapters(script["chapters"])
+    if skipped:
+        log.info(
+            "Skipping %d non-narrated frontmatter chapter(s): %s",
+            len(skipped),
+            [
+                f"chapter={ch.get('chapter')} section={ch.get('section')!r}"
+                for ch in skipped
+            ],
+        )
+    if not narrated:
+        raise ValueError("script.json has no narratable chapters")
+    script["chapters"] = narrated
     return script
 
 
@@ -940,13 +953,30 @@ def main() -> int:
 
     temp_dir = tempfile.mkdtemp(prefix="recipe-")
 
+    narrated_chapter_nums = {
+        ch["chapter"] if ch.get("chapter") is not None else idx
+        for idx, ch in enumerate(
+            (ch for ch in script["chapters"] if ch.get("segments")),
+            start=1,
+        )
+    }
     chapter_info: list[dict[str, Any]] = []
     existing_checkpoints: dict[int, pathlib.Path] = {}
     for f in checkpoint_dir.glob("chapter-*.wav"):
         try:
-            existing_checkpoints[int(f.stem.split("-")[1])] = f
+            ch_num = int(f.stem.split("-")[1])
         except (ValueError, IndexError):
             continue
+        if ch_num not in narrated_chapter_nums:
+            log.info(
+                "Ignoring checkpoint %s (chapter %d not in narrated script)",
+                f.name,
+                ch_num,
+            )
+            continue
+        existing_checkpoints[ch_num] = f
+    if existing_checkpoints:
+        log.info("Loaded %d chapter checkpoints from %s", len(existing_checkpoints), checkpoint_dir)
 
     # Prompt-leak gate (#184): gate every restored checkpoint BEFORE trusting
     # it. The mastered chapter is checkpointed after the gate for chapters

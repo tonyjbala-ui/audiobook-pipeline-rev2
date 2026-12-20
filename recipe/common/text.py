@@ -9,6 +9,7 @@ to edit it in place).
 from __future__ import annotations
 
 import re
+from typing import Any
 
 
 def chunk_text(text: str, max_chars: int = 300) -> list[str]:
@@ -89,3 +90,31 @@ def first_annotation_mismatch(source_text: str, annotated_text: str) -> str | No
         if word not in it:
             return word
     return None
+
+
+def is_non_narrated_frontmatter(chapter: dict[str, Any]) -> bool:
+    """Return True if a script chapter is non-narrated frontmatter.
+
+    Prep emits leading unchaptered pages (copyright, title page, dot-leader
+    TOC) as chapter 0 with section="frontmatter" to satisfy the package
+    contract; Convert skips these so they are not narrated aloud.
+    """
+    if chapter.get("frontmatter") is True:
+        return True
+    section = str(chapter.get("section") or "").strip().lower()
+    return section == "frontmatter" or section.startswith("frontmatter-")
+
+
+def filter_narrated_chapters(
+    chapters: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Partition script chapters into (narrated, skipped) frontmatter lists."""
+    narrated: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    for chapter in chapters:
+        if is_non_narrated_frontmatter(chapter):
+            skipped.append(chapter)
+        else:
+            narrated.append(chapter)
+    return narrated, skipped
+

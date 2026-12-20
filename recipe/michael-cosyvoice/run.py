@@ -58,6 +58,7 @@ from common.annotation import (
 )
 from common import leak_gate
 from common.pkg import finalize_m4b, m4b_report
+from common.text import filter_narrated_chapters
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("recipe")
@@ -2002,6 +2003,19 @@ def load_script(input_dir: pathlib.Path) -> dict[str, Any]:
         script = json.load(f)
     if not script.get("chapters"):
         raise ValueError("script.json has no chapters")
+    narrated, skipped = filter_narrated_chapters(script["chapters"])
+    if skipped:
+        log.info(
+            "Skipping %d non-narrated frontmatter chapter(s): %s",
+            len(skipped),
+            [
+                f"chapter={ch.get('chapter')} section={ch.get('section')!r}"
+                for ch in skipped
+            ],
+        )
+    if not narrated:
+        raise ValueError("script.json has no narratable chapters")
+    script["chapters"] = narrated
     return script
 
 
@@ -2147,14 +2161,28 @@ def main() -> int:
     device = get_device()
     log.info("TTS device: %s", device)
 
+    narrated_chapter_nums = {
+        ch["chapter"] if ch.get("chapter") is not None else idx
+        for idx, ch in enumerate(
+            (ch for ch in script["chapters"] if ch.get("segments")),
+            start=1,
+        )
+    }
     chapter_info: list[dict[str, Any]] = []
     existing_checkpoints: dict[int, pathlib.Path] = {}
     for f in checkpoint_dir.glob("chapter-*.wav"):
         try:
             ch_num = int(f.stem.split("-")[1])
-            existing_checkpoints[ch_num] = f
         except (ValueError, IndexError):
             continue
+        if ch_num not in narrated_chapter_nums:
+            log.info(
+                "Ignoring checkpoint %s (chapter %d not in narrated script)",
+                f.name,
+                ch_num,
+            )
+            continue
+        existing_checkpoints[ch_num] = f
     if existing_checkpoints:
         log.info("Loaded %d chapter checkpoints from %s", len(existing_checkpoints), checkpoint_dir)
 
