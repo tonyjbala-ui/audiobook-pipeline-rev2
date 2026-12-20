@@ -48,17 +48,49 @@ import yaml
 
 from common.annotation import (
     AnnotationContract,
-    AnnotationRejected,
-    build_prompt,
     compose_instruct,
     compose_tts_text,
-    extract_cues_from_response,
-    parse_annotation,
     sanitize_direction,
 )
 from common import leak_gate
-from common.pkg import finalize_m4b, m4b_report
-from common.text import filter_narrated_chapters
+from common.annotate_exec import (
+    annotate_chapter as _common_annotate_chapter,
+    load_llm_settings,
+    merge_annotation_stats,
+)
+from common.audio import (
+    acx_verdict,
+    concat_wavs,
+    crossfade_join,
+    get_audio_duration,
+    measure_loudness,
+    measure_noise_floor,
+    trim_to_duration,
+)
+from common.audio import master_wav as _common_master_wav
+from common.audio import room_tone_af
+from common.audio import wav_to_mp3 as _common_wav_to_mp3
+from common.pkg import build_m4b_from_wav as _common_build_m4b_from_wav
+from common.pkg import chapter_filename
+from common.pkg import m4b_report
+from common.pkg import output_layout as _common_output_layout
+from common.text import (
+    filter_narrated_chapters,
+    first_annotation_mismatch,
+    normalize_for_comparison,
+    split_sentences,
+    validate_annotation,
+)
+from common.text import chunk_text as _common_chunk_text
+
+# Names this recipe re-exports from recipe/common (#117): one definition, kept importable as run.<name>.
+__all__ = [
+    "first_annotation_mismatch",
+    "measure_loudness",
+    "measure_noise_floor",
+    "normalize_for_comparison",
+    "validate_annotation",
+]
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("recipe")
@@ -206,89 +238,15 @@ def declared_model_revision() -> str:
 
 
 def chunk_text(text: str, max_chars: int | None = None) -> list[str]:
-    """Split text into chunks at sentence boundaries, respecting max_chars.
-
-    If a single sentence exceeds max_chars, split at word boundaries.
-    Returns a list of non-empty strings that concatenate (with spaces)
-    to approximately the original text.
-    """
-    text = text.strip()
-    if not text:
-        return []
+    """Split text at sentence boundaries (recipe/common/text.py), defaulting
+    to the declared tts.chunk_size from recipe.yaml (#181)."""
     if max_chars is None:
         max_chars = declared_chunk_size()
-    if len(text) <= max_chars:
-        return [text]
-
-    # Split into sentences
-    sentences = re.split(r"(?<=[.!?])\s+", text)
-    chunks: list[str] = []
-    current = ""
-    for sentence in sentences:
-        if not current:
-            current = sentence
-        elif len(current) + 1 + len(sentence) <= max_chars:
-            current += " " + sentence
-        else:
-            chunks.append(current)
-            current = sentence
-    if current:
-        chunks.append(current)
-
-    # Handle any sentence that was itself too long
-    final: list[str] = []
-    for chunk in chunks:
-        if len(chunk) <= max_chars:
-            final.append(chunk)
-            continue
-        words = chunk.split()
-        buf = ""
-        for word in words:
-            if not buf:
-                buf = word
-            elif len(buf) + 1 + len(word) <= max_chars:
-                buf += " " + word
-            else:
-                final.append(buf)
-                buf = word
-        if buf:
-            final.append(buf)
-    return final
+    return _common_chunk_text(text, max_chars)
 
 
-def normalize_for_comparison(text: str) -> str:
-    """Normalize text for source-fidelity comparison.
-
-    Word cores only: lowercase, strip punctuation, keep intra-word
-    apostrophes. Hint-added commas and re-quoted dialogue must not break
-    the word check — the live #110 run failed every annotated segment
-    because pause-commas glued to source words ("calamity," vs "calamity")
-    made exact token matching fail, even though every source word was
-    preserved in order.
-    """
-    words = re.findall(r"[a-z0-9]+(?:'[a-z0-9]+)*", text.lower())
-    return " ".join(words)
 
 
-def validate_annotation(source_text: str, annotated_text: str) -> bool:
-    """Check that annotated text still contains all source words in order."""
-    src_words = normalize_for_comparison(source_text).split()
-    ann_words = normalize_for_comparison(annotated_text).split()
-    if not src_words:
-        return True
-    it = iter(ann_words)
-    return all(word in it for word in src_words)
-
-
-def first_annotation_mismatch(source_text: str, annotated_text: str) -> str | None:
-    """First source word the annotation does not preserve (for logging)."""
-    src_words = normalize_for_comparison(source_text).split()
-    ann_words = normalize_for_comparison(annotated_text).split()
-    it = iter(ann_words)
-    for word in src_words:
-        if word not in it:
-            return word
-    return None
 
 
 def declared_style_prompt(style: str) -> str:
@@ -479,22 +437,11 @@ def memory_safe_workers(
     return max(1, min(requested, fit))
 
 
-def chapter_filename(chapter_number: int) -> str:
-    """Return the MP3 filename for a chapter number (1-indexed)."""
-    return f"chapter-{chapter_number:03d}.mp3"
 
 
 def output_layout() -> dict[str, pathlib.Path]:
-    """Return the expected output file layout relative to OUTPUT_DIR."""
-    return {
-        "m4b": OUTPUT_DIR / "m4b" / "audiobook.m4b",
-        "mp3_dir": OUTPUT_DIR / "mp3",
-        "opening_credits": OUTPUT_DIR / "mp3" / "opening-credits.mp3",
-        "closing_credits": OUTPUT_DIR / "mp3" / "closing-credits.mp3",
-        "retail_sample": OUTPUT_DIR / "mp3" / "retail-sample.mp3",
-        "metadata": OUTPUT_DIR / "metadata.json",
-        "qc_report": OUTPUT_DIR / "qc-report.json",
-    }
+    """The output file layout under OUTPUT_DIR (recipe/common/pkg.py)."""
+    return _common_output_layout(OUTPUT_DIR)
 
 
 def build_m4b_from_wav(
@@ -505,143 +452,34 @@ def build_m4b_from_wav(
     cover_path: pathlib.Path | None = None,
     chapters: list[dict[str, Any]] | None = None,
 ) -> None:
-    """Encode a WAV to M4B with ftyp=M4B, stik=2, and metadata via ffmpeg.
-
-    Chapters are embedded as QuickTime chapter markers when provided.
-    If cover_path is given, it is embedded as cover art.
-    """
-    m4b_path.parent.mkdir(parents=True, exist_ok=True)
-    # All inputs first, then output options: ffmpeg binds options to the
-    # file that follows them, so output options placed before later -i
-    # flags get parsed as input options and the call dies with exit 234
-    # (#109). The mp4 muxer is forced because the .m4b-extension default
-    # (ipod muxer) rejects mjpeg cover streams in current ffmpeg builds.
-    cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(wav_path)]
-    has_cover = bool(cover_path and cover_path.exists())
-    if has_cover:
-        cmd += ["-i", str(cover_path)]
-    if chapters:
-        chapter_file = m4b_path.with_suffix(".chapters")
-        lines = ["; FFmpeg meta file", "; FORMAT chaps"]
-        for ch in chapters:
-            start_ms = int(ch.get("start_ms", 0))
-            end_ms = int(ch.get("end_ms", start_ms + 1000))
-            ch_title = ch.get("title", "Chapter")
-            lines.append("[CHAPTER]")
-            lines.append("TIMEBASE=1/1000")
-            lines.append(f"START={start_ms}")
-            lines.append(f"END={end_ms}")
-            lines.append(f"title={ch_title}")
-        chapter_file.write_text("\n".join(lines) + "\n")
-        cmd += ["-f", "ffmetadata", "-i", str(chapter_file)]
-
-    cmd += ["-f", "mp4", "-brand", "M4B "]
-    if has_cover:
-        cmd += ["-map", "0:a", "-map", "1:v", "-c:v", "mjpeg", "-disposition:v:0", "attached_pic"]
-    else:
-        cmd += ["-map", "0:a"]
-    cmd += [
-        "-c:a", "aac", "-b:a", AAC_BITRATE, "-ar", str(PACK_SAMPLE_RATE), "-ac", "1",
-        "-movflags", "+faststart",
-        "-metadata", f"title={title}",
-        "-metadata", f"artist={author}",
-        "-metadata", f"album_artist={narrator_name()}",
-        "-metadata", "genre=Audiobook",
-    ]
-    if has_cover:
-        cmd += ["-metadata:s:v:0", "title=Cover Art", "-metadata:s:v:0", "comment=Cover Art"]
-    cmd.append(str(m4b_path))
-    try:
-        subprocess.run(cmd, check=True, capture_output=True, text=True)
-    except subprocess.CalledProcessError as exc:
-        # Surface ffmpeg's own complaint — the captured stderr is the
-        # only real diagnosis of a packaging failure (#105/#109).
-        raise RuntimeError(
-            f"M4B ffmpeg failed ({exc.returncode}): {(exc.stderr or '').strip()[:800]}"
-        ) from exc
-
-    # Make the documented claims true and read them back (#185): a stik
-    # entry inside moov/udta/meta/ilst, the Nero chpl markers ffmpeg now
-    # writes itself, and a box-level validation that raises rather than
-    # shipping a container the docs describe wrong.
-    finalize_m4b(m4b_path, chapters or [], expect_chapters=len(chapters) if chapters else None)
-
-
-def make_silence_wav(path: pathlib.Path, seconds: float, sample_rate: int = PACK_SAMPLE_RATE) -> None:
-    """Create a silence WAV file using ffmpeg."""
-    cmd = [
-        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-        "-f", "lavfi", "-i", f"anullsrc=r={sample_rate}:cl=mono",
-        "-t", str(seconds),
-        "-ar", str(sample_rate), "-ac", "1",
-        str(path),
-    ]
-    subprocess.run(cmd, check=True, capture_output=True, text=True)
-
-
-def crossfade_join(wav_paths: list[pathlib.Path], output_path: pathlib.Path, overlap_ms: int) -> None:
-    """Join chunk WAVs with an acrossfade per the docs' tts.overlap_ms
-    (voice-recipe.md): butt-joining independently synthesized chunks
-    leaves audible seams and abrupt tone handoffs between segments.
-
-    Pairwise ffmpeg acrossfade (tri curves); a failed crossfade degrades
-    to a plain concat for that join — continuity degrades, the job never
-    dies on it.
-    """
-    if not wav_paths:
-        raise ValueError("no wavs to join")
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    if len(wav_paths) == 1:
-        shutil.copyfile(wav_paths[0], output_path)
-        return
-    d = max(1, overlap_ms) / 1000.0
-    current = wav_paths[0]
-    for i, nxt in enumerate(wav_paths[1:]):
-        joined = output_path.with_suffix(f".xf{i:03d}.tmp.wav")
-        cmd = [
-            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-            "-i", str(current), "-i", str(nxt),
-            "-filter_complex",
-            f"acrossfade=d={d:.3f}:c1=tri:c2=tri",
-            joined,
-        ]
-        try:
-            subprocess.run(cmd, check=True, capture_output=True, text=True)
-        except subprocess.CalledProcessError:
-            log.warning("crossfade join failed at pair %d; plain concat", i)
-            concat_wavs([current, nxt], joined)
-        if current != wav_paths[0]:
-            current.unlink(missing_ok=True)
-        current = joined
-    shutil.move(str(current), str(output_path))
-
-
-def concat_wavs(inputs: list[pathlib.Path], output: pathlib.Path) -> None:
-    """Concatenate WAV files using ffmpeg."""
-    if not inputs:
-        raise ValueError("No input files to concatenate")
-    if len(inputs) == 1:
-        shutil.copy2(inputs[0], output)
-        return
-    list_file = output.with_suffix(".txt")
-    list_file.write_text("\n".join(f"file '{p}'" for p in inputs))
-    cmd = [
-        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-        "-f", "concat", "-safe", "0", "-i", str(list_file),
-        "-c", "copy",
-        str(output),
-    ]
-    subprocess.run(cmd, check=True, capture_output=True, text=True)
-    list_file.unlink(missing_ok=True)
-
-
-def get_audio_duration(path: pathlib.Path) -> float:
-    """Get audio duration in seconds using ffprobe."""
-    result = subprocess.run(
-        ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(path)],
-        capture_output=True, text=True, check=True,
+    """Encode a WAV to M4B with this recipe's declared narrator, AAC bitrate
+    and pack rate, through the shared packager (recipe/common/pkg.py, #117),
+    which also writes the album + composer atoms and validates the container."""
+    _common_build_m4b_from_wav(
+        wav_path, m4b_path, title, author, narrator_name(), AAC_BITRATE, PACK_SAMPLE_RATE,
+        cover_path, chapters,
     )
-    return float(result.stdout.strip())
+
+
+def wav_to_mp3(input_path: pathlib.Path, output_path: pathlib.Path) -> None:
+    """Convert WAV to MP3 at this recipe's declared bitrate and pack rate
+    (recipe/common/audio.py, #117)."""
+    _common_wav_to_mp3(input_path, output_path, MP3_BITRATE, PACK_SAMPLE_RATE)
+
+
+def master_wav(input_path: pathlib.Path, output_path: pathlib.Path) -> None:
+    """Apply mastering chain: loudnorm + resample to the declared rate.
+
+    The loudnorm params and resample rate come from mastering-chain.yaml
+    (#181 slice 1) — never hardcoded. Room tone at chapter boundaries
+    per the docs' room_tone_ms. The ffmpeg call itself is the shared
+    recipe/common/audio.py implementation (#117).
+    """
+    af = mastering_filter()
+    room_tone = _room_tone_filter()
+    if room_tone:
+        af += f",{room_tone}"
+    _common_master_wav(input_path, output_path, audio_filter=af)
 
 
 def _room_tone_filter() -> str:
@@ -650,104 +488,8 @@ def _room_tone_filter() -> str:
     rt = ((MANIFEST.get("mastering") or {}).get("room_tone_ms")) or {}
     head_ms = max(0, int(rt.get("head", 0)))
     tail_ms = max(0, int(rt.get("tail", 0)))
-    parts = []
-    if head_ms:
-        parts.append(f"adelay={head_ms}:all=1")
-    if tail_ms:
-        parts.append(f"apad=pad_dur={tail_ms / 1000.0:.3f}")
-    return ",".join(parts)
+    return room_tone_af(head_ms, tail_ms)
 
-
-def master_wav(input_path: pathlib.Path, output_path: pathlib.Path) -> None:
-    """Apply mastering chain: loudnorm + resample to the declared rate.
-
-    The loudnorm params and resample rate come from mastering-chain.yaml
-    (#181 slice 1) — never hardcoded. Room tone at chapter boundaries
-    per the docs' room_tone_ms.
-    """
-    af = mastering_filter()
-    room_tone = _room_tone_filter()
-    if room_tone:
-        af += f",{room_tone}"
-    cmd = [
-        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-        "-i", str(input_path),
-        "-af", af,
-        "-ac", "1",
-        str(output_path),
-    ]
-    try:
-        subprocess.run(cmd, check=True, capture_output=True, text=True)
-    except subprocess.CalledProcessError as exc:
-        raise RuntimeError(
-            f"mastering ffmpeg failed ({exc.returncode}): {(exc.stderr or '').strip()[:600]}"
-        ) from exc
-
-
-def measure_loudness(wav_path: pathlib.Path) -> dict[str, float | None]:
-    """Measure integrated LUFS and true peak (ffmpeg loudnorm analysis)."""
-    cmd = [
-        "ffmpeg", "-hide_banner", "-nostats", "-i", str(wav_path),
-        "-af", "loudnorm=print_format=summary", "-f", "null", "-",
-    ]
-    out = subprocess.run(cmd, check=True, capture_output=True, text=True).stderr
-    lufs = peak = None
-    for line in out.splitlines():
-        line = line.strip()
-        if line.startswith("Input Integrated:"):
-            lufs = float(line.split(":")[1].split()[0])
-        elif line.startswith("Input True Peak:"):
-            peak = float(line.split(":")[1].split()[0])
-    return {"integrated_lufs": lufs, "true_peak_db": peak}
-
-
-def measure_noise_floor(wav_path: pathlib.Path) -> float | None:
-    """Minimum per-window RMS across the file — the noise floor (dB).
-
-    astats over 100ms windows; the quietest window's RMS is the floor a
-    listener hears in pauses. -60 dB is the ACX ceiling.
-    """
-    cmd = [
-        "ffmpeg", "-hide_banner", "-nostats", "-i", str(wav_path),
-        "-af", "astats=metadata=1:reset=1:length=0.1,ametadata=print:key=lavfi.astats.Overall.RMS_level:file=-",
-        "-f", "null", "-",
-    ]
-    out = subprocess.run(cmd, check=True, capture_output=True, text=True).stdout
-    values = []
-    for line in out.splitlines():
-        line = line.strip()
-        if line.startswith("lavfi.astats.Overall.RMS_level="):
-            raw = line.split("=", 1)[1].strip()
-            try:
-                values.append(float(raw))
-            except ValueError:
-                continue
-    return min(values) if values else None
-
-
-def acx_verdict(full_wav: pathlib.Path) -> dict[str, Any]:
-    """Measure the final audiobook against the documented ACX spec
-    (voice-recipe.md qc: -23..-18 LUFS, true peak <= -3 dB, noise floor
-    <= -60 dB). The verdict is MEASURED, never asserted."""
-    loud = measure_loudness(full_wav)
-    floor = measure_noise_floor(full_wav)
-    lufs, peak = loud.get("integrated_lufs"), loud.get("true_peak_db")
-    ok_loudness = lufs is not None and -23.0 <= lufs <= -18.0
-    ok_peak = peak is not None and peak <= -3.0
-    ok_floor = floor is not None and floor <= -60.0
-    return {
-        "measured": {
-            "integrated_lufs": lufs,
-            "true_peak_db": peak,
-            "noise_floor_db": floor,
-        },
-        "checks": {
-            "loudness_-23_-18": ok_loudness,
-            "true_peak_<=_-3": ok_peak,
-            "noise_floor_<=_-60": ok_floor,
-        },
-        "acx_compliant": bool(ok_loudness and ok_peak and ok_floor),
-    }
 
 
 # ---------------------------------------------------------------------------
@@ -1063,29 +805,6 @@ def fail_on_gate(exc: leak_gate.GateFailure) -> int:
     return 1
 
 
-def wav_to_mp3(input_path: pathlib.Path, output_path: pathlib.Path) -> None:
-    """Convert WAV to MP3 192k CBR 44.1k mono."""
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    cmd = [
-        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-        "-i", str(input_path),
-        "-c:a", "libmp3lame", "-b:a", MP3_BITRATE, "-ar", str(PACK_SAMPLE_RATE), "-ac", "1",
-        str(output_path),
-    ]
-    subprocess.run(cmd, check=True, capture_output=True, text=True)
-
-
-def trim_to_duration(input_path: pathlib.Path, output_path: pathlib.Path, seconds: float) -> None:
-    """Trim audio to a maximum duration."""
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    cmd = [
-        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-        "-i", str(input_path),
-        "-t", str(seconds),
-        "-c", "copy",
-        str(output_path),
-    ]
-    subprocess.run(cmd, check=True, capture_output=True, text=True)
 
 
 # ---------------------------------------------------------------------------
@@ -1093,136 +812,8 @@ def trim_to_duration(input_path: pathlib.Path, output_path: pathlib.Path, second
 # ---------------------------------------------------------------------------
 
 
-def load_llm_settings() -> dict[str, Any] | None:
-    """Return LLM settings if configured, else None."""
-    base_url = os.environ.get("LLM_BASE_URL", "").strip()
-    model = os.environ.get("LLM_MODEL", "").strip()
-    if not base_url or not model:
-        return None
-    return {
-        "base_url": base_url,
-        "api_key": os.environ.get("LLM_API_KEY", "").strip(),
-        "model": model,
-        "timeout": float(os.environ.get("LLM_TIMEOUT_SECONDS", "120")),
-    }
 
 
-def _llm_chat(llm_settings: dict[str, Any], user_prompt: str) -> str:
-    """One chat completion against the declared LLM endpoint."""
-    import httpx
-
-    root = llm_settings["base_url"].rstrip("/")
-    if not root.endswith("/v1"):
-        root += "/v1"
-    url = f"{root}/chat/completions"
-    headers = {"Content-Type": "application/json"}
-    if llm_settings["api_key"]:
-        headers["Authorization"] = f"Bearer {llm_settings['api_key']}"
-    body = {
-        "model": llm_settings["model"],
-        "temperature": 0.3,
-        "messages": [
-            {
-                "role": "system",
-                "content": (
-                    "You annotate audiobook narration for a TTS engine. "
-                    "You preserve every source word exactly."
-                ),
-            },
-            {"role": "user", "content": user_prompt},
-        ],
-    }
-    with httpx.Client(timeout=llm_settings["timeout"]) as client:
-        resp = client.post(url, headers=headers, json=body)
-        resp.raise_for_status()
-        data = resp.json()
-        content = data["choices"][0]["message"]["content"]
-        if isinstance(content, list):
-            content = "".join(
-                p.get("text", "") if isinstance(p, dict) else str(p) for p in content
-            )
-        return str(content).strip()
-
-
-def annotate_chapter(
-    chapter: dict[str, Any],
-    contract: AnnotationContract,
-    llm_settings: dict[str, Any],
-    style: str,
-    style_desc: str,
-) -> tuple[dict[str, dict[str, Any]], dict[str, int]]:
-    """Annotate one chapter's segments (#112, per docs/reference/voice-recipe.md).
-
-    Segments run SERIALLY with the previous segment's ending state passed
-    into the next prompt; the chapter is an emotional reset point. Each
-    segment: prompt assembled from the engine's declared capabilities +
-    markup examples + style + previous state + chunk text; response parsed
-    to cues; a chunk whose words do not match the source is REJECTED AND
-    RETRIED (contract.retries), then falls back to no-cues and is counted.
-
-    Returns ({seg_id: {"cues": ..., "state_after": ...}}, stats). The
-    returned text is never kept — cues are metadata keyed by segment ID.
-    """
-    cues_map: dict[str, dict[str, Any]] = {}
-    stats = {"annotated": 0, "retried": 0, "rejected": 0,
-             "dropped_undeclared": 0, "tags_used": 0, "directions": 0}
-    state: str | None = None  # chapter = emotional reset point
-    for i, seg in enumerate(chapter.get("segments", [])):
-        text = str(seg.get("text", "")).strip()
-        if not text:
-            continue
-        seg_id = str(seg.get("id", f"seg-{i:03d}"))
-        content_type = str(seg.get("content_type", "body_text"))
-        prompt = build_prompt(
-            contract, ANNOTATION_PROMPT_PATH, MARKUP_EXAMPLES_PATH,
-            style=style, style_description=style_desc,
-            content_type=content_type, previous_state=state, chunk_text=text,
-        )
-        cues: dict[str, Any] | None = None
-        parsed: dict[str, Any] | None = None
-        attempts = 1 + max(0, contract.retries)
-        for attempt in range(attempts):
-            if attempt:
-                stats["retried"] += 1
-                log.info("Retrying annotation for %s (attempt %d)", seg_id, attempt + 1)
-            try:
-                raw = _llm_chat(llm_settings, prompt)
-            except Exception as exc:
-                log.warning("LLM call failed for %s: %s", seg_id, exc)
-                break
-            parsed = parse_annotation(raw)
-            try:
-                cues = extract_cues_from_response(text, parsed, contract)
-            except AnnotationRejected:
-                bad = first_annotation_mismatch(text, (parsed or {}).get("text") or "")
-                log.warning(
-                    "Rejected annotation for %s (first mismatch: %r), attempt %d/%d",
-                    seg_id, bad, attempt + 1, attempts,
-                )
-                continue
-            break
-        if cues is None:
-            stats["rejected"] += 1
-        else:
-            stats["annotated"] += 1
-            stats["dropped_undeclared"] += int(cues.get("dropped_undeclared", 0))
-            stats["tags_used"] += len(cues.get("tags", []))
-            if cues.get("direction"):
-                stats["directions"] += 1
-            state = (parsed.get("state") or state) if parsed else state
-            log.info(
-                "Annotated %s (%d tags, direction=%s, state=%s)",
-                seg_id, len(cues.get("tags", [])),
-                "yes" if cues.get("direction") else "no",
-                (parsed.get("state") or "-") if parsed else "-",
-            )
-        cues_map[seg_id] = {"cues": cues, "state_after": state}
-    return cues_map, stats
-
-
-def _merge_annotation_stats(target: dict[str, int], chapter_stats: dict[str, int]) -> None:
-    for key, value in chapter_stats.items():
-        target[key] = target.get(key, 0) + value
 
 
 # ---------------------------------------------------------------------------
@@ -1372,10 +963,6 @@ def priming_tail_ms() -> int:
         value = 6000
     return max(0, value)
 
-
-def split_sentences(text: str) -> list[str]:
-    """Sentence fragments of a chunk, using chunk_text's own rule."""
-    return [s for s in re.split(r"(?<=[.!?])\s+", text.strip()) if s]
 
 
 def window_rms_db(samples: list[float], sample_rate: int, window_ms: int = PRIMING_SCAN_WINDOW_MS) -> list[float]:
@@ -1930,6 +1517,21 @@ def enforce_sentence_pauses(wav_path: pathlib.Path, chapter_text: str, words=Non
 # ---------------------------------------------------------------------------
 
 
+def annotate_chapter(
+    chapter: dict[str, Any],
+    contract: AnnotationContract,
+    llm_settings: dict[str, Any],
+    style: str,
+    style_desc: str,
+) -> tuple[dict[str, dict[str, Any]], dict[str, int]]:
+    """Annotate one chapter with this recipe's declared prompt and markup
+    examples, through the shared execution loop (recipe/common/annotate_exec.py, #117)."""
+    return _common_annotate_chapter(
+        chapter, contract, llm_settings, style, style_desc,
+        ANNOTATION_PROMPT_PATH, MARKUP_EXAMPLES_PATH,
+    )
+
+
 def annotation_record(
     engine: str,
     cues: dict[str, dict[str, Any]],
@@ -1971,6 +1573,7 @@ def annotation_record(
             seg_id: {
                 "cues": entry.get("cues"),
                 "state_after": entry.get("state_after"),
+                **({"error": entry["error"]} if entry.get("error") else {}),
             }
             for seg_id, entry in cues.items()
         },
@@ -2241,7 +1844,7 @@ def main() -> int:
                 for ch in chapters_to_annotate:
                     cues_map, stats = annotate_chapter(ch, contract, llm_settings, style, style_rich)
                     annotation_cues.update(cues_map)
-                    _merge_annotation_stats(annotation_stats, stats)
+                    merge_annotation_stats(annotation_stats, stats)
             else:
                 from concurrent.futures import ThreadPoolExecutor
                 with ThreadPoolExecutor(max_workers=min(slots, len(chapters_to_annotate))) as pool:
@@ -2251,7 +1854,7 @@ def main() -> int:
                     )
                     for cues_map, stats in results:
                         annotation_cues.update(cues_map)
-                        _merge_annotation_stats(annotation_stats, stats)
+                        merge_annotation_stats(annotation_stats, stats)
             log.info("Annotation pass complete: %s", annotation_stats)
     elif llm_settings:
         log.info("LLM set but the engine declares no annotation contract — clean text")
@@ -2596,14 +2199,6 @@ def main() -> int:
             "opening_credits": "mp3/opening-credits.mp3",
             "closing_credits": "mp3/closing-credits.mp3",
             "retail_sample": "mp3/retail-sample.mp3",
-        },
-        "checks": {
-            "m4b_ftyp": packaging["ftyp_major_brand"],
-            "m4b_stik": packaging["stik"],
-            "m4b_chapters": packaging["chapter_count"],
-            "mp3_bitrate": MP3_BITRATE,
-            "sample_rate": PACK_SAMPLE_RATE,
-            "loudness_target": f"I={mastering_target_lufs():g} LUFS",
         },
         "m4b_packaging": packaging,
         "engine": {
