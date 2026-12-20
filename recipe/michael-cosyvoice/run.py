@@ -2401,6 +2401,7 @@ def main() -> int:
         wav_list = chapter_wav_lists.get(ch["chapter"], [])
         ch_temp_dir = ch.pop("temp_dir")
         if not wav_list:
+            log.warning("Skipping empty chapter %d (%s)", ch["chapter"], ch.get("title", ""))
             continue
         ch_wav = ch_temp_dir / f"chapter-{ch['chapter']:03d}.wav"
         # Crossfade joins per the docs' tts.overlap_ms — the rendered-audio
@@ -2415,7 +2416,8 @@ def main() -> int:
             except Exception as exc:  # noqa: BLE001 - degrade, never fail the render on pause padding
                 log.warning("Chapter %d sentence pause padding skipped (%s)", ch["chapter"], exc)
 
-    if not any("wav" in ch for ch in chapter_info):
+    chapter_info = [ch for ch in chapter_info if "wav" in ch or "mastered" in ch]
+    if not chapter_info:
         log.error("No chapters were generated")
         return 1
 
