@@ -185,6 +185,9 @@ def test_engine_flags_follow_the_declaration(monkeypatch):
 
 def test_parallel_workers_env(monkeypatch):
     monkeypatch.delenv("RECIPE_PARALLEL", raising=False)
+    # Plenty of RAM and VRAM so the memory-aware default keeps the declared 2.
+    monkeypatch.setattr(run, "available_ram_bytes", lambda: 64 << 30)
+    monkeypatch.setattr(run, "gpu_vram_total_bytes", lambda: 24 << 30)
     assert parallel_workers() == 2
     monkeypatch.setenv("RECIPE_PARALLEL", "1")
     assert parallel_workers() == 1
@@ -224,12 +227,12 @@ def test_mastering_chain_reads_yaml():
 
 
 def test_mastering_target_lufs_from_yaml():
-    assert run.mastering_target_lufs() == -18.0
+    assert run.mastering_target_lufs() == -19.5
 
 
 def test_mastering_loudnorm_params_from_yaml():
     params = run.mastering_loudnorm_params()
-    assert params.get("I") == -18
+    assert params.get("I") == -19.5
     assert params.get("TP") == -3
     assert params.get("LRA") == 11
     assert params.get("linear") is True
@@ -237,7 +240,7 @@ def test_mastering_loudnorm_params_from_yaml():
 
 def test_mastering_filter_uses_yaml_values():
     af = run.mastering_filter()
-    assert "I=-18" in af
+    assert "I=-19.5" in af
     assert "TP=-3" in af
     assert "LRA=11" in af
     assert "linear=true" in af

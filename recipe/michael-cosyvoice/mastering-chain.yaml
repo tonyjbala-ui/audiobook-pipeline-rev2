@@ -2,8 +2,12 @@
 # Applied via ffmpeg after TTS generation, before packaging.
 #
 # Target: ACX-compliant loudness with safety margin.
-# - Integrated loudness: -18 LUFS. The documented ACX window is -23.0 to -18.0
-#   inclusive; -18 is the ceiling-normal choice (the loudest ACX-compliant target).
+# - Integrated loudness: -19.5 LUFS. The documented ACX window is -23.0 to -18.0
+#   inclusive; -18 is the ceiling, and mastering AT the ceiling leaves no
+#   headroom: the live TonyB Docker run mastered chapter-001.mp3 to -18.0 LUFS
+#   and the AAC .m4b encode (with credits) measured -17.9 LUFS, failing ACX by
+#   0.1 LU. -19.5 keeps ~1.5 LU of margin under the ceiling for encode drift
+#   while staying well above the -23 floor.
 # - True peak: -3.0 dBTP (below ACX -3 dB ceiling)
 # - LRA: 11 LU (moderate dynamic range for speech)
 
@@ -11,7 +15,7 @@ chain:
   - stage: "loudnorm"
     filter: "loudnorm"
     params:
-      I: -18          # Integrated loudness (LUFS) — ACX ceiling-normal choice
+      I: -19.5        # Integrated loudness (LUFS) — 1.5 LU under the -18 ACX ceiling for headroom
       TP: -3          # True peak (dBTP)
       LRA: 11         # Loudness range (LU)
       linear: true    # Two-pass linear normalization
@@ -28,7 +32,7 @@ chain:
 
 # QC thresholds (measured after mastering)
 qc:
-  target_loudness_lufs: -18.0
+  target_loudness_lufs: -19.5
   loudness_tolerance: 0.0       # exact ceiling target; ±1 would exceed the ACX ceiling
   max_true_peak_db: -3.0
   max_noise_floor_db: -60.0     # ACX requirement
