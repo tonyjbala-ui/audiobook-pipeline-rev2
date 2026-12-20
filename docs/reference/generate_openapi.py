@@ -39,7 +39,7 @@ def _settings() -> Settings:
 
 def main() -> None:
     doc = create_app(_settings()).openapi()
-    out = REPO_ROOT / "docs" / "api" / "openapi.json"
+    out = REPO_ROOT / "docs" / "reference" / "openapi.json"
     out.write_text(json.dumps(doc, indent=2) + "\n")
     print(f"wrote {out} ({len(doc.get('paths', {}))} paths)")
 
