@@ -146,7 +146,12 @@ def complete_job(
     conn: Connection = Depends(get_conn),
 ):
     return job_service.complete_job(
-        conn, job_id, body.model_dump(), principal, request.app.state.settings
+        conn,
+        job_id,
+        body.model_dump(),
+        principal,
+        request.app.state.settings,
+        request.app.state.redis,
     )
 
 

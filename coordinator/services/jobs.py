@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import secrets
+from contextlib import nullcontext
 from datetime import timedelta
 from uuid import uuid4
 
@@ -207,6 +208,9 @@ PREP_PROCESSING = "prep:processing"
 CONVERT_PROCESSING = "convert:processing"
 FAILED_QUEUE = "failed"
 CLAIMS_HASH = "job:claims"  # single definition; reaper.py imports this
+_PREP_ONLY_METADATA_KEYS = frozenset(
+    {"submit_convert_on_complete", "page_range", "archive_identifier"}
+)
 
 PREP_TRANSITIONS = {
     "submitted": {"in_progress", "cancelled"},
@@ -283,6 +287,20 @@ def submit_job(
     job_type = body.get("type")
     if job_type not in ("prep", "convert"):
         raise ApiError(400, "invalid_request", "type must be prep or convert")
+    metadata = dict(body.get("metadata") or {})
+    if "submit_convert_on_complete" in metadata:
+        if not isinstance(metadata["submit_convert_on_complete"], bool):
+            raise ApiError(
+                400,
+                "invalid_request",
+                "metadata.submit_convert_on_complete must be a boolean",
+            )
+        if job_type != "prep" and metadata["submit_convert_on_complete"]:
+            raise ApiError(
+                400,
+                "invalid_request",
+                "metadata.submit_convert_on_complete is only valid on prep jobs",
+            )
     # #126 D5: convert jobs reference the package by prep_job_id. The admission
     # gate validates the prep job's package (version, quality profile, artifacts,
     # checksums, semantics) BEFORE anything is inserted or queued. The queue
@@ -303,7 +321,6 @@ def submit_job(
         package_url = None
         input_url = body.get("input_url")
         input_format = body.get("input_format")
-    metadata = body.get("metadata") or {}
     page_range = body.get("page_range")
     if page_range is not None:
         if len(page_range) != 2 or not all(isinstance(p, int) and p >= 1 for p in page_range):
@@ -378,7 +395,10 @@ def submit_job(
         message["voice_recipe"] = metadata.get("voice_recipe") or {}
         message["performance_style"] = metadata.get("performance_style") or "neutral"
     redis_client.rpush(queue, json.dumps(message))
-    return {"job_id": str(job_id), "status": "submitted", "created_at": iso(now)}
+    response = {"job_id": str(job_id), "status": "submitted", "created_at": iso(now)}
+    if job_type == "prep" and metadata.get("submit_convert_on_complete"):
+        response["submit_convert_on_complete"] = True
+    return response
 
 
 def get_job(conn: Connection, job_id) -> dict:
@@ -587,17 +607,99 @@ def _prune_checkpoints(settings: Settings | None, job_type: str, job_id) -> None
         logger.info("Pruned %d checkpoint object(s) for %s", removed, job_id)
 
 
+def _submit_chained_convert(
+    conn: Connection,
+    row: dict,
+    phase_data: dict,
+    settings: Settings | None,
+    redis_client: redis.Redis | None,
+) -> tuple[str | None, dict | None]:
+    """#95: auto-submit a convert job when a flagged prep job reaches prep_complete.
+
+    Idempotent: if ``phase_data`` already records a ``convert_job_id``, returns
+    it without creating a second job. Submission failures (including admission
+    rejections) are recorded on ``jobs.prep`` rather than failing completion.
+    """
+    existing = phase_data.get("convert_job_id")
+    if existing:
+        return existing, None
+    job_id = row["job_id"]
+    prep_metadata = row.get("metadata") or {}
+    convert_metadata = {
+        k: v for k, v in prep_metadata.items() if k not in _PREP_ONLY_METADATA_KEYS
+    }
+    convert_metadata["prep_job_id"] = str(job_id)
+    owner_name = row.get("owner") or "operator"
+    owner_principal = Principal(
+        name=owner_name,
+        key_class="agent" if owner_name == "agent" else "operator",
+    )
+    convert_job_id: str | None = None
+    error_info: dict | None = None
+    if settings is None or redis_client is None:
+        error_info = {
+            "code": "convert_submit_unavailable",
+            "message": "coordinator settings or redis client not available for chained convert submission",
+        }
+    else:
+        try:
+            tx = conn.transaction() if hasattr(conn, "transaction") else nullcontext()
+            with tx:
+                created = submit_job(
+                    conn,
+                    {
+                        "type": "convert",
+                        "prep_job_id": str(job_id),
+                        "metadata": convert_metadata,
+                    },
+                    settings,
+                    redis_client,
+                    owner_principal,
+                )
+            convert_job_id = created["job_id"]
+        except ApiError as exc:
+            logger.warning(
+                "Chained convert submission rejected for prep job %s (%s): %s",
+                job_id,
+                exc.code,
+                exc.message,
+            )
+            error_info = {"code": exc.code, "message": exc.message}
+            if exc.details:
+                error_info["details"] = exc.details
+        except Exception as exc:  # noqa: BLE001 - prep must stay prep_complete
+            logger.warning(
+                "Chained convert submission failed for prep job %s: %s",
+                job_id,
+                exc,
+            )
+            error_info = {"code": "convert_submit_failed", "message": str(exc)}
+
+    if convert_job_id is not None:
+        phase_data["convert_job_id"] = convert_job_id
+        phase_data.pop("convert_submit_error", None)
+    else:
+        phase_data["convert_submit_error"] = error_info
+    conn.execute(
+        "UPDATE jobs SET prep = %s, updated_at = %s WHERE job_id = %s",
+        (Json(phase_data), utcnow(), job_id),
+    )
+    return convert_job_id, error_info
+
+
 def complete_job(
     conn: Connection,
     job_id,
     body: dict,
     principal: Principal,
     settings: Settings | None = None,
+    redis_client: redis.Redis | None = None,
 ) -> dict:
     claim = _require_claim(conn, job_id, body, principal)
     worker_id = str(claim["worker_id"]) if claim is not None else "operator"
     row = _load_job(conn, job_id)
     now = utcnow()
+    result: dict = {"job_id": str(job_id)}
     # Branch on job type so a fresh convert job (status submitted) can finish
     # without a fake prep_complete transition.
     if row["type"] == "convert":
@@ -621,9 +723,10 @@ def complete_job(
         # #196: the job succeeded, so its chapter checkpoints are spent. The
         # local copy is pruned by the worker; the s3:// copy is pruned here.
         _prune_checkpoints(settings, "convert", job_id)
+        result["status"] = new_status
     elif row["status"] in ("submitted", "in_progress"):
         new_status = "prep_complete"
-        phase_data = row["prep"] or {}
+        phase_data = dict(row["prep"] or {})
         phase_data["worker_id"] = worker_id
         phase_data["completed_at"] = iso(now)
         if body.get("total_pages") is not None:
@@ -641,13 +744,26 @@ def complete_job(
         from coordinator.services.admission import validate_reported_package
 
         validate_reported_package(package_url, settings, str(job_id))
-        conn.execute(
-            "UPDATE jobs SET status = %s, package_url = %s, prep = %s, updated_at = %s WHERE job_id = %s",
+        cur = conn.execute(
+            "UPDATE jobs SET status = %s, package_url = %s, prep = %s, updated_at = %s "
+            "WHERE job_id = %s AND status IN ('submitted', 'in_progress')",
             (new_status, package_url, Json(phase_data), now, job_id),
         )
+        if cur is not None and cur.rowcount == 0:
+            current = _load_job(conn, job_id)
+            raise ApiError(409, "invalid_state", "job is not in progress", {"status": current["status"]})
+        result["status"] = new_status
+        if (row.get("metadata") or {}).get("submit_convert_on_complete") is True:
+            convert_job_id, error_info = _submit_chained_convert(
+                conn, row, phase_data, settings, redis_client
+            )
+            if convert_job_id is not None:
+                result["convert_job_id"] = convert_job_id
+            elif error_info is not None:
+                result["convert_submit_error"] = error_info
     else:
         raise ApiError(409, "invalid_state", "job is not in progress", {"status": row["status"]})
-    return {"job_id": str(job_id), "status": new_status}
+    return result
 
 
 

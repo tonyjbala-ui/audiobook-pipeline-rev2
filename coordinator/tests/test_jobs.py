@@ -317,3 +317,229 @@ def test_artifact_guards(app, sql, tmp_path):
     # Unknown job -> 404.
     resp = app.get("/api/v1/jobs/0e0e0e0e-0e0e-4e0e-8e0e-0e0e0e0e0e0f/artifacts", headers=OP)
     assert resp.status_code == 404
+
+
+# --- #95: chained prep -> convert submission via metadata flag ---
+
+
+def test_prep_complete_without_chain_flag_keeps_behavior_unchanged(app, sql, tmp_path):
+    for metadata in ({}, {"submit_convert_on_complete": False}):
+        created = app.post(
+            "/api/v1/jobs",
+            headers=OP,
+            json={
+                "type": "prep",
+                "input_format": "pdf",
+                "input_url": "file:///input/unchanged.pdf",
+                "metadata": metadata,
+            },
+        )
+        assert created.status_code == 201, created.text
+        submit_body = created.json()
+        assert "submit_convert_on_complete" not in submit_body
+        prep_id = submit_body["job_id"]
+
+        pkg = write_package(tmp_path / f"pkg-{prep_id}")
+        completed = app.post(
+            f"/api/v1/jobs/{prep_id}/complete",
+            headers=OP,
+            json={"package_url": f"file://{pkg}/"},
+        )
+        assert completed.status_code == 200, completed.text
+        assert completed.json() == {"job_id": prep_id, "status": "prep_complete"}
+
+        fetched = app.get(f"/api/v1/jobs/{prep_id}", headers=OP).json()
+        assert fetched["status"] == "prep_complete"
+        assert "convert_job_id" not in (fetched["prep"] or {})
+        assert "convert_submit_error" not in (fetched["prep"] or {})
+
+    assert app.app.state.redis.llen(CONVERT_QUEUE) == 0
+    assert sql("SELECT count(*) AS n FROM jobs WHERE type = 'convert'")[0]["n"] == 0
+
+
+def test_prep_complete_with_chain_flag_submits_convert_and_is_idempotent(
+    app, sql, tmp_path, monkeypatch
+):
+    import json
+
+    from coordinator.services.rules import hash_key
+
+    monkeypatch.setattr(
+        app.app.state, "agent_hashes", [hash_key("agent-secret")], raising=False
+    )
+    agent_headers = {"Authorization": "Bearer agent-secret"}
+
+    created = app.post(
+        "/api/v1/jobs",
+        headers=agent_headers,
+        json={
+            "type": "prep",
+            "input_format": "pdf",
+            "input_url": "file:///input/dune.pdf",
+            "page_range": [1, 20],
+            "metadata": {
+                "title": "Dune",
+                "author": "Frank Herbert",
+                "language": "en",
+                "customer_id": "cust-42",
+                "voice_recipe": {"image": "audiobook-recipe-test:local"},
+                "performance_style": "noir-mystery",
+                "archive_identifier": "dune1965",
+                "submit_convert_on_complete": True,
+            },
+        },
+    )
+    assert created.status_code == 201, created.text
+    submit_body = created.json()
+    assert submit_body["submit_convert_on_complete"] is True
+    prep_id = submit_body["job_id"]
+    assert app.app.state.redis.llen(CONVERT_QUEUE) == 0
+
+    pkg = write_package(tmp_path / "chained-pkg")
+    completed = app.post(
+        f"/api/v1/jobs/{prep_id}/complete",
+        headers=OP,
+        json={"package_url": f"file://{pkg}/"},
+    )
+    assert completed.status_code == 200, completed.text
+    complete_body = completed.json()
+    assert complete_body["status"] == "prep_complete"
+    convert_id = complete_body["convert_job_id"]
+    assert convert_id
+
+    prep_row = app.get(f"/api/v1/jobs/{prep_id}", headers=OP).json()
+    assert prep_row["status"] == "prep_complete"
+    assert prep_row["prep"]["convert_job_id"] == convert_id
+
+    convert_row = app.get(f"/api/v1/jobs/{convert_id}", headers=OP).json()
+    assert convert_row["type"] == "convert"
+    assert convert_row["status"] == "submitted"
+    assert convert_row["package_url"] == f"file://{pkg}/"
+    assert convert_row["voice_recipe"] == {"image": "audiobook-recipe-test:local"}
+    assert convert_row["performance_style"] == "noir-mystery"
+    assert convert_row["metadata"]["title"] == "Dune"
+    assert convert_row["metadata"]["author"] == "Frank Herbert"
+    assert convert_row["metadata"]["language"] == "en"
+    assert convert_row["metadata"]["customer_id"] == "cust-42"
+    assert convert_row["metadata"]["prep_job_id"] == prep_id
+    assert "submit_convert_on_complete" not in convert_row["metadata"]
+    assert "page_range" not in convert_row["metadata"]
+    assert "archive_identifier" not in convert_row["metadata"]
+
+    db_convert = sql("SELECT owner FROM jobs WHERE job_id = %s", (convert_id,))[0]
+    assert db_convert["owner"] == "agent"
+
+    redis_client = app.app.state.redis
+    assert redis_client.llen(CONVERT_QUEUE) == 1
+    queued = json.loads(redis_client.lpop(CONVERT_QUEUE))
+    assert queued["job_id"] == convert_id
+    assert queued["package_url"] == f"file://{pkg}/"
+    assert queued["voice_recipe"] == {"image": "audiobook-recipe-test:local"}
+    assert queued["performance_style"] == "noir-mystery"
+
+    # Retrying completion must not create a duplicate convert job.
+    retry = app.post(
+        f"/api/v1/jobs/{prep_id}/complete",
+        headers=OP,
+        json={"package_url": f"file://{pkg}/"},
+    )
+    assert retry.status_code == 409
+    assert sql("SELECT count(*) AS n FROM jobs WHERE type = 'convert'")[0]["n"] == 1
+    assert redis_client.llen(CONVERT_QUEUE) == 0
+
+    # Even if status were manually reset, existing prep.convert_job_id prevents duplicates.
+    sql("UPDATE jobs SET status = 'in_progress' WHERE job_id = %s", (prep_id,))
+    recomplete = app.post(
+        f"/api/v1/jobs/{prep_id}/complete",
+        headers=OP,
+        json={"package_url": f"file://{pkg}/"},
+    )
+    assert recomplete.status_code == 200, recomplete.text
+    assert recomplete.json()["convert_job_id"] == convert_id
+    assert sql("SELECT count(*) AS n FROM jobs WHERE type = 'convert'")[0]["n"] == 1
+    assert redis_client.llen(CONVERT_QUEUE) == 0
+
+
+def test_prep_complete_records_chained_convert_admission_failure(
+    app, sql, tmp_path, monkeypatch
+):
+    from coordinator.errors import ApiError
+    from coordinator.services import admission
+
+    created = app.post(
+        "/api/v1/jobs",
+        headers=OP,
+        json={
+            "type": "prep",
+            "input_format": "pdf",
+            "input_url": "file:///input/broken.pdf",
+            "metadata": {"title": "Broken", "submit_convert_on_complete": True},
+        },
+    )
+    assert created.status_code == 201, created.text
+    prep_id = created.json()["job_id"]
+
+    pkg = write_package(tmp_path / "admit-fail-pkg")
+
+    def reject_admission(conn, prep_job_id, settings=None):
+        raise ApiError(422, "package_corrupt", "checksum mismatch")
+
+    monkeypatch.setattr(admission, "admit_package", reject_admission)
+
+    completed = app.post(
+        f"/api/v1/jobs/{prep_id}/complete",
+        headers=OP,
+        json={"package_url": f"file://{pkg}/"},
+    )
+    assert completed.status_code == 200, completed.text
+    body = completed.json()
+    assert body["status"] == "prep_complete"
+    assert "convert_job_id" not in body
+    assert body["convert_submit_error"]["code"] == "package_corrupt"
+    assert body["convert_submit_error"]["message"] == "checksum mismatch"
+
+    fetched = app.get(f"/api/v1/jobs/{prep_id}", headers=OP).json()
+    assert fetched["status"] == "prep_complete"
+    assert "convert_job_id" not in (fetched["prep"] or {})
+    assert fetched["prep"]["convert_submit_error"]["code"] == "package_corrupt"
+    assert fetched["prep"]["convert_submit_error"]["message"] == "checksum mismatch"
+    assert app.app.state.redis.llen(CONVERT_QUEUE) == 0
+    assert sql("SELECT count(*) AS n FROM jobs WHERE type = 'convert'")[0]["n"] == 0
+
+
+@pytest.mark.parametrize("bad_flag", ["true", 1, 0, None, ["yes"], {"enabled": True}])
+def test_submit_rejects_non_boolean_submit_convert_on_complete(app, sql, bad_flag):
+    response = app.post(
+        "/api/v1/jobs",
+        headers=OP,
+        json={
+            "type": "prep",
+            "input_format": "pdf",
+            "input_url": "file:///input/bad-flag.pdf",
+            "metadata": {"submit_convert_on_complete": bad_flag},
+        },
+    )
+    assert response.status_code == 400, response.text
+    body = response.json()
+    assert body["error"]["code"] == "invalid_request"
+    assert "submit_convert_on_complete" in body["error"]["message"]
+    assert sql("SELECT count(*) AS n FROM jobs")[0]["n"] == 0
+    assert app.app.state.redis.llen(PREP_QUEUE) == 0
+
+
+def test_submit_rejects_submit_convert_on_complete_for_convert_job(app, sql, tmp_path):
+    pkg = write_package(tmp_path / "convert-flag-pkg")
+    prep_id = "cccccccc-cccc-cccc-cccc-cccccccccccc"
+    insert_prep_job(sql, prep_id, f"file://{pkg}/")
+    response = app.post(
+        "/api/v1/jobs",
+        headers=OP,
+        json={
+            "type": "convert",
+            "prep_job_id": prep_id,
+            "metadata": {"submit_convert_on_complete": True},
+        },
+    )
+    assert response.status_code == 400, response.text
+    assert response.json()["error"]["code"] == "invalid_request"
+    assert app.app.state.redis.llen(CONVERT_QUEUE) == 0
