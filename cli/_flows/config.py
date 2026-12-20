@@ -51,8 +51,8 @@ def resolve_llm_config(state: dict | None = None, existing: dict | None = None) 
     Source order: install state `llm:` block, then any existing YAML llm block.
     There is no default base_url: when neither declares one this raises
     PolicyError so node/standalone install fails fast. The live source of
-    truth after install is config/supervisor.yaml (and the matching worker
-    YAML copies).
+    truth after install is config/supervisor.yaml; workers inherit it through
+    the LLM_* env the supervisor injects (#97).
     """
     state = state or {}
     existing = existing or {}

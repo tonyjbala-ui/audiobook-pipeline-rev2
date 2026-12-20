@@ -569,7 +569,8 @@ def test_llm_required_without_endpoint_raises():
         assert "base_url" in str(exc)
 
 
-def test_prep_worker_llm_timeout_not_inherited_from_coordinator_client():
+def test_prep_worker_llm_timeout_not_inherited_from_coordinator_client(monkeypatch):
+    monkeypatch.delenv("LLM_TIMEOUT_SECONDS", raising=False)
     """#126 D8: the analyzer's LLM client must honor the configured LLM
     timeout (default 120s) instead of inheriting the 30s coordinator-API
     client, which cut Fable off at exactly 30s mid-generation."""

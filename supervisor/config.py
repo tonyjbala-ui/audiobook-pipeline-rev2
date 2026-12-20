@@ -95,6 +95,7 @@ class SupervisorSettings:
     retry_initial_seconds: int = 2
     retry_max_seconds: int = 30
     offline_threshold_seconds: int = 120
+    llm_retry_budget_seconds: int = 600
 
 
 def load_settings(path: str | Path) -> SupervisorSettings:
@@ -131,6 +132,13 @@ def load_settings(path: str | Path) -> SupervisorSettings:
         llm_slots = int(llm.get("slots") or 0)
     except (TypeError, ValueError):
         llm_slots = 0
+    try:
+        raw_budget = llm.get("retry_budget_seconds")
+        if raw_budget in (None, ""):
+            raw_budget = os.environ.get("LLM_RETRY_BUDGET_SECONDS") or 600
+        llm_retry_budget = int(raw_budget)
+    except (TypeError, ValueError):
+        llm_retry_budget = 600
     resilience = data.get("resilience") or {}
 
     def _retry_int(key: str, default: int) -> int:
@@ -156,6 +164,7 @@ def load_settings(path: str | Path) -> SupervisorSettings:
         llm_model=str(llm.get("model") or "").strip() or str(os.environ.get("LLM_MODEL") or ""),
         llm_timeout_seconds=llm_timeout,
         llm_slots=llm_slots,
+        llm_retry_budget_seconds=llm_retry_budget,
         probe_image=str(probe_image),
         prep_image=str(prep_image),
         tts_image=str(tts_image),

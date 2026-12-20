@@ -23,7 +23,7 @@ The worker reads `config/worker-prep.yaml` (path overridable via `PREP_WORKER_CO
 - `redis.*`: Redis connection for the job queue
 - `coordinator.url` and `coordinator.api_key`: for registration, heartbeats, and completion reports
 - `storage.root`: local storage root (default `/var/lib/audiobook`)
-- `llm.*`: OpenAI-compatible LLM settings for book analysis
+- `LLM_*` env vars (`LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, ...): OpenAI-compatible LLM settings for book analysis, injected by the supervisor from `config/supervisor.yaml` (#97)
 
 ## Processing stages
 

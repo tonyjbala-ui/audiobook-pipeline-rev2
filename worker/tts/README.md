@@ -24,7 +24,7 @@ The worker reads `config/worker-tts.yaml` (path overridable via `TTS_WORKER_CONF
 - `coordinator.url` and `coordinator.api_key`: for registration, heartbeats, and completion reports
 - `storage.root`: local storage root (default `/var/lib/audiobook`)
 - `default_recipe_image`: fallback recipe image (default `audiobook-recipe-michael-cosyvoice:local`)
-- `llm.*`: OpenAI-compatible LLM settings forwarded into the recipe container
+- `LLM_*` env vars (`LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, ...): OpenAI-compatible LLM settings forwarded into the recipe container, injected by the supervisor from `config/supervisor.yaml` (#97)
 
 The TTS container mounts `/var/run/docker.sock` so it can launch recipe containers.
 

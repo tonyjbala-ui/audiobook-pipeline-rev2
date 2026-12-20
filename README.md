@@ -111,7 +111,7 @@ Lives in `/etc/audiobook/coordinator.env` as `API_KEY_OPERATOR`. Generated at in
 
 ### LLM
 
-The `llm:` block in `config/supervisor.yaml`, `config/worker-prep.yaml`, and `config/worker-tts.yaml`. The supervisor reads its own copy and injects `LLM_*` env vars into worker and recipe containers.
+The `llm:` block in `config/supervisor.yaml` is the single source of truth (#97). The supervisor reads it and injects `LLM_*` env vars into worker and recipe containers; the worker YAML files carry no `llm:` block.
 
 ```yaml
 llm:

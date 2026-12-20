@@ -21,15 +21,10 @@ storage:
   root: "${STORAGE_ROOT}"
 
 # OpenAI-compatible LLM interface forwarded into the voice-recipe container
-# for script annotation. Same schema as config/supervisor.yaml.
-llm:
-  base_url: "http://127.0.0.1:8081/v1"
-  api_key: ""
-  model: "local-model"
-  timeout_seconds: 120
-  slots: 4
-  # Total wall clock for one chat call, retries included.
-  retry_budget_seconds: 600
+# for script annotation. #97: the supervisor owns the LLM config
+# (config/supervisor.yaml `llm:`) and injects it as LLM_* env vars; this
+# worker forwards those. Do not add an `llm:` block here; a worker-side
+# copy drifts.
 
 queues:
   - "convert"

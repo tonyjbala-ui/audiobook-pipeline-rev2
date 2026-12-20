@@ -59,11 +59,10 @@ def _install_supervisor_files(host, prefix: str, state: dict | None = None) -> N
     prep_yaml = apply_endpoints_to_config_yaml(prep_yaml, coordinator_url, redis_host)
     tts_yaml = apply_endpoints_to_config_yaml(tts_yaml, coordinator_url, redis_host)
     host.write(prefix + "/config/supervisor.yaml", apply_llm_to_config_yaml(supervisor_yaml, llm))
-    host.write(
-        prefix + "/config/worker-prep.yaml",
-        apply_llm_to_config_yaml(prep_yaml, llm),
-    )
-    host.write(prefix + "/config/worker-tts.yaml", apply_llm_to_config_yaml(tts_yaml, llm))
+    # #97: workers inherit the LLM config from the supervisor via LLM_* env;
+    # the worker YAML copies carry no `llm:` block.
+    host.write(prefix + "/config/worker-prep.yaml", prep_yaml)
+    host.write(prefix + "/config/worker-tts.yaml", tts_yaml)
     _copy_tree(host, root / "recipe", prefix + "/recipe")
 
 
