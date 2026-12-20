@@ -23,7 +23,21 @@ def _words(path):
         return frozenset(unicodedata.normalize("NFC", w.strip()).lower() for w in f if w.strip())
 
 
+# ISO 639-1 / BCP-47 tags that job metadata may carry for the supported languages.
+_ALIASES = {"en": "eng", "de": "deu", "es": "spa"}
+
+
+def normalize_language(lang):
+    """Map 'en', 'en-US', 'EN' to 'eng' (and de/es likewise); other codes unchanged."""
+    code = str(lang or "").strip().lower().replace("_", "-")
+    base = code.split("-", 1)[0]
+    if code in FILES:
+        return code
+    return _ALIASES.get(base, lang)
+
+
 def words(lang):
+    lang = normalize_language(lang)
     if lang not in FILES:
         raise ValueError("unsupported language %r (supported: %s)" % (lang, ", ".join(LANGUAGES)))
     path = os.path.join(dict_dir(), FILES[lang])

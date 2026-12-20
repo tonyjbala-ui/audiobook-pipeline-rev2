@@ -61,8 +61,11 @@ def test_m4b_album_artist_follows_declared_voice(monkeypatch, tmp_path):
         captured["cmd"] = cmd
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
-    monkeypatch.setattr(run.subprocess, "run", fake_run)
-    monkeypatch.setattr(run, "finalize_m4b", lambda *args, **kwargs: None)
+    # Packaging moved to recipe/common/pkg.py (#117): intercept ffmpeg there.
+    from common import pkg
+
+    monkeypatch.setattr(pkg.subprocess, "run", fake_run)
+    monkeypatch.setattr(pkg, "finalize_m4b", lambda *args, **kwargs: None)
     run.build_m4b_from_wav(tmp_path / "in.wav", tmp_path / "out.m4b", "Title", "Author")
     assert "album_artist=Michael" in captured["cmd"]
     assert "album_artist=Michael (CosyVoice 3)" not in captured["cmd"]

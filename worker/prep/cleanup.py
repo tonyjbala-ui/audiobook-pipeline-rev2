@@ -10,9 +10,9 @@ logger = logging.getLogger("worker.prep.cleanup")
 
 # OCR spaced-letter debris and page-mark artifacts (issue #218 reopened):
 # 'G A M', 'N A R', '^ xviii', 'w xiii up' are scanner damage, not prose.
-_SPACED_DEBRIS_RE = re.compile(r"\b(?:[A-Za-z]\s+){2,}[A-Za-z]\b")
+_SPACED_DEBRIS_RE = re.compile(r"(?<![A-Za-z'\u2019-])(?:[A-Za-z]\s+){2,}[A-Za-z](?![A-Za-z'\u2019-])")
 # Two-letter fragments like 'O R .' and 'F R .' also come from the scan.
-_SHORT_UPPER_DEBRIS_RE = re.compile(r"(?<![A-Za-z])(?:[A-Z]\s+){1,}[A-Z]\s*[.:;,]?")
+_SHORT_UPPER_DEBRIS_RE = re.compile(r"(?<![A-Za-z'’-])(?:[A-Z]\s+){1,}[A-Z](?![A-Za-z'’-])\s*[.:;,]?")
 _ROMAN_DEBRIS_RE = re.compile(r"^\s*(?:[A-Za-z]{1,2}\s+)?[ivxlcdmIVXLCDM]{2,6}\s+[A-Za-z]{1,4}\s*$")
 
 
@@ -436,7 +436,10 @@ def join_lines(para, inline, notes):
             text = text[:m.start()] + joined + f.group(2)
         else:
             text = text + " " + nxt
-    return re.sub(r"\s+", " ", text.replace(pdftext.SOFT_HYPHEN, "")).strip()
+    return re.sub(
+        r"\s+", " ",
+        textutils.collapse_spaced_letters(text.replace(pdftext.SOFT_HYPHEN, ""), inline),
+    ).strip()
 
 
 ELISION = {"Tis", "Twas", "Twere", "Twill", "Twould"}
@@ -715,6 +718,13 @@ def normalize_pages(pages: list[dict], title: str = "", author: str = "", settin
                 drop.update(range(rz[0], rz[1]))
                 notes.append(("page-number-removed", where,
                               "footer page number %s (roman)" % rz[2]))
+        # A mangled roman footer extracted mid-page, between a hyphenated
+        # line and its lower-case continuation (#226).
+        for iz in pageparts.interior_footer_roman_zones(raw):
+            if not drop.intersection(range(iz[0], iz[1])):
+                drop.update(range(iz[0], iz[1]))
+                notes.append(("page-number-removed", where,
+                              f"footer page number {iz[2]} (roman, mid-page)"))
 
         # Detect and remove bottom-of-page footnote block
         fz = pageparts.footnote_zone(raw, dropped=drop)
@@ -850,7 +860,36 @@ def strip_heading_lines(pages: list[dict], chapters: list[dict] | None) -> tuple
         drop = set()
         for start, end in ranges:
             drop.update(range(start, min(end, len(lines))))
-        kept = [drop_scanner_debris(line) for i, line in enumerate(lines) if i not in drop]
+        # A short title-cased subtitle right under the heading ('Foreword' /
+        # 'Foreword to the New Edition') repeats the spoken header (#218).
+        if ch and ranges:
+            from worker.prep.narrator_script import _heading_forms, _title_case_subtitle
+
+            after = max(end for _, end in ranges)
+            k = after
+            while k < len(lines) and not lines[k].strip():
+                k += 1
+            if k < len(lines):
+                candidate = re.sub(r"\s+", " ", lines[k].strip())
+                forms = [f for f in _heading_forms(ch) if f]
+                for form in forms:
+                    if candidate.casefold().startswith(form + " "):
+                        rest = candidate[len(form):].strip()
+                        if _title_case_subtitle(rest):
+                            drop.add(k)
+                            notes.append((
+                                "heading-removed",
+                                f"pdf p.{page_num}",
+                                f"duplicate heading subtitle '{candidate}'",
+                            ))
+                            break
+        # Collapse tracked-out letters before debris removal, otherwise
+        # chapter-opening spaced-letter prose is deleted before
+        # normalize_pages can collapse it (#218).
+        kept = [
+            drop_scanner_debris(textutils.collapse_spaced_letters(line))
+            for i, line in enumerate(lines) if i not in drop
+        ]
         out = dict(page)
         out["text"] = "\n".join(line for line in kept if line)
         if "paragraphs" in out:

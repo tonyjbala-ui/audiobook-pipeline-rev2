@@ -89,10 +89,19 @@ def master_wav(
     target_lufs: float = -18.0,
     pack_rate: int = 44100,
     room_tone_af: str = "",
+    audio_filter: str | None = None,
 ) -> None:
     """Loudnorm to the declared target, resample to the pack rate, and
-    append the declared room tone (adelay/apad filter chain)."""
-    af = f"loudnorm=I={target_lufs}:TP=-3:LRA=11,aresample={pack_rate},alimiter=limit=0.645:level=false"
+    append the declared room tone (adelay/apad filter chain).
+
+    A recipe whose mastering chain is declared in mastering-chain.yaml
+    (e.g. CosyVoice: I=-19.5, linear=true, its own room tone) passes the
+    complete filter it built from that declaration as `audio_filter`.
+    """
+    if audio_filter is not None:
+        af = audio_filter
+    else:
+        af = f"loudnorm=I={target_lufs}:TP=-3:LRA=11,aresample={pack_rate},alimiter=limit=0.645:level=false"
     if room_tone_af:
         af += f",{room_tone_af}"
     cmd = [
