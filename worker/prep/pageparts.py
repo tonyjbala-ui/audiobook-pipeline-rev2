@@ -276,6 +276,49 @@ def footer_roman_zone(lines):
     return start, k + 1, match.group(1)
 
 
+def interior_footer_roman_zones(lines):
+    """Mangled roman-numeral footer lines that are NOT the page's last line (#226).
+
+    A text-layer page can carry the footer mid-page in extraction order, e.g.
+    '... extend their pre-' / '^' / 'viii J ?' / 'cious season ...' (the UAT
+    page 10 of job 8c1ed588). Only the unambiguous footer shape counts: the
+    numeral line carries scanner marks ('^ viii', 'viii J ?', '* viii'), it is
+    preceded by a line ending in a hyphen (a word split across the page break)
+    and followed by a lower-case continuation line. Returns a list of
+    (first_line, last_line_exclusive, numeral).
+    """
+    zones = []
+    last = len(lines) - 1
+    while last >= 0 and not lines[last].strip():
+        last -= 1
+    for k in range(len(lines)):
+        if k >= last:
+            break
+        match = _MANGLED_ROMAN_FOOTER_RE.match(lines[k])
+        if not match:
+            continue
+        start = k
+        while start > 0 and re.fullmatch(r"\s*[\^*?\s]*", lines[start - 1]):
+            start -= 1
+        rest = lines[k].replace(match.group(1), "", 1) + "".join(lines[start:k])
+        if not re.search(r"[\^*?]|[A-Za-z]", rest):
+            continue   # a bare numeral mid-page is not recognisably a footer
+        prev = start - 1
+        while prev >= 0 and not lines[prev].strip():
+            prev -= 1
+        nxt = k + 1
+        while nxt < len(lines) and not lines[nxt].strip():
+            nxt += 1
+        if prev < 0 or nxt >= len(lines):
+            continue
+        if not lines[prev].rstrip().endswith(("-", "\u00ad")):
+            continue
+        if not lines[nxt].lstrip()[:1].islower():
+            continue
+        zones.append((start, k + 1, match.group(1)))
+    return zones
+
+
 def footer_roman(lines):
     """A lone lower-case roman page number ('vii') as the last non-empty line. Returns (line_index, numeral) or None."""
     zone = footer_roman_zone(lines)

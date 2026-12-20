@@ -718,6 +718,13 @@ def normalize_pages(pages: list[dict], title: str = "", author: str = "", settin
                 drop.update(range(rz[0], rz[1]))
                 notes.append(("page-number-removed", where,
                               "footer page number %s (roman)" % rz[2]))
+        # A mangled roman footer extracted mid-page, between a hyphenated
+        # line and its lower-case continuation (#226).
+        for iz in pageparts.interior_footer_roman_zones(raw):
+            if not drop.intersection(range(iz[0], iz[1])):
+                drop.update(range(iz[0], iz[1]))
+                notes.append(("page-number-removed", where,
+                              f"footer page number {iz[2]} (roman, mid-page)"))
 
         # Detect and remove bottom-of-page footnote block
         fz = pageparts.footnote_zone(raw, dropped=drop)

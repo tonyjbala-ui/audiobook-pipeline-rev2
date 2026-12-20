@@ -135,9 +135,12 @@ def _dictionary_share(text: str, language: str = "eng") -> float:
         return 0.0
     try:
         return dicts.share(text, language)
-    except (FileNotFoundError, ValueError) as e:
-        logger.warning("dictionary share check unavailable: %s", e)
-        return 1.0
+    except (OSError, ValueError) as e:
+        from worker.prep.cleanup import DictionaryUnavailableError
+
+        message = f"dictionary unavailable for language {language!r}: dictionary share check failed: {e}"
+        logger.error(message)
+        raise DictionaryUnavailableError(message) from e
 
 
 def needs_llm_cleanup(ocr_result: dict, settings: OcrQualitySettings) -> bool:
@@ -349,9 +352,14 @@ def declare_page_words(page_number: int, text: str, language: str = "eng") -> li
 
     try:
         dictionary = dicts.words(language)
-    except (FileNotFoundError, ValueError) as e:
-        logger.warning("word-level declaration unavailable: %s", e)
-        return []
+    except (OSError, ValueError) as e:
+        # #226/#227: a dictionary failure is recorded and fails the job; it is
+        # never turned into zero flags and an empty log.
+        from worker.prep.cleanup import DictionaryUnavailableError
+
+        message = f"dictionary unavailable for language {language!r}: word-level declaration failed: {e}"
+        logger.error(message)
+        raise DictionaryUnavailableError(message) from e
     lowered = text.lower()
     counts: dict[str, int] = {}
     first_pos: dict[str, int] = {}
@@ -402,9 +410,13 @@ def repair_fragment_completions(pages: list[dict], language: str = "eng") -> lis
 
     try:
         dictionary = dicts.words(language)
-    except (FileNotFoundError, ValueError) as e:
-        logger.warning("fragment completion unavailable: %s", e)
-        return []
+    except (OSError, ValueError) as e:
+        # #227: a missing dictionary fails the job; it is never a silent skip.
+        from worker.prep.cleanup import DictionaryUnavailableError
+
+        message = f"dictionary unavailable for language {language!r}: fragment completion failed: {e}"
+        logger.error(message)
+        raise DictionaryUnavailableError(message) from e
     sorted_words = sorted(dictionary)
     corpus_words = set()
     for p in pages:
@@ -523,9 +535,13 @@ def repair_joined_words(pages: list[dict], language: str = "eng") -> list[dict]:
 
     try:
         dictionary = dicts.words(language)
-    except (FileNotFoundError, ValueError) as e:
-        logger.warning("joined-word repair unavailable: %s", e)
-        return []
+    except (OSError, ValueError) as e:
+        # #227: a missing dictionary fails the job; it is never a silent skip.
+        from worker.prep.cleanup import DictionaryUnavailableError
+
+        message = f"dictionary unavailable for language {language!r}: joined-word repair failed: {e}"
+        logger.error(message)
+        raise DictionaryUnavailableError(message) from e
     corpus_words = set()
     for p in pages:
         corpus_words.update(dicts.counted(p.get("text", "")))

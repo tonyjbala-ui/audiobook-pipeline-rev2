@@ -6,6 +6,7 @@ import io
 import json
 import logging
 import os
+import re
 import shutil
 import sys
 import threading
@@ -132,6 +133,28 @@ def validate_epub_bytes(data: bytes) -> list[str]:
     return errors
 
 
+_ROMAN_LOWER = r"(?=[ivxlc])c{0,3}(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})"
+_RESIDUAL_FOOTER_RE = re.compile(
+    # '^ viii', or a mangled footer numeral followed by a capital scanner
+    # letter and a spaced '?' ('viii J ?', joined as 'previii J ?').
+    # Case-sensitive: book footers are lower-case roman numerals.
+    # A numeral glued to a preceding word ('previii J?') must be 2+ letters,
+    # so word endings ('will I ?', 'tell A ?') are not mistaken for footers.
+    r"(?:(?<![A-Za-z0-9])\^\s*(?:" + _ROMAN_LOWER + r")\b"
+    r"|(?<![A-Za-z])(?=[ivxlc]{2})(?:" + _ROMAN_LOWER + r")\s+[A-Z]\s*\?"
+    r"|(?<=[a-z])(?=[ivxlc]{2})(?:" + _ROMAN_LOWER + r")\s+[A-Z]\s*\?)"
+)
+
+
+def residual_footer_debris(pages: list[dict]) -> list[str]:
+    """Shipped page text that still carries a mangled roman footer (#226)."""
+    found = []
+    for page in pages:
+        for m in _RESIDUAL_FOOTER_RE.finditer(page.get("text") or ""):
+            found.append(f"page {page['page']} still contains footer debris {m.group(0)!r}")
+    return found
+
+
 def page_decision_records(pages: list[dict]) -> list[dict]:
     """Per-page audit of the cleanup decisions that actually happened (#226).
 
@@ -147,6 +170,22 @@ def page_decision_records(pages: list[dict]) -> list[dict]:
             decisions.append({"action": action, "where": where, "detail": detail})
         for action, where, detail in (page.get("cross_page_notes") or []):
             decisions.append({"action": action, "where": where, "detail": detail})
+        audit = page.get("word_site_audit")
+        if audit:
+            decisions.append({
+                "action": "word-site-check",
+                "where": f"pdf p.{page['page']}",
+                "detail": (
+                    f"dictionary word-site check ran on the shipped {audit['source']} text: "
+                    f"{audit['declared']} non-dictionary word site(s) declared"
+                ),
+                "declared_words": audit["words"],
+            })
+            decisions.append({
+                "action": "llm-repair-called" if audit["llm_repair"].startswith("called") else "llm-repair-skipped",
+                "where": f"pdf p.{page['page']}",
+                "detail": audit["llm_repair"],
+            })
         if not decisions:
             decisions.append({
                 "action": "normalized",
@@ -626,6 +665,35 @@ class PrepWorker:
             for p in doc["pages"]:
                 declared_by_page[p["page"]] = declare_page_words(p["page"], p.get("text", ""), job_language)
             declared_sites = [s for sites in declared_by_page.values() for s in sites]
+            # Per-page audit of the word-site check and of the LLM repair
+            # decision (#226): every page records that the dictionary check
+            # ran, what it declared, and whether the LLM repair path was
+            # called or why it was skipped.
+            raw_by_page = {rp["page"]: rp for rp in raw_pages}
+            for p in doc["pages"]:
+                raw = raw_by_page.get(p["page"], {})
+                sites = declared_by_page.get(p["page"], [])
+                quality = raw.get("ocr_quality")
+                if not quality:
+                    reason = (
+                        "skipped: page had a text layer, so the OCR-gated LLM repair did not run; "
+                        "deterministic checks (footer/heading stripping, dictionary word-site check) "
+                        "ran on the text layer"
+                    )
+                elif raw.get("cleanup"):
+                    reason = "called: OCR page failed the quality gate and LLM cleanup was attempted"
+                elif quality.get("passed"):
+                    reason = "skipped: OCR page passed the quality gate"
+                elif llm_client is None:
+                    reason = "skipped: OCR page failed the quality gate but no LLM client is configured"
+                else:
+                    reason = "skipped: OCR page failed the quality gate and LLM cleanup is disabled"
+                p["word_site_audit"] = {
+                    "source": "ocr" if quality else "text-layer",
+                    "declared": len(sites),
+                    "words": [s_["word"] for s_ in sites][:20],
+                    "llm_repair": reason,
+                }
             if abbyy_pages:
                 from worker.prep import abbyy_xml
 
@@ -791,6 +859,12 @@ class PrepWorker:
         logger.info("Building EPUB...")
         self.check_cancelled(job_id)
         self.report_progress(job_id, {"stage": "epub", "percent": 90})
+        # #226 acceptance 2: a mangled roman footer left inside shipped text
+        # ('pre- ^ viii J ?') fails prep instead of shipping corrupted text.
+        footer_debris = residual_footer_debris(doc["pages"])
+        if footer_debris:
+            raise ValueError("prep text quality failed: " + "; ".join(footer_debris))
+
         epub_data = build_epub(title, author, language, doc["pages"], chapters, cover=cover_bytes)
         epub_errors = validate_epub_bytes(epub_data)
         if epub_errors:

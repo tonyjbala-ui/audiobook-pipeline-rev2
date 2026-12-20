@@ -786,13 +786,26 @@ def test_declare_page_words_flags_non_dictionary_words(tmp_path, monkeypatch):
     assert any(s["word"] == "almos" for s in sites2)
 
 
-def test_declare_page_words_degrades_gracefully_without_word_list(tmp_path, monkeypatch):
+def test_declare_page_words_fails_loudly_without_word_list(tmp_path, monkeypatch):
+    """#226/#227: a missing dictionary is a named failure, never zero flags."""
+    from worker.prep.cleanup import DictionaryUnavailableError
     from worker.prep.ocr_cleanup import declare_page_words
 
     empty = tmp_path / "no-dicts"
     empty.mkdir()
     monkeypatch.setenv("AUDIOBOOK_DICT_DIR", str(empty))
-    assert declare_page_words(8, "any text at all", "eng") == []
+    dicts_cache_clear()
+    try:
+        with pytest.raises(DictionaryUnavailableError, match="dictionary unavailable"):
+            declare_page_words(8, "any text at all", "eng")
+    finally:
+        dicts_cache_clear()
+
+
+def dicts_cache_clear():
+    from worker.prep import dicts
+
+    dicts._words.cache_clear()
 
 
 def test_repair_fragment_completions_unique_witnessed(tmp_path, monkeypatch):
@@ -1731,12 +1744,18 @@ def test_ocr_quality_gate_structural_triggers(tmp_path, monkeypatch):
     result = judge_ocr_quality(dated, settings)
     assert result["passed"], result["reasons"]
 
-    # Missing word list: the share check disables itself, structural
-    # triggers still work.
+    # Missing word list: the share check fails loudly with a named error
+    # instead of disabling itself (#226/#227).
+    from worker.prep.cleanup import DictionaryUnavailableError
+
     monkeypatch.setenv("AUDIOBOOK_DICT_DIR", str(tmp_path / "nowhere"))
+    dicts_cache_clear()
     clipped2 = {"text": "the British people were prepared to fight. ry did not", "confidence": 96.0}
-    result = judge_ocr_quality(clipped2, settings)
-    assert any(r.startswith("mid_line_lower_restart") for r in result["reasons"]), result["reasons"]
+    try:
+        with pytest.raises(DictionaryUnavailableError, match="dictionary unavailable"):
+            judge_ocr_quality(clipped2, settings)
+    finally:
+        dicts_cache_clear()
 
 
 def _abbyy_fixture() -> str:
