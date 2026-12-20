@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from typing import Any, Protocol
 
 from worker.common.llm_client import LLMClient, LLMError, LLMSettings, llm_settings_from_mapping
@@ -12,6 +13,7 @@ from worker.prep.llm.prompts import (
     build_chapter_prompt,
     build_user_prompt,
 )
+from worker.prep.llm.recipe_catalog import RecipeCatalog, load_recipe_catalog
 
 logger = logging.getLogger(__name__)
 
@@ -130,9 +132,17 @@ def normalize_analysis(raw: dict[str, Any]) -> dict[str, Any]:
 class LLMAnalyzer:
     """Calls an OpenAI-compatible endpoint and validates the book-package schema."""
 
-    def __init__(self, client: LLMClient, required: bool = True):
+    def __init__(
+        self,
+        client: LLMClient,
+        required: bool = True,
+        recipe_catalog: RecipeCatalog | None = None,
+        recipe_dir: str | Path | None = None,
+    ):
         self.client = client
         self.required = required
+        self.recipe_catalog = recipe_catalog
+        self.recipe_dir = recipe_dir
 
     def analyze(
         self,
@@ -156,6 +166,11 @@ class LLMAnalyzer:
                 raise LLMError("no book text available for LLM analysis")
             return dict(EMPTY_ANALYSIS)
 
+        catalog = (
+            self.recipe_catalog
+            if self.recipe_catalog is not None
+            else load_recipe_catalog(self.recipe_dir)
+        )
         raw = self.client.chat_json(
             system=SYSTEM_PROMPT,
             user=build_user_prompt(
@@ -163,6 +178,7 @@ class LLMAnalyzer:
                 author=author,
                 language=language,
                 sample_text=sample,
+                recipe_catalog=catalog,
             ),
         )
         return normalize_analysis(raw)
