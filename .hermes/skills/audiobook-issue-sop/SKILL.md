@@ -19,8 +19,12 @@ hard rule: **ty's explicit per-action approval, with his verbatim words quoted
 in the ask that carries it out.** No approval, no write. Read-only work
 (`gh issue list`, `gh issue view`) is always fine.
 
-Use `gh` (authenticated as TyTech99). The Gitea tools and
-`triage-gitea-issues` never apply to this repo.
+Use `gh`. Inside this repo it authenticates as the GitHub App
+`tytech99-hermes-bridge[bot]` (`gh` and `git push` both do) — not as TyTech99
+personally. Never export `GH_TOKEN`, never use `GH_AS_HUMAN=1`, and never
+apply the `accepted` label: only TyTech99 applies it, and the merge gate
+checks who did. The Gitea tools and `triage-gitea-issues` never apply to
+this repo.
 
 ## Who does what
 
