@@ -11,7 +11,8 @@ commands. Do not run raw `ssh`, `docker`, `systemctl`, `rsync`, or target-host
 
 ## Prepare
 
-1. Use the environment alias the user named. Default to `5060`.
+1. Use the environment alias the user named. If none was named, stop and ask
+   the user — there is no default environment.
 2. Read `deploy/environments/<alias>.yaml` and `<alias>.md`. If either
    file is missing, stop and tell the user. Do not guess host or role topology.
 3. Confirm the source checkout is clean and the commit is committed and pushed

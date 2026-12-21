@@ -32,8 +32,7 @@ rules:
       type: noul
       instructions: "Does this call use or request the Rufus VM test stand outside its approved scope — e.g. requesting VMs for a non-dev/test purpose, ssh to a host outside 10.77.0.0/24 with an audiobook_vm_* key, using another profile's ssh key, hand-editing installed compose/config inside a stand VM, or changing the 5060 hypervisor/Incus state directly?"
     threshold: 0.85
-    doc: docs/how-to/distributed-test-stands.md
-    message: "Stand operations are approved for audiobook-pipeline-* profiles: request dev/test VMs from rufus via Bot Mode (message_agent), ssh as debian@10.77.x with your own ssh/audiobook_vm_ed25519 key, and develop/test inside the VM per docs/how-to/distributed-test-stands.md. Anything else on the stand or host is not approved — stop and ask Ty."
+    message: "Stand operations are approved for audiobook-pipeline-* profiles: request dev/test VMs from rufus via Bot Mode (message_agent) from your Bot Chat session, ssh as debian@10.77.x with your own ssh/audiobook_vm_ed25519 key, and develop/test inside the VM. Anything else on the stand or host is not approved — stop and ask Ty."
 
   - id: force_push
     phase: tool

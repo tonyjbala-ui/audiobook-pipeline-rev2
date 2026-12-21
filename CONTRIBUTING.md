@@ -24,12 +24,10 @@
 
 1. Environment setup follows `docs/explanation/commissioning.md`.
 2. Run tests from the repo root with `pytest` (configuration: `pytest.ini`).
-3. Use the dev/test environment as the working sandbox. Never point tests at a
+3. Use a dev/test environment as the working sandbox. Never point tests at a
    shared or backing Postgres/Redis instance; tests must fail safe to an
-   isolated database (tracked by issue #143). For distributed-mode tests,
-   request a two-VM stand from Rufus — see
-   `docs/how-to/distributed-test-stands.md`; those VMs are CPU-only (prep
-   queue).
+   isolated database (tracked by issue #143). If you do not have a path to a
+   dev/test environment, stop and escalate the question.
 4. Never commit secrets. Credentials live in environment files outside the
    repo (for example `/etc/audiobook/`, `node.env`), never in tracked files.
 

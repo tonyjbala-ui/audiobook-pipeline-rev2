@@ -15,17 +15,20 @@ OpenCode loads this file automatically. Other tools should read it too.
   propose changes there, not apply them.
 - Follow `docs/explanation/PRINCIPLES.md`. Read `README.md` and the relevant architecture
   docs when unfamiliar with the area.
+- All development must be verified in a dev/test environment. If you do not
+  have a path to one, stop and escalate the question to the user or your
+  coordinator — do not test against a live deployment or skip verification.
 
 ## Environments
 
-- The default dev/test environment alias is `5060`.
 - Environment topology lives in `deploy/environments/<alias>.yaml`.
   The manifest is the source of truth for machines and role bindings.
 - Human-readable facts and snapshots live in
   `deploy/environments/<alias>.md`.
 - When a task touches an environment, before running commands, read the
-  manifest and card for the alias the user named, or `5060` when no alias was
-  named. If either file is missing, stop and tell the user instead of guessing.
+  manifest and card for the alias the user named. If no alias was named, ask
+  the user which environment to use. If either file is missing, stop and tell
+  the user instead of guessing.
 - Machines in a manifest are SSH/tailnet aliases. Roles are capabilities bound
   to machines. One machine may hold multiple roles. Moving a role to another
   machine is a manifest edit; agent instructions do not change.

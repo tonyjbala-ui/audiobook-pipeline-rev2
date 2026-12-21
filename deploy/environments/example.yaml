@@ -1,22 +1,23 @@
-# Example environment manifest. Copy to <alias>.yaml where alias is the
-# environment name, without this example file name.
+# Example environment manifest. Copy to <alias>.yaml and set `alias` to the
+# file name stem. The user names the environment when deploying; there is no
+# default environment.
 #
 # Machine keys are SSH/tailnet aliases. Role bindings reference host state
 # files only; never put secrets or env-file contents here.
-alias: dev
+alias: example
 
 machines:
-  vps:
+  coordinator-host:
     repo: /home/ty/projects/audiobook-pipeline-rev2
-  "5060":
+  node-host:
     repo: /home/ty/projects/audiobook-pipeline-rev2
 
 roles:
   coordinator:
-    machine: vps
+    machine: coordinator-host
     state: /etc/audiobook/coordinator.yaml
   node:
-    machine: "5060"
+    machine: node-host
     state: /etc/audiobook/node.yaml
 
 # Multi-machine environments require shared S3/MinIO storage.

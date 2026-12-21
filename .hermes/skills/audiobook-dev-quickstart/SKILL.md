@@ -119,16 +119,20 @@ Miss any of these and the image build fails on the host with a missing
 context path — a repo-checkout build never shows it. `cli/tests/test_flows.py`
 covers the sync side (#126).
 
-## Live deployment — learn it live
+## Dev/test environments — learn them live
 
 1. Deployment state **changes with every build** — never rely on remembered
    facts. Ask `@audiobook-pipeline-cos` (coordinates the deployment) or
    `@rufus` (DevOps lead), then verify what you're told: `docker ps`, the
    coordinator API, `gh`.
-2. The live stack on this host (192.168.1.201) is a **dev/test bed** — it
-   exists to be used for testing completed work. Use it read-only unless the
-   operator approved more.
-3. NEVER point test fixtures at the live Postgres/Redis — `clean_db`
+2. There is no standing dev/test host. For a distributed (two-host) test,
+   request throwaway VMs from rufus via Bot Mode (`message_agent`, target
+   `rufus`) from your Bot Chat session: how many (2 for coordinator + prep
+   node), purpose, expected duration. Rufus replies with VM names and IPs.
+   SSH as `debian@10.77.x` with only your profile's
+   `ssh/audiobook_vm_ed25519` key. The VMs are CPU-only (`queues: prep`), the
+   lease is 12 h (24 h max), and release or expiry wipes them.
+3. NEVER point test fixtures at a shared Postgres/Redis — `clean_db`
    truncates; that destroys live state.
 
 ## Worktree quick-form (full protocol: audiobook-worktree-protocol)

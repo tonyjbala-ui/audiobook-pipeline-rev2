@@ -7,24 +7,24 @@ Each environment has two files in this directory:
 - `<alias>.md` is the human-readable card. It records access basics, observed
   state, and guardrails. The card is a snapshot, not the topology source.
 
-The alias is the filename stem, such as `5060`, and is the short token people
-and agents use. `example.yaml` is a template, not an environment.
+The alias is the filename stem, and is the short token people and agents use.
+`example.yaml` is a template, not an environment.
 
 ## Manifest
 
 ```yaml
-alias: dev
+alias: staging
 machines:
-  vps:
+  coordinator-host:
     repo: /home/ty/projects/audiobook-pipeline-rev2
-  "5060":
+  node-host:
     repo: /home/ty/projects/audiobook-pipeline-rev2
 roles:
   coordinator:
-    machine: vps
+    machine: coordinator-host
     state: /etc/audiobook/coordinator.yaml
   node:
-    machine: "5060"
+    machine: node-host
     state: /etc/audiobook/node.yaml
 storage:
   backend: s3
@@ -55,7 +55,7 @@ python3 -m cli env plan --env <alias>
 ## Resolution
 
 1. If the user names an environment alias, use `<alias>.yaml` and `<alias>.md`.
-2. Otherwise use the default alias in `AGENTS.md`, currently `5060`.
+2. Otherwise ask the user which environment to use. There is no default.
 3. If either file is missing, stop and ask the user. Do not guess host or role
    details.
 
@@ -78,5 +78,4 @@ Machine-local SSH configuration and keys stay on each machine.
 ## Adding an environment
 
 Add `<alias>.yaml` and `<alias>.md` here. The shared skills and `audiobookctl`
-read them by alias, so no skill change is needed for a new environment. Update
-the default in `AGENTS.md` only if the default changes.
+read them by alias, so no skill change is needed for a new environment.
