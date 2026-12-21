@@ -1,8 +1,8 @@
 ---
 name: audiobook-dev-quickstart
-description: Use when starting ANY dev, test, or QA work in audiobook-pipeline-rev2 — the framing digest. Read this FIRST instead of re-reading README/docs. Carries the architecture map, the files that matter, the exact test-env recipe, the expected baseline, and the worktree quick-form.
+description: Use when starting ANY dev, test, or QA work in audiobook-pipeline-rev2 — the framing digest. Read this FIRST instead of re-reading README/docs. Carries the architecture map, the files that matter, the dev/test VM install-and-accept path, and the worktree quick-form.
 category: devops
-version: "1.1"
+version: "1.2"
 author: Hermes Agent
 license: MIT
 metadata:
@@ -70,44 +70,34 @@ on whichever worker claimed the job, under `/var/lib/audiobook`.
 
 ## Test environment — dev/test VM only (#277)
 
-There is no standing dev/test host. **Do NOT create a venv, run docker, or run
-pytest in a worktree on the Hermes host**, and never point tests at a shared
-or live Postgres/Redis (`clean_db` truncates/flushes).
+There is no standing dev/test host. Run the stand on throwaway VMs requested
+for the test; the Hermes-host repo checkout is the edit source, and installation
+and tests happen inside the requested VM.
 
 1. Request throwaway VMs from rufus via Bot Mode (`message_agent`, target
    `rufus`) from your own Bot Chat session: how many (2 for coordinator + prep
-   node), purpose, expected duration. A background workstream cannot make this
-   request — the worker must ask from its own Bot Chat.
-2. SSH as `debian@10.77.x` with only your profile's `ssh/audiobook_vm_ed25519`
-   key. The VMs are CPU-only (`queues: prep`), lease 12 h (24 h max), and
-   release or expiry wipes them.
-3. Inside the VM, from your checkout root:
+   node), purpose, expected duration. The worker makes this request from its
+   own Bot Chat session.
+2. SSH as `debian@10.77.x` with only your profile's
+   `ssh/audiobook_vm_ed25519` key. The VMs are CPU-only (`queues: prep`), lease
+   12 h (24 h max), and release or expiry wipes them.
+3. Inside the VM, install with the repository's official deployment path.
+   Install/update mechanics live in `deploy/README.md` (generic for every
+   deployment); the two-host model and credential/node-state rules are in
+   `docs/explanation/commissioning.md`. Copy the chosen
+   `deploy/examples/*.example.yaml` state file to `/etc/audiobook/`, set its
+   fields, and run the CLI (`python3 -m cli standalone|coordinator|node install
+   --state ...`). The installed supervisor/node unit builds the images via
+   `deploy/build-images.sh` (ExecStartPre). Change installed config, env,
+   compose, or unit files through the CLI's apply/update commands.
+4. Test the installed build in the VM: coordinator `/health`, 401/200 auth and
+   node-list accept, node `commissioned` and heartbeat, a prep probe, and one
+   real prep job (`deploy/accept-dev.sh` is localhost-oriented; adapt its checks
+   to the coordinator URL on two hosts). Point fixtures at the stand's own
+   Postgres/Redis inside the VM (`clean_db` truncates/flushes them).
 
-```bash
-uv venv --python 3.12 .venv && source .venv/bin/activate
-uv pip install -r coordinator/requirements.txt -r worker/prep/requirements.txt -r worker/tts/requirements.txt
-
-# isolated PG + Redis INSIDE the VM — never the live ones (clean_db truncates/flushes)
-docker run -d --name abtest-pg -e POSTGRES_PASSWORD=<pick> -p 127.0.0.1:55432:5432 postgres:16
-docker exec abtest-pg createdb -U postgres audiobook_test   # or match conftest's user
-docker run -d --name abtest-redis -p 127.0.0.1:6379:6379 redis:7
-
-export DATABASE_URL='postgresql://<user>:<pick>@127.0.0.1:55432/audiobook_test'
-# conftest honors DATABASE_URL; check coordinator/tests/conftest.py for the
-# Redis env var it expects and point it at the VM's Redis.
-pytest coordinator/tests -q
-```
-
-If you have no dev/test environment path, stop and escalate — do not test
-against a live deployment and do not skip verification.
-
-**Historical baselines (re-collect at your pinned commit — numbers move as main
-advances; report the actual collected count):** 350 passed / 0 failed at
-`4f5750d`; 427 passed / 0 failed / 0 skipped at #126 branch `adebebb`
-(2026-12-06) over the whole repo:
-`pytest tests/ supervisor/tests cli/tests coordinator/tests worker/prep/tests worker/tts/tests recipe/ -q`.
-Set `DATABASE_URL` and `REDIS_PASSWORD` in the VM or ~71 fixture-dependent
-tests silently skip.
+When no dev/test VM is available, stop and escalate to COS/Rufus before
+continuing. Verify in the requested VM before reporting a result.
 
 ## Deploy: shared top-level packages (#126 lesson)
 
@@ -132,13 +122,8 @@ covers the sync side (#126).
    facts. Ask `@audiobook-pipeline-cos` (coordinates the deployment) or
    `@rufus` (DevOps lead), then verify what you're told: `docker ps`, the
    coordinator API, `gh`.
-2. There is no standing dev/test host. For a distributed (two-host) test,
-   request throwaway VMs from rufus via Bot Mode (`message_agent`, target
-   `rufus`) from your Bot Chat session: how many (2 for coordinator + prep
-   node), purpose, expected duration. Rufus replies with VM names and IPs.
-   SSH as `debian@10.77.x` with only your profile's
-   `ssh/audiobook_vm_ed25519` key. The VMs are CPU-only (`queues: prep`), the
-   lease is 12 h (24 h max), and release or expiry wipes them.
+2. Dev/test VM location, request, SSH, and lease policy: see `## Test
+   environment — dev/test VM only (#277)` above (single source).
 3. NEVER point test fixtures at a shared Postgres/Redis — `clean_db`
    truncates; that destroys live state.
 
