@@ -68,39 +68,46 @@ on whichever worker claimed the job, under `/var/lib/audiobook`.
     (`docs/api/generate_openapi.py`); `coordinator/tests/test_api_reference.py`
     fails on drift — regenerate after model changes.
 
-## Test environment — the exact recipe
+## Test environment — dev/test VM only (#277)
 
-From your worktree root:
+There is no standing dev/test host. **Do NOT create a venv, run docker, or run
+pytest in a worktree on the Hermes host**, and never point tests at a shared
+or live Postgres/Redis (`clean_db` truncates/flushes).
+
+1. Request throwaway VMs from rufus via Bot Mode (`message_agent`, target
+   `rufus`) from your own Bot Chat session: how many (2 for coordinator + prep
+   node), purpose, expected duration. A background workstream cannot make this
+   request — the worker must ask from its own Bot Chat.
+2. SSH as `debian@10.77.x` with only your profile's `ssh/audiobook_vm_ed25519`
+   key. The VMs are CPU-only (`queues: prep`), lease 12 h (24 h max), and
+   release or expiry wipes them.
+3. Inside the VM, from your checkout root:
 
 ```bash
-# venv (Python 3.12 for wheel compatibility; .venv/ is gitignored)
 uv venv --python 3.12 .venv && source .venv/bin/activate
 uv pip install -r coordinator/requirements.txt -r worker/prep/requirements.txt -r worker/tts/requirements.txt
 
-# isolated loopback PG + Redis — NEVER the live ones (clean_db truncates/flushes)
-docker run -d --name abtest-pg   -e POSTGRES_PASSWORD=<pick> -p 127.0.0.1:55432:5432 postgres:16
+# isolated PG + Redis INSIDE the VM — never the live ones (clean_db truncates/flushes)
+docker run -d --name abtest-pg -e POSTGRES_PASSWORD=<pick> -p 127.0.0.1:55432:5432 postgres:16
 docker exec abtest-pg createdb -U postgres audiobook_test   # or match conftest's user
 docker run -d --name abtest-redis -p 127.0.0.1:6379:6379 redis:7
 
 export DATABASE_URL='postgresql://<user>:<pick>@127.0.0.1:55432/audiobook_test'
 # conftest honors DATABASE_URL; check coordinator/tests/conftest.py for the
-# Redis env var it expects and point it at your loopback Redis.
+# Redis env var it expects and point it at the VM's Redis.
 pytest coordinator/tests -q
 ```
 
-**Baseline to expect** (verified at `4f5750d`, QA-certified): the whole-repo
-suite is **350 passed / 0 failed**. Anything beyond that is new breakage.
+If you have no dev/test environment path, stop and escalate — do not test
+against a live deployment and do not skip verification.
 
-**Current baseline (2026-12-06, #126 branch `adebebb`, QA 350/0 reconciled):**
-QA's "whole repo" includes `recipe/` (89 tests) — the 6-dir command above
-excludes it. Whole repo:
-`pytest tests/ supervisor/tests cli/tests coordinator/tests worker/prep/tests worker/tts/tests recipe/ -q`
-→ **427 passed, 0 failed, 0 skipped** (abtest fixtures; `REDIS_PASSWORD`
-empty — export `DATABASE_URL` AND `REDIS_PASSWORD` before running or ~71
-fixture-dependent tests silently skip). The branch adds 77 tests over the
-`4f5750d` baseline (62 contract + 9 admission + 3 API-reference + 3
-deploy-sync); 0 removed (4 "removed" functions are migration replacements
-in `test_job_claims.py`/`test_jobs.py`, net zero).
+**Historical baselines (re-collect at your pinned commit — numbers move as main
+advances; report the actual collected count):** 350 passed / 0 failed at
+`4f5750d`; 427 passed / 0 failed / 0 skipped at #126 branch `adebebb`
+(2026-12-06) over the whole repo:
+`pytest tests/ supervisor/tests cli/tests coordinator/tests worker/prep/tests worker/tts/tests recipe/ -q`.
+Set `DATABASE_URL` and `REDIS_PASSWORD` in the VM or ~71 fixture-dependent
+tests silently skip.
 
 ## Deploy: shared top-level packages (#126 lesson)
 
