@@ -1,0 +1,13 @@
+# Created with: incus project show sandbox
+description: Restricted dev/test VM sandbox
+name: sandbox
+config:
+  features.images: "true"
+  features.networks: "false"
+  features.profiles: "true"
+  features.storage.buckets: "true"
+  features.storage.volumes: "true"
+  limits.cpu: "6"
+  limits.memory: 12GiB
+  limits.virtual-machines: "6"
+  restricted: "true"

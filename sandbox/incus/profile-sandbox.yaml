@@ -1,0 +1,24 @@
+# Created with: incus --project sandbox profile show sandbox
+description: Sandbox VM profile for dev/test pairs
+config:
+  cloud-init.network-config: |-
+    version: 2
+    ethernets:
+      enp5s0:
+        dhcp4: true
+  limits.cpu: "1"
+  limits.memory: 2GiB
+devices:
+  cloud-init:
+    source: cloud-init:config
+    type: disk
+  eth0:
+    network: sandbox-net
+    type: nic
+  root:
+    path: /
+    pool: sandbox
+    size: 8GiB
+    type: disk
+name: sandbox
+project: sandbox

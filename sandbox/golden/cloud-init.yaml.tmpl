@@ -1,0 +1,66 @@
+#cloud-config
+# Golden image build cloud-init for audiobook-sandbox-base.
+# Replace the ssh_authorized_keys placeholder with the sandbox public key before use.
+hostname: sandbox-golden-build
+preserve_hostname: false
+users:
+  - name: agent
+    gecos: Sandbox Agent
+    groups: [sudo]
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    shell: /bin/bash
+    lock_passwd: true
+    ssh_authorized_keys:
+      - __SANDBOX_SSH_PUBLIC_KEY__
+ssh_pwauth: false
+disable_root: true
+package_update: true
+packages:
+  - openssh-server
+  - python3
+  - python3-pip
+  - python3-venv
+  - python3-dev
+  - build-essential
+  - git
+  - curl
+  - wget
+  - rsync
+  - jq
+  - unzip
+  - make
+  - ca-certificates
+  - gnupg
+  - lsb-release
+  - tesseract-ocr
+  - ffmpeg
+  - postgresql-client
+  - redis-tools
+  - iproute2
+  - netcat-openbsd
+write_files:
+  - path: /etc/ssh/sshd_config.d/99-sandbox.conf
+    permissions: '0644'
+    content: |
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PermitRootLogin no
+      PubkeyAuthentication yes
+      AllowUsers agent
+runcmd:
+  - |
+    set -eux
+    fallocate -l 1G /swapfile
+    chmod 600 /swapfile
+    mkswap /swapfile
+    swapon /swapfile
+    grep -q '^/swapfile ' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
+    install -m 0755 -d /etc/apt/keyrings
+    curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc
+    chmod a+r /etc/apt/keyrings/docker.asc
+    echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian $(. /etc/os-release && echo "$VERSION_CODENAME") stable" > /etc/apt/sources.list.d/docker.list
+    apt-get update
+    DEBIAN_FRONTEND=noninteractive apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+    usermod -aG docker agent
+    systemctl enable --now docker
+    systemctl enable ssh

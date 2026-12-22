@@ -290,6 +290,7 @@ pass; until then, code and tests win on conflict.
 | **Coordinator** — receives all incoming work and delegates it to available workers | [`coordinator/`](coordinator/README.md), `schemas/` | [`docs/reference/coordinator-api.md`](docs/reference/coordinator-api.md) against generated [`docs/reference/openapi.json`](docs/reference/openapi.json); [`docs/reference/job-schema.md`](docs/reference/job-schema.md). *Only if your task touches artifact storage or accepting worker returns:* [`docs/explanation/storage.md`](docs/explanation/storage.md), [`docs/how-to/s3-provisioning.md`](docs/how-to/s3-provisioning.md) — S3 is provisioned outside this system and its credentials are brought into Coordinator setup | `coordinator/tests/` · **Smoke:** service starts, one small prep job submitted and polled to `prep_complete` (`tests/test_e2e.py`) |
 | **Worker** — a separate installation on a node; prep returns an EPUB package, convert returns audiobooks with telemetry | [`worker/`](worker/README.md) (`prep/`, `tts/`, `common/`), [`recipe/`](recipe/README.md) | Prep: [`docs/reference/book-package.md`](docs/reference/book-package.md), [`page-ledger.md`](docs/reference/page-ledger.md). Convert: [`narrator-script.md`](docs/reference/narrator-script.md), [`voice-recipe.md`](docs/reference/voice-recipe.md), [`audiobook-package.md`](docs/reference/audiobook-package.md). *Only if your task touches node lifecycle or how workers get started:* [`supervisor/`](supervisor/README.md), [`docs/explanation/commissioning.md`](docs/explanation/commissioning.md), ADR-005 | `worker/prep/tests/`, `worker/tts/tests/`, `worker/common/tests/`, `recipe/*/tests/` · **Smoke:** smallest fixture book in, valid package or playable audio out |
 | **Deploy** — install, update, and redeploy either installation through repo-owned automation | [`cli/`](cli/README.md), [`deploy/`](deploy/README.md), `config/` | [`deploy/README.md`](deploy/README.md) *(how-to)*; [`deploy/environments/`](deploy/environments/README.md) manifest *(source of truth)* plus its snapshot card | `cli/tests/` · **Smoke:** `env plan`, `env deploy` to dev/test, then `env smoke` |
+| **Sandbox VMs** — on-demand dev/test coordinator-worker VM pairs for issue work | [`sandbox/`](sandbox/README.md), [`.opencode/`](.opencode/), `cli/vm/` *(planned)* | [`sandbox/README.md`](sandbox/README.md), [ADR-006](docs/decisions/006-sandbox-vm-provisioning.md), [`docs/explanation/sandbox-vms.md`](docs/explanation/sandbox-vms.md) | Golden image smoke check in [`sandbox/README.md`](sandbox/README.md) · **Smoke:** checkout a pair, SSH as `agent`, release and confirm deletion |
 
 ## Key concepts
 
@@ -335,7 +336,8 @@ External dependencies for production use:
 
 - [docs/reference/](docs/reference/README.md): API and data contracts
 - [docs/explanation/](docs/explanation/README.md): architecture and principles
-- [docs/decisions/](docs/decisions/README.md): ADR-001…005
+- [docs/decisions/](docs/decisions/README.md): ADR-001…006
 - [docs/how-to/](docs/how-to/README.md): task guides (see also [`deploy/`](deploy/README.md))
 - [deploy/environments/](deploy/environments/README.md): environment manifests and cards
+- [sandbox/README.md](sandbox/README.md): dev/test VM pair runbook and golden image config
 - [ACCESSIBILITY.md](ACCESSIBILITY.md): accessibility posture and WCAG 2.1 AA target for a future web UX

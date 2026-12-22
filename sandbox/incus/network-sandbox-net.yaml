@@ -1,0 +1,9 @@
+# Created with: incus network show sandbox-net
+description: ""
+name: sandbox-net
+type: bridge
+config:
+  ipv4.address: 10.77.0.1/24
+  ipv4.nat: "true"
+  ipv6.address: fd42:a609:4657:de79::1/64
+  ipv6.nat: "true"

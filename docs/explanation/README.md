@@ -5,6 +5,7 @@ Understanding-oriented documentation: architecture, principles, and intended des
 - [`overview.md`](overview.md) — system architecture overview.
 - [`commissioning.md`](commissioning.md) — node lifecycle and commissioning.
 - [`storage.md`](storage.md) — storage architecture and the S3 provisioning contract.
+- [`sandbox-vms.md`](sandbox-vms.md) — dev/test VM pair architecture, trust boundary, network path, and lease lifecycle.
 - [`PRINCIPLES.md`](PRINCIPLES.md) — project principles.
 - [`use-cases.md`](use-cases.md) — use cases.
 - [`assets/`](assets/) — diagrams, including the OCR escalation drawing.
