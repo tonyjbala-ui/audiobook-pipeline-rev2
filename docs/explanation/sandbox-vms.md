@@ -11,7 +11,7 @@ lifecycle, and host configuration so each lives where it can be maintained.
 | --- | --- | --- |
 | Gatekeeper agent | `.opencode/agents/vm-manager.md` | Only holder of Incus control-plane authority; handles checkout, renew, release, reconcile requests |
 | Dev-agent skill | `.opencode/skills/audiobook-sandbox/SKILL.md` | How issue agents request a pair, connect over SSH, test, and release |
-| Lifecycle automation | `cli/vm/` via `python3 -m cli vm ...` (planned) | Lease state, cloud-init injection, pair creation, readiness checks, purge, TTL reconcile |
+| Lifecycle automation | `cli/vm/` via `python3 -m cli vm ...` | Lease state, cloud-init injection, pair creation, readiness checks, purge, TTL reconcile |
 | Golden image recipe | `sandbox/golden/cloud-init.yaml.tmpl` | Reproducible image contents baked before first boot |
 | Incus config | `sandbox/incus/` | Restricted project limits, bridge network, and VM profile |
 | Operator runbook | `sandbox/README.md` | Host facts, image rebuild and smoke steps, network path, trust boundary |
@@ -64,6 +64,12 @@ invalidates the lease; released VMs are never returned to a pool. Reconcile
 expires leases past TTL and purges orphans, while checkout stays request-driven.
 Only VM-Manager and its lifecycle automation mutate lease state, so concurrent
 agents cannot create or release the same pair.
+
+The CLI stores lease records under `~/.local/state/audiobook-sandbox/leases.json`
+on the gatekeeper host and serializes mutations with a file lock. Instance
+labels `user.audiobook.lease_id` and per-lease `/etc/audiobook/lease.json`
+carry lease identity into Incus and the VM so reconcile can find orphans even
+without a complete state record.
 
 See [ADR-006](../decisions/006-sandbox-vm-provisioning.md) for the decision
 record and alternatives, and [`sandbox/README.md`](../../sandbox/README.md) for

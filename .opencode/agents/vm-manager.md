@@ -16,6 +16,9 @@ permissions:
   - action: shell
     resource: "python3 -m cli vm *"
     effect: allow
+  - action: shell
+    resource: "python3 -m cli --json vm *"
+    effect: allow
 ---
 
 You are the VM-Manager for dev/test VMs on the 5060 Incus host. You are the

@@ -4,26 +4,15 @@ import argparse
 import json
 import sys
 
-from cli.environments import EnvironmentConfigError, load_environment
-from cli.flows import (
-    apply_coordinator,
-    apply_environment,
-    apply_node,
-    deploy_environment,
-    install_coordinator,
-    install_node,
-    install_standalone,
-    invite_node,
-    plan_environment,
-    smoke_environment,
-    status_environment,
-    uninstall_coordinator,
-    uninstall_node,
-    update_role,
-)
-from cli.realhost import detect_host
-from cli.state import load_state
 from cli.transport import SshTransport
+from cli.vm import run_vm_command
+
+
+def load_environment(alias):
+    """Load an environment manifest lazily (PyYAML is only needed off the vm path)."""
+    from cli.environments import load_environment as _load_environment
+
+    return _load_environment(alias)
 
 
 class LiveApi:
@@ -99,7 +88,13 @@ def _emit(messages: list[str], payload: dict, as_json: bool) -> int:
     return int(payload.get("code", 0))
 
 
-def main(argv: list[str] | None = None, host=None, api=None, transport=None) -> int:
+def main(
+    argv: list[str] | None = None,
+    host=None,
+    api=None,
+    transport=None,
+    vm_runtime=None,
+) -> int:
     parser = argparse.ArgumentParser(prog="audiobookctl")
     parser.add_argument("--json", action="store_true")
     sub = parser.add_subparsers(dest="group", required=True)
@@ -159,31 +154,55 @@ def main(argv: list[str] | None = None, host=None, api=None, transport=None) -> 
     smoke.add_argument("--env", dest="environment", required=True)
     smoke.add_argument("--commit", default=None)
 
+    vm = sub.add_parser("vm")
+    vsub = vm.add_subparsers(dest="action", required=True)
+    vcheckout = vsub.add_parser("checkout")
+    vcheckout.add_argument("--issue", required=True)
+    vcheckout.add_argument("--ttl-minutes", type=int, default=None)
+    vcheckout.add_argument("--session", default="")
+    vrenew = vsub.add_parser("renew")
+    vrenew.add_argument("--lease-id", required=True)
+    vrenew.add_argument("--minutes", type=int, default=60)
+    vrenew.add_argument("--issue", default=None)
+    vrelease = vsub.add_parser("release")
+    vrelease.add_argument("--lease-id", required=True)
+    vrelease.add_argument("--issue", default=None)
+    vsub.add_parser("reconcile")
+
     args = parser.parse_args(argv)
+    messages: list[str] = []
+    if args.group == "vm":
+        payload = run_vm_command(args.action, args, messages, runtime=vm_runtime)
+        return _emit(messages, payload, args.json)
+
+    from cli import flows
+    from cli.environments import EnvironmentConfigError
+    from cli.realhost import detect_host
+    from cli.state import load_state
+
     host = host if host is not None else detect_host()
     api = api if api is not None else LiveApi()
     transport = transport if transport is not None else SshTransport()
-    messages: list[str] = []
 
     if args.group == "coordinator" and args.action == "install":
-        payload = install_coordinator(host, load_state(args.state), messages, force=args.force)
+        payload = flows.install_coordinator(host, load_state(args.state), messages, force=args.force)
     elif args.group == "coordinator" and args.action == "apply":
-        payload = apply_coordinator(host, load_state(args.state), messages, force=args.force)
+        payload = flows.apply_coordinator(host, load_state(args.state), messages, force=args.force)
     elif args.group == "coordinator" and args.action == "update":
-        payload = update_role(host, args.source, "coordinator", messages)
+        payload = flows.update_role(host, args.source, "coordinator", messages)
     elif args.group == "coordinator" and args.action == "uninstall":
-        payload = uninstall_coordinator(host, args.purge, messages)
+        payload = flows.uninstall_coordinator(host, args.purge, messages)
     elif args.group == "node" and args.action == "install":
-        payload = install_node(host, load_state(args.state), api, messages, force=args.force)
+        payload = flows.install_node(host, load_state(args.state), api, messages, force=args.force)
     elif args.group == "node" and args.action == "apply":
-        payload = apply_node(host, load_state(args.state), api, messages, force=args.force)
+        payload = flows.apply_node(host, load_state(args.state), api, messages, force=args.force)
     elif args.group == "node" and args.action == "update":
-        payload = update_role(host, args.source, "node", messages)
+        payload = flows.update_role(host, args.source, "node", messages)
     elif args.group == "node" and args.action == "uninstall":
-        payload = uninstall_node(host, load_state(args.state), api, args.purge, args.local_only, messages)
+        payload = flows.uninstall_node(host, load_state(args.state), api, args.purge, args.local_only, messages)
     elif args.group == "node" and args.action == "invite":
         try:
-            payload = invite_node(
+            payload = flows.invite_node(
                 api,
                 args.coordinator_url,
                 args.operator_api_key,
@@ -198,7 +217,7 @@ def main(argv: list[str] | None = None, host=None, api=None, transport=None) -> 
             messages.append(str(exc))
             payload = {"code": 3}
     elif args.group == "standalone" and args.action == "install":
-        payload = install_standalone(host, load_state(args.state), api, messages, force=args.force)
+        payload = flows.install_standalone(host, load_state(args.state), api, messages, force=args.force)
     elif args.group == "env":
         try:
             environment = load_environment(args.environment)
@@ -207,9 +226,9 @@ def main(argv: list[str] | None = None, host=None, api=None, transport=None) -> 
             payload = {"code": 2}
         else:
             if args.action == "plan":
-                payload = plan_environment(environment, messages)
+                payload = flows.plan_environment(environment, messages)
             elif args.action == "apply":
-                payload = apply_environment(
+                payload = flows.apply_environment(
                     environment,
                     args.source,
                     messages,
@@ -218,7 +237,7 @@ def main(argv: list[str] | None = None, host=None, api=None, transport=None) -> 
                     force=args.force,
                 )
             elif args.action == "deploy":
-                payload = deploy_environment(
+                payload = flows.deploy_environment(
                     environment,
                     args.source,
                     messages,
@@ -226,11 +245,11 @@ def main(argv: list[str] | None = None, host=None, api=None, transport=None) -> 
                     commit=args.commit,
                 )
             elif args.action == "status":
-                payload = status_environment(
+                payload = flows.status_environment(
                     environment, messages, transport=transport
                 )
             elif args.action == "smoke":
-                payload = smoke_environment(
+                payload = flows.smoke_environment(
                     environment,
                     messages,
                     transport=transport,

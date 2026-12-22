@@ -160,19 +160,47 @@ As of 2026-12-22, direct SSH from the OpenCode agent container to a fresh VM's
 proxy hop. The tailnet subnet-route path from a remote peer still needs route
 approval and an end-to-end test.
 
-## Lifecycle contract
+## Lifecycle commands
 
-Intended repo-owned automation (to live under `cli/vm/` and exposed as
-`python3 -m cli vm ...`):
+Repo-owned automation lives in `cli/vm/` and runs as:
 
-- `checkout`: allocate a lease ID and TTL, create one coordinator and one worker
-  VM from `audiobook-sandbox-base`, inject per-lease cloud-init (hostname, lease
-  metadata), wait until both are SSH-ready, and return lease ID, addresses,
-  user `agent`, key path, and expiry.
-- `renew`: extend an active lease TTL without reassigning VMs.
-- `release`: delete and purge both VMs for a lease and invalidate its metadata.
-  Released VMs are never reused.
-- `reconcile`: expire leases past TTL, purge orphans, and report/adjust capacity.
+```bash
+python3 -m cli --json vm checkout --issue <ref> [--ttl-minutes N] [--session <id>]
+python3 -m cli --json vm renew --lease-id <id> [--minutes N] [--issue <ref>]
+python3 -m cli --json vm release --lease-id <id> [--issue <ref>]
+python3 -m cli --json vm reconcile
+```
 
-Until those commands exist, do not substitute raw `ssh`/`incus` host access or
-shared credentials for them. See the dev skill for the agent-facing procedure.
+`--json` is a global flag and goes before `vm`. Without it the commands print
+human-readable lines.
+
+- `checkout`: allocates a lease ID and TTL (default 120 minutes, max 1440),
+  creates one coordinator and one worker VM from `audiobook-sandbox-base` with
+  instance labels `user.audiobook.*` and per-lease cloud-init (hostname,
+  `/etc/audiobook/lease.json`), waits until both are SSH-ready, and returns
+  lease ID, addresses, user `agent`, key path, and expiry. A failed checkout
+  deletes any partial VMs before returning an error.
+- `renew`: adds minutes (default 60) to an active lease's expiry without
+  changing its VM assignment. It rejects expired, released, or other-issue
+  leases.
+- `release`: deletes and purges both VMs for a lease and marks it released.
+  Releasing an already-released lease is a success; released VMs are never
+  reused.
+- `reconcile`: expires active leases past TTL, deletes their VMs, purges
+  orphan instances labelled `user.audiobook.lease_id` (or named
+  `lease-<id>-coordinator|worker`) that are not active, prunes released/expired
+  tombstones after 7 days, and reports counts.
+
+Lease state is stored in `~/.local/state/audiobook-sandbox/leases.json` (mode
+0600, locked around each operation). Overrides:
+
+- `AUDIOBOOK_VM_STATE` — lease state file path
+- `AUDIOBOOK_VM_INCUS_URL` — Incus API URL (default `https://100.64.0.9:8443`)
+- `AUDIOBOOK_VM_INCUS_PROJECT`, `AUDIOBOOK_VM_INCUS_PROFILE`, `AUDIOBOOK_VM_IMAGE`
+- `AUDIOBOOK_VM_INCUS_CERT`, `AUDIOBOOK_VM_INCUS_KEY`
+- `AUDIOBOOK_VM_SSH_USER`, `AUDIOBOOK_VM_SSH_KEY`
+- `AUDIOBOOK_VM_READY_TIMEOUT`, `AUDIOBOOK_VM_POLL_INTERVAL`, `AUDIOBOOK_VM_OP_TIMEOUT`
+
+Only VM-Manager invokes these commands. Dev agents request them through the
+peer subagent and never substitute raw `ssh`/`incus` host access or shared
+credentials.
