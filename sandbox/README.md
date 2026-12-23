@@ -72,7 +72,7 @@ fits two concurrent pairs plus one spare VM slot unless limits are raised.
 - User `agent` with passwordless sudo, `/bin/bash`, and membership in
   `docker`; SSH authorized key is the long-term OpenCode sandbox public key.
 - Python 3.11 with `pip`, `venv`, dev headers, and `build-essential`.
-- Docker Engine 29.10.2 and Compose v5.8.1.
+- Docker Engine 29.10.2 and Compose v5.8.1. `/etc/docker/daemon.json` enables IPv6 on the default bridge (`fixed-cidr-v6: fd00:dead:beef::/64`, `ip6tables: true`) so `RUN pip install` inside `docker build` reaches PyPI over the sandbox network's IPv6 route (#300).
 - `git`, `curl`, `wget`, `rsync`, `jq`, `unzip`, `make`, `ca-certificates`,
   `gnupg`, `lsb-release`, `tesseract-ocr`, `ffmpeg`, `postgresql-client`,
   `redis-tools`, `iproute2`, `netcat-openbsd`.
@@ -150,6 +150,8 @@ long-term key, and show:
 - `sudo sshd -T` with `permitrootlogin no`, `passwordauthentication no`,
   `pubkeyauthentication yes`, `allowusers agent`
 - fresh machine-id and SSH host keys after first boot
+- `docker network inspect bridge --format '{{json .IPAM.Config}}'` shows an IPv6 subnet, and `docker run --rm python:3.11-slim python -c "import urllib.request; print(urllib.request.urlopen('https://pypi.org/simple/fastapi/', timeout=10).status)"` prints `200` (`#300`: the default bridge must reach PyPI, or `install.sh` image builds fail)
+- a default `docker build` whose `RUN pip install --no-cache-dir --retries 0 --timeout 5 fastapi` step exits 0, with no `--network host` flag
 
 From the OpenCode host, direct SSH to the VM address must work without a
 `ProxyCommand` through `5060`. Delete the test VM when done.

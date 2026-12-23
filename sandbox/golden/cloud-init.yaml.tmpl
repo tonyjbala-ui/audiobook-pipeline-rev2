@@ -47,6 +47,20 @@ write_files:
       PermitRootLogin no
       PubkeyAuthentication yes
       AllowUsers agent
+  # sandbox-net gives lease VMs an IPv6 ULA default route but no IPv4 route
+  # to the public internet. Docker's default bridge is IPv4-only, so pip/apt
+  # inside `docker build` cannot reach PyPI (#300). Enable an IPv6 subnet on
+  # docker0 and let Docker NAT66 it to the VM's ULA address. Verified on
+  # Docker 29.10.2: a default `docker build` of `pip install fastapi` succeeds.
+  - path: /etc/docker/daemon.json
+    permissions: '0644'
+    content: |
+      {
+        "ipv6": true,
+        "fixed-cidr-v6": "fd00:dead:beef::/64",
+        "ip6tables": true,
+        "experimental": true
+      }
 runcmd:
   - |
     set -eux
