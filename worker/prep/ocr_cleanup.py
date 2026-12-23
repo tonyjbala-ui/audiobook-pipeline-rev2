@@ -89,9 +89,13 @@ def judge_ocr_quality(ocr_result: dict, settings: OcrQualitySettings) -> dict:
         reasons.append(f"low_confidence ({confidence:.1f} < {settings.min_confidence})")
 
     # Check dictionary share (the real measure from dicts.py — the same one
-    # the old pipeline used for its page quality check). Missing word list:
-    # warn once per call and pass this check rather than fail every page.
-    dict_share = _dictionary_share(text, settings.language)
+    # the old pipeline used for its page quality check). An absent or
+    # unreadable list raises DictionaryUnavailableError (#227/#228).
+    dict_share = _dictionary_share(
+        text,
+        settings.language,
+        page=ocr_result.get("page"),
+    )
     if dict_share < settings.min_dict_share:
         reasons.append(f"low_dict_share ({dict_share:.2f} < {settings.min_dict_share})")
 
@@ -121,13 +125,32 @@ _MID_LINE_LOWER_RESTART_RE = re.compile(r"[.!?]\s+[a-z]")
 _DIGIT_LETTER_TOKEN_RE = re.compile(r"(?=\w*\d)(?=\w*[A-Za-z])\w+")
 
 
-def _dictionary_share(text: str, language: str = "eng") -> float:
+def _dictionary_error(
+    site: str,
+    language: str,
+    exc: Exception,
+    page: int | None = None,
+    fragment: str | None = None,
+) -> None:
+    """Raise DictionaryUnavailableError with page and fragment context (#228)."""
+    from worker.prep.cleanup import DictionaryUnavailableError
+
+    message = f"dictionary unavailable for language {language!r}: {site} failed"
+    if page is not None:
+        message += f" at page {page}"
+    if fragment:
+        message += f" (fragment {fragment!r})"
+    message += f": {exc}"
+    logger.error(message)
+    raise DictionaryUnavailableError(message) from exc
+
+
+def _dictionary_share(text: str, language: str = "eng", page: int | None = None) -> float:
     """Fraction of the text's words found in the language's word list.
 
     Uses dicts.py — the Debian word lists (wamerican-large et al.), the
-    same measure the old pipeline used for the page quality check. Falls
-    back to 1.0 with a warning when the word list is not installed, so a
-    missing dictionary disables the check instead of failing every page.
+    same measure the old pipeline used for the page quality check. An
+    absent or unreadable list raises DictionaryUnavailableError (#227/#228).
     """
     from worker.prep import dicts
 
@@ -136,11 +159,9 @@ def _dictionary_share(text: str, language: str = "eng") -> float:
     try:
         return dicts.share(text, language)
     except (OSError, ValueError) as e:
-        from worker.prep.cleanup import DictionaryUnavailableError
-
-        message = f"dictionary unavailable for language {language!r}: dictionary share check failed: {e}"
-        logger.error(message)
-        raise DictionaryUnavailableError(message) from e
+        _dictionary_error(
+            "dictionary share check", language, e, page=page, fragment=text[:40]
+        )
 
 
 def needs_llm_cleanup(ocr_result: dict, settings: OcrQualitySettings) -> bool:
@@ -344,9 +365,8 @@ def declare_page_words(page_number: int, text: str, language: str = "eng") -> li
     adjudicates; nothing ships silently undeclared.
 
     Tokenization is dicts.py's (words of two letters or more) — the same
-    measure the dict-share gate uses, one definition. Missing word list:
-    warn once per call and declare nothing — same graceful degradation as
-    the dict-share check.
+    measure the dict-share gate uses, one definition. An absent or unreadable
+    word list raises DictionaryUnavailableError (#227/#228).
     """
     from worker.prep import dicts
 
@@ -355,11 +375,9 @@ def declare_page_words(page_number: int, text: str, language: str = "eng") -> li
     except (OSError, ValueError) as e:
         # #226/#227: a dictionary failure is recorded and fails the job; it is
         # never turned into zero flags and an empty log.
-        from worker.prep.cleanup import DictionaryUnavailableError
-
-        message = f"dictionary unavailable for language {language!r}: word-level declaration failed: {e}"
-        logger.error(message)
-        raise DictionaryUnavailableError(message) from e
+        _dictionary_error(
+            "word-level declaration", language, e, page=page_number, fragment=text[:40]
+        )
     lowered = text.lower()
     counts: dict[str, int] = {}
     first_pos: dict[str, int] = {}
@@ -412,11 +430,14 @@ def repair_fragment_completions(pages: list[dict], language: str = "eng") -> lis
         dictionary = dicts.words(language)
     except (OSError, ValueError) as e:
         # #227: a missing dictionary fails the job; it is never a silent skip.
-        from worker.prep.cleanup import DictionaryUnavailableError
-
-        message = f"dictionary unavailable for language {language!r}: fragment completion failed: {e}"
-        logger.error(message)
-        raise DictionaryUnavailableError(message) from e
+        first = pages[0] if pages else {}
+        _dictionary_error(
+            "fragment completion",
+            language,
+            e,
+            page=first.get("page"),
+            fragment=(first.get("text") or "")[:40] or None,
+        )
     sorted_words = sorted(dictionary)
     corpus_words = set()
     for p in pages:
@@ -537,11 +558,14 @@ def repair_joined_words(pages: list[dict], language: str = "eng") -> list[dict]:
         dictionary = dicts.words(language)
     except (OSError, ValueError) as e:
         # #227: a missing dictionary fails the job; it is never a silent skip.
-        from worker.prep.cleanup import DictionaryUnavailableError
-
-        message = f"dictionary unavailable for language {language!r}: joined-word repair failed: {e}"
-        logger.error(message)
-        raise DictionaryUnavailableError(message) from e
+        first = pages[0] if pages else {}
+        _dictionary_error(
+            "joined-word repair",
+            language,
+            e,
+            page=first.get("page"),
+            fragment=(first.get("text") or "")[:40] or None,
+        )
     corpus_words = set()
     for p in pages:
         corpus_words.update(dicts.counted(p.get("text", "")))

@@ -31,7 +31,7 @@ def is_dictionary_word(word: str, language: str = "eng") -> bool:
     try:
         return word.lower() in dicts.words(language)
     except (OSError, ValueError) as exc:
-        message = f"dictionary unavailable for language {language!r}: {exc}"
+        message = f"dictionary unavailable for language {language!r}: word {word!r} lookup failed: {exc}"
         logger.error(message)
         raise DictionaryUnavailableError(message) from exc
 
@@ -138,11 +138,22 @@ def set_language(code):
 
 
 def known(word):
-    if _dict is None:
-        return True  # Can't check without spellchecker; assume known
-    if _language["code"] == "eng":
-        return bool(_dict.known([word.lower()]))
-    return word.lower() in dicts.words(_language["code"])
+    lang = _language["code"]
+    try:
+        if lang == "eng":
+            try:
+                return word.lower() in dicts.words("eng")
+            except FileNotFoundError:
+                # English has a bundled spellchecker corpus when the distro
+                # list is not provisioned; unreadable lists still fail named.
+                if _dict is None:
+                    return True  # Can't check without spellchecker; assume known
+                return bool(_dict.known([word.lower()]))
+        return word.lower() in dicts.words(lang)
+    except (OSError, ValueError) as exc:
+        message = f"dictionary unavailable for language {lang!r}: word {word!r} lookup failed: {exc}"
+        logger.error(message)
+        raise DictionaryUnavailableError(message) from exc
 
 
 def word_re():

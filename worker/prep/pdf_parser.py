@@ -347,6 +347,7 @@ def parse_pdf(data: bytes, use_ocr: bool = True, ocr_dpi: int = 300, progress_ca
                 geom = ocr_result.get("geom")
 
                 ocr_count += 1
+                ocr_result = dict(ocr_result, page=logical_page_num)
                 ocr_quality = ocr_cleanup.judge_ocr_quality(ocr_result, ocr_settings)
 
                 # If quality is poor and we have an LLM client, try cleanup
