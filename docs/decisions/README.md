@@ -9,3 +9,4 @@ Architecture decision records. Accepted ADRs are immutable historical records: a
 - [ADR-005: Node Commissioning and API Keys](005-node-commissioning.md)
 - [ADR-006: Sandbox Dev/Test VM Provisioning](006-sandbox-vm-provisioning.md)
 - [ADR-007: Dedicated Sandbox S3 Storage VM](007-sandbox-s3-storage-vm.md)
+- [ADR-008: Sandbox Network Moves to 10.78.0.0/24](008-sandbox-subnet-move.md)

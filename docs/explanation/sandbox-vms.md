@@ -14,7 +14,7 @@ lifecycle, and host configuration so each lives where it can be maintained.
 | Lifecycle automation | `cli/vm/` via `python3 -m cli vm ...` | Lease state, cloud-init injection, pair creation, readiness checks, purge, TTL reconcile |
 | Golden image recipe | `sandbox/golden/cloud-init.yaml.tmpl` | Reproducible generic image contents baked before first boot |
 | Storage golden image recipe | `sandbox/golden/storage-cloud-init.yaml.tmpl` | Separate MinIO storage image baked on top of the generic image |
-| S3 storage VM | `sandbox-storage` (`10.77.0.10`, profile `sandbox-storage`) | Persistent shared S3 resource outside the lease lifecycle |
+| S3 storage VM | `sandbox-storage` (`10.78.0.10`, profile `sandbox-storage`) | Persistent shared S3 resource outside the lease lifecycle |
 | Incus config | `sandbox/incus/` | Restricted project limits, bridge network, lease profile, and storage profile |
 | Operator runbook | `sandbox/README.md` | Host facts, image rebuild and smoke steps, network path, trust boundary |
 
@@ -48,7 +48,7 @@ dependencies inside the VM.
 ## Shared S3 storage
 
 A separate persistent VM, `sandbox-storage`, provides a MinIO-backed S3
-endpoint at `10.77.0.10:9000` on `sandbox-net`. Its own golden image,
+endpoint at `10.78.0.10:9000` on `sandbox-net`. Its own golden image,
 `audiobook-sandbox-storage`, is derived from the generic base image and bakes
 the pinned MinIO server, `mc`, systemd unit, credentials, and the
 `audiobook-pipeline` bucket. The MinIO browser console is disabled; only the
@@ -68,9 +68,9 @@ prefixes and remove their own objects. See
 
 ## Network path
 
-VMs attach to `sandbox-net`, an Incus bridge on `10.77.0.1/24` with NAT. All
+VMs attach to `sandbox-net`, an Incus bridge on `10.78.0.1/24` with NAT. All
 coding agents run on the tailnet, so `5060` acts as a Tailscale subnet router
-advertising `10.77.0.0/24`. Agents SSH directly to the returned `10.77.0.x`
+advertising `10.78.0.0/24`. Agents SSH directly to the returned `10.78.0.x`
 addresses over the tailnet once the route is approved. VMs do not run Tailscale
 and no per-VM auth keys are injected.
 

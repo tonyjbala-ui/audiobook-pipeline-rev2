@@ -62,7 +62,7 @@ class FakeIncus:
             raise IncusError(f"failed to start {name}")
         self.next_ip += 1
         instance["status"] = "Running"
-        instance["address"] = f"10.77.0.{self.next_ip}"
+        instance["address"] = f"10.78.0.{self.next_ip}"
 
     def instance_state(self, name: str):
         instance = self.instances.get(name)
@@ -147,8 +147,8 @@ def test_checkout_creates_pair_with_labels_and_cloud_init(tmp_path):
     assert len(lease_id) == 8
     assert lease["instances"]["coordinator"]["name"] == f"lease-{lease_id}-coordinator"
     assert lease["instances"]["worker"]["name"] == f"lease-{lease_id}-worker"
-    assert lease["instances"]["coordinator"]["address"] == "10.77.0.11"
-    assert lease["instances"]["worker"]["address"] == "10.77.0.12"
+    assert lease["instances"]["coordinator"]["address"] == "10.78.0.11"
+    assert lease["instances"]["worker"]["address"] == "10.78.0.12"
     assert set(runtime.client.instances) == {
         f"lease-{lease_id}-coordinator",
         f"lease-{lease_id}-worker",

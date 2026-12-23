@@ -36,7 +36,7 @@ private keys, Incus certificates, or host credentials.
 ## Connect and test
 
 All coding agents run on the tailnet. VM-Manager returns direct tailnet-routable
-`10.77.0.x` addresses; use the long-term sandbox key directly against them:
+`10.78.0.x` addresses; use the long-term sandbox key directly against them:
 
 ```bash
 ssh -i ~/.ssh/id_audiobook_sandbox -o StrictHostKeyChecking=accept-new \
@@ -101,7 +101,7 @@ an S3 resource only: dev/test agents have no SSH or sudo access to it, and the
 dev `id_audiobook_sandbox` key is not accepted there. Never look for or use the
 separate storage maintenance key.
 
-- S3 endpoint `http://10.77.0.10:9000` (MinIO console disabled)
+- S3 endpoint `http://10.78.0.10:9000` (MinIO console disabled)
 - Bucket `audiobook-pipeline`, region `us-east-1`
 - Access key `audiobook-sandbox`, secret key `sandbox-only-345678`
 - Source of truth: `sandbox/storage/s3.env`

@@ -139,7 +139,7 @@ def test_s3_flags_shape_coordinator_state() -> None:
             "--advertise",
             "10.0.0.5",
             "--s3-endpoint",
-            "http://10.77.0.10:9000",
+            "http://10.78.0.10:9000",
             "--s3-access-key",
             "audiobook-sandbox",
             "--s3-secret-key",
@@ -148,7 +148,7 @@ def test_s3_flags_shape_coordinator_state() -> None:
     )
     assert proc.returncode == 0, proc.stderr
     state = state_yaml(proc)
-    assert state["s3_endpoint"] == "http://10.77.0.10:9000"
+    assert state["s3_endpoint"] == "http://10.78.0.10:9000"
     assert state["s3_access_key"] == "audiobook-sandbox"
     assert state["s3_secret_key"] == "sandbox-only-345678"
 
