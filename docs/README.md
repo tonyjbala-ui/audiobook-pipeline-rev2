@@ -7,5 +7,6 @@ Documentation is organised by the reader's need, following the Diátaxis kinds:
 - [`decisions/`](decisions/README.md) — architecture decision records. Immutable once accepted; supersede, never edit.
 - [`how-to/`](how-to/README.md) — task guides. Deploy and install how-tos live with the machinery in [`../deploy/`](../deploy/README.md); environment manifests and cards live in [`../deploy/environments/`](../deploy/environments/README.md). The dev/test VM pair runbook and image config live in [`../sandbox/`](../sandbox/README.md).
 - [`research/`](research/README.md) — dated research annex, not maintained docs: surveys and notes that feed `decisions/` and the issue tracker.
+- [`process/`](process/README.md) — agent process of record: the issue-board SOP every harness follows. One canonical file per process; harness skill files point here, never copy.
 
 The root [`../README.md`](../README.md) is the entry tutorial and area map. Task and plan status belongs to the issue tracker, not to this docs tree. Where docs and code disagree, code and tests win, and the drift is filed as an issue.

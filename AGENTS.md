@@ -12,9 +12,10 @@ OpenCode loads this file automatically. Other tools should read it too.
 - Do not merge PRs or close issues without Ty's approval. Use `Closes #N` only
   when Ty approved that close path.
 - Every issue-board write on this repository (create, edit, comment, label,
-  milestone, close, reopen) follows the `audiobook-issue-sop` skill in
-  `.opencode/skills/`: draft the exact title and body, show Ty, wait for his
-  verbatim go, write once, read back. No approval, no write.
+  milestone, close, reopen) follows the issue SOP in
+  `docs/process/issue-sop.md` (the `audiobook-issue-sop` skill points there):
+  draft the exact title and body, show Ty, wait for his verbatim go, write
+  once, read back. No approval, no write.
 - Only Ty edits `.github/`, `.hermes/`, `deploy/`, and `CODEOWNERS`. Agents may
   propose changes there, not apply them.
 - Follow `docs/explanation/PRINCIPLES.md`. Read `README.md` and the relevant architecture
