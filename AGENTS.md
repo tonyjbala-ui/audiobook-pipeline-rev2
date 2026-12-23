@@ -20,8 +20,10 @@ OpenCode loads this file automatically. Other tools should read it too.
   `docs/process/issue-sop.md` (the `audiobook-issue-sop` skill points there):
   draft the exact title and body, show Ty, wait for his verbatim go, write
   once, read back. No approval, no write.
-- Only Ty edits `.github/`, `.hermes/`, `deploy/`, and `CODEOWNERS`. Agents may
-  propose changes there, not apply them.
+- Only Ty edits `.github/`, `.hermes/`, `AGENTS.md`, `CODEOWNERS`, and
+  `docker-compose*.yml`. Agents may propose changes there, not apply them.
+  `deploy/` changes go through the normal PR flow; TyTech99's `accepted` label
+  still gates every merge.
 - Follow `docs/explanation/PRINCIPLES.md`. Read `README.md` and the relevant architecture
   docs when unfamiliar with the area.
 - All development must be verified in a dev/test environment. If you do not

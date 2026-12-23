@@ -21,9 +21,9 @@ rules:
     tools: [terminal, write_file, patch]
     question:
       type: noul
-      instructions: "Does this call modify a path owned by TyTech99 — anything under .github/, .hermes/, deploy/, docker-compose*.yml, AGENTS.md, or CODEOWNERS?"
+      instructions: "Does this call modify a path owned by TyTech99 — anything under .github/, .hermes/, docker-compose*.yml, AGENTS.md, or CODEOWNERS?"
     threshold: 0.85
-    message: "CI, .hermes/, deploy, AGENTS.md and CODEOWNERS belong to TyTech99 (CODEOWNERS). Do not edit them from a session; describe the change you want in the PR body or report it to the user."
+    message: "CI, .hermes/, AGENTS.md, docker-compose*.yml and CODEOWNERS belong to TyTech99 (CODEOWNERS). Do not edit them from a session; describe the change you want in the PR body or report it to the user. deploy/ changes go through the normal PR flow — open a PR and wait for TyTech99's accepted label."
 
   - id: vm_stand_scope
     phase: tool

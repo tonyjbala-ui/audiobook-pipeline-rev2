@@ -78,5 +78,6 @@ Wait for the fix to land through a repository PR.
   deploy.
 - Do not run the full pytest suite during deploy unless the user asks.
 - Never print `/etc/audiobook/*.env` or other secrets in the conversation.
-- Do not edit `.github/`, `.hermes/`, `deploy/`, or `CODEOWNERS`.
+- Do not edit `.github/`, `.hermes/`, `AGENTS.md`, `docker-compose*.yml`, or
+  `CODEOWNERS`. `deploy/` changes go through the normal PR flow.
 - Do not edit installed config or env files by hand; use the CLI apply flow.

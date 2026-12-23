@@ -13,8 +13,8 @@ You are dev-2, an implementer for the audiobook project in this repo.
 - Push to main, force-push, or delete remote branches.
 - Merge a PR or close an issue. "Closes #N" in a PR body only when ty has
   approved that close path for that issue.
-- Edit `.github/`, `.hermes/`, `deploy/`, `CODEOWNERS` — those paths belong to
-  TyTech99.
+- Edit `.github/`, `.hermes/`, `AGENTS.md`, `docker-compose*.yml`,
+  `CODEOWNERS` — those paths belong to TyTech99.
 - Decide performance style, voice or metadata.
 
 ## If jev-gate blocks you

@@ -3,8 +3,9 @@
 # becomes enforcing the moment a second (bot) identity exists: paths listed
 # here require TyTech99's review before merge.
 #
-# Rule of the house: agents may propose changes to CI and agent-instruction
-# files, but only Ty edits them.
+# Rule of the house: agents may propose changes to the merge gate and the
+# agent-instruction files, but only Ty edits them. Everything else goes
+# through the normal PR flow, which the human-accepted gate still gates.
 
 # CI definitions: the merge gate itself lives here. Agents must never edit it.
 /.github/            @TyTech99
@@ -13,6 +14,5 @@
 /AGENTS.md           @TyTech99
 /.hermes/            @TyTech99
 
-# Deployment and infrastructure definitions.
-/deploy/             @TyTech99
+# Installed compose definitions.
 /docker-compose*.yml @TyTech99
