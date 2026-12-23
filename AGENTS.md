@@ -7,6 +7,10 @@ OpenCode loads this file automatically. Other tools should read it too.
 
 - Never edit the shared primary checkout. Create a worktree on a branch from
   `origin/main`: `git worktree add .worktrees/<topic> -b <topic> origin/main`.
+  After PRs merge, sync the shared checkout with `git merge --ff-only origin/main`
+  there before starting new sessions. Project agents and skills load from the
+  session directory: a stale checkout hides `vm-manager` and the sandbox skills
+  from fresh sessions.
 - Commit on the branch, push the branch, and open a PR against `main`. Never
   push directly to `main`.
 - Do not merge PRs or close issues without Ty's approval. Use `Closes #N` only
