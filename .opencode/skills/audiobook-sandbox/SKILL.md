@@ -1,12 +1,15 @@
 ---
 name: audiobook-sandbox
-description: Use when you need dev/test VMs for audiobook-pipeline-rev2 work, or when checking out, renewing, connecting to, or releasing a coordinator-worker VM pair
+description: Use for any issue work or dev/test verification in audiobook-pipeline-rev2: request a coordinator-worker VM pair from vm-manager, run tests inside the VMs, renew the lease, and release it when done
 ---
 
 # Sandbox dev/test VMs
 
 Read `AGENTS.md` first. Read [`sandbox/README.md`](../../../sandbox/README.md)
 for host topology and image details.
+
+For issue work, check out a pair before running tests. Do not run tests on the
+OpenCode host or a shared deployment environment.
 
 ## Boundary
 
@@ -18,7 +21,8 @@ for host topology and image details.
 
 ## Request a pair
 
-Ask the `vm-manager` subagent for a `checkout` with:
+Ask the `vm-manager` subagent (the `subagent` tool with agent `vm-manager`)
+for a `checkout` with:
 
 - the issue or task reference
 - how long you need the pair

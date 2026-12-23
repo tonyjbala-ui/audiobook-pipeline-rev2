@@ -23,12 +23,15 @@ Read `AGENTS.md` before starting.
 
 ## Test
 
+Load and follow the `audiobook-sandbox` skill for the coordinator-worker VM pair
+and its release. Run the commands below inside that pair.
+
 Coordinator tests use a real Postgres and Redis. The `clean_db` fixture truncates
 tables and flushes Redis, so never point `DATABASE_URL` or Redis at a live
 deployment.
 
-On the dev/test host, start isolated loopback services, then run the tests from
-the worktree:
+Inside the VM, copy or clone the branch/worktree, start isolated loopback
+services, then run the tests from the worktree:
 
 ```bash
 docker run -d --rm --name abtest-pg \
@@ -52,7 +55,7 @@ python3 -m pytest tests/ supervisor/tests cli/tests coordinator/tests \
   worker/prep/tests worker/tts/tests recipe/ -q
 ```
 
-Remove the test containers when finished.
+Remove the test containers and release the VM pair when finished.
 
 ## Finish
 
