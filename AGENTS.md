@@ -74,6 +74,13 @@ OpenCode loads this file automatically. Other tools should read it too.
   flushes them. Always point tests at isolated test services, never at a live
   deployment.
 - Run the tests relevant to the change and report the command and result.
+- For issue work and dev/test verification, use a sandbox VM pair from the
+  `vm-manager` subagent (see the `audiobook-sandbox` skill). Do not run tests
+  on the OpenCode host or a shared deployment environment.
+- When you verify a change through the official install path (`install.sh` or
+  the CLI install commands), a failure of that path is a product issue to file
+  with the failing step and sanitized output. Do not work around it by hand
+  and do not proceed as if the install had succeeded.
 
 ## Secrets
 

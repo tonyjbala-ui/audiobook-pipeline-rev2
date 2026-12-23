@@ -269,27 +269,27 @@ implicit local fallback.
 
 ### Defect (a): env-name mismatch between compose and config
 
-`deploy/docker-compose.dev.yml:61-62` passes the coordinator container:
+~~`deploy/docker-compose.dev.yml:61-62` passes the coordinator container
+`S3_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-audiobook}` /
+`S3_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}`~~ — **resolved with #290 and
+#289**: the compose file now passes `S3_ACCESS_KEY: ${S3_ACCESS_KEY}` and
+`S3_SECRET_KEY: ${S3_SECRET_KEY}` (the names `config/coordinator.yaml:26-27`
+expands), and the bundled MinIO services and their `MINIO_ROOT_*` plumbing
+are removed entirely — installs never deploy storage (#289); the
+coordinator connects to an operator-provided external S3 endpoint, with the
+values delivered by `render_coordinator_env` from the state file's
+`s3_endpoint` / `s3_access_key` / `s3_secret_key`. The original mismatch,
+verified at commit `f7d45be`, was:
 
 ```yaml
 S3_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-audiobook}
 S3_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
 ```
 
-but `config/coordinator.yaml:26-27` expands different variable names:
-
-```yaml
-access_key: "${S3_ACCESS_KEY}"
-secret_key: "${S3_SECRET_KEY}"
-```
-
-The names never meet: under the dev compose path the coordinator sees empty
-access/secret keys, and `presign_objects` raises `503 storage_disabled`
+The names never met: under the dev compose path the coordinator saw empty
+access/secret keys, and `presign_objects` raised `503 storage_disabled`
 ("S3 credentials are not configured", `coordinator/services/storage.py:66-67`)
 even though the compose file supplied credentials under different names.
-Consequence: **credentials are silently absent unless the installer uses the
-code's names** (`S3_ACCESS_KEY` / `S3_SECRET_KEY`). Both sides verified at
-commit `f7d45be`.
 
 ### Defect (b): hardcoded bucket and region in config/coordinator.yaml
 

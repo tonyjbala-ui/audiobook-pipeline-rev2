@@ -60,6 +60,39 @@ Inside a VM:
 Run tests inside the VM, not on the shared host. Use isolated test Postgres and
 Redis services inside the VM, never a live deployment.
 
+## Official install path
+
+Most issue work verifies with pytest inside the pair, as above. A change that
+touches the install or deployment surface — `install.sh`, `cli/` install or
+update flows, `deploy/` Dockerfiles/compose/units, or `supervisor/` container
+lifecycle — cannot be proven by pytest alone. Verify those changes by running
+the official install path inside the pair:
+
+```bash
+# from the checked-out revision inside the VM
+sudo sh install.sh standalone --llm-url http://127.0.0.1:8080/v1 --source <checkout>
+# or, across the pair: coordinator on one VM, node joining from the other
+sudo sh install.sh coordinator --source <checkout>
+sudo sh install.sh node --coordinator-url http://<coordinator-vm>:8000/api/v1 \
+  --operator-api-key <key> --node-id <id> --redis-password <pw> \
+  --llm-url http://<llm-endpoint>/v1 --source <checkout>
+```
+
+Then check the installed build, not the checkout: `systemctl status` for the
+coordinator and supervisor units, `docker ps`, the coordinator `/health`
+endpoint, and the node reaching `commissioned` on the coordinator API. The
+LLM endpoint value only needs to be reachable at install for the probe
+warning; any OpenAI-compatible endpoint the VM can reach is fine, and a
+warning does not block the install.
+
+If any step of `install.sh` fails, the script prints the failing step and the
+instruction to file a GitHub issue. Follow it: record the role, ref, failing
+step, and sanitized output as an issue in this repository. Never work around a
+failing step by hand, never substitute raw `docker`/`systemctl` commands to
+force the install, and never report the change as verified while the install
+path is broken. Uninstall with `python3 -m cli <role> uninstall` before
+releasing the pair.
+
 ## Shared S3 storage
 
 A separate persistent VM provides MinIO-backed S3 storage on `sandbox-net` for

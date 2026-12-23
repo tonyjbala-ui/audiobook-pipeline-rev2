@@ -24,7 +24,10 @@
 
 1. Environment setup follows `docs/explanation/commissioning.md`.
 2. Run tests from the repo root with `pytest` (configuration: `pytest.ini`).
-3. Use a dev/test environment as the working sandbox. Never point tests at a
+3. Use a dev/test environment as the working sandbox. In this repository that
+   is a sandbox VM pair from the `vm-manager` agent (see
+   `.opencode/skills/audiobook-sandbox/SKILL.md`); ask for a pair instead of
+   testing on a shared host. Never point tests at a
    shared or backing Postgres/Redis instance; tests must fail safe to an
    isolated database (tracked by issue #143). If you do not have a path to a
    dev/test environment, stop and escalate the question.

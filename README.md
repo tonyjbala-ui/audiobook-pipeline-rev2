@@ -46,7 +46,29 @@ Components: coordinator (FastAPI), Redis (queue), Postgres (state), supervisor (
 - Docker (CLI installs it when missing).
 - NVIDIA driver on any host that runs convert jobs. The CLI checks `nvidia-smi` and does not install the driver.
 
-### Standalone install (primary path)
+### One-command install (install.sh)
+
+`install.sh` at the repo root generates the state file from flags and runs the same CLI install underneath. It is the intended path for a clean host.
+
+```bash
+# one machine, coordinator plus one local node
+curl -fsSL https://raw.githubusercontent.com/TyTech99/audiobook-pipeline-rev2/main/install.sh | sudo sh -s standalone --llm-url http://127.0.0.1:8080/v1
+
+# coordinator host; other machines join as nodes
+curl -fsSL https://raw.githubusercontent.com/TyTech99/audiobook-pipeline-rev2/main/install.sh | sudo sh -s coordinator
+
+# worker machine joining a coordinator; the invite runs automatically
+curl -fsSL https://raw.githubusercontent.com/TyTech99/audiobook-pipeline-rev2/main/install.sh | sudo sh -s node \
+  --coordinator-url http://10.0.0.5:8000/api/v1 \
+  --operator-api-key <API_KEY_OPERATOR> --node-id <id> \
+  --redis-password <REDIS_PASSWORD> --llm-url http://10.0.0.5:8080/v1
+```
+
+The script creates a small venv at `/opt/audiobook/venv` for the installer's own two Python dependencies; the pipeline itself runs in Docker containers and never uses it. Reconfigure by editing `/etc/audiobook/<role>.yaml` and rerunning the script. A rerun with an unchanged state is a no-op, same as the CLI.
+
+If any step of `install.sh` fails, it names the failing step and tells you to file a GitHub issue. Do not work around a failing step by hand; the issue is the product bug report this project depends on.
+
+### Standalone install (manual state file)
 
 One Debian or Ubuntu host runs the coordinator and the only node.
 

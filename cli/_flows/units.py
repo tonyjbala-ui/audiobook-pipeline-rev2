@@ -35,6 +35,10 @@ def _install_coordinator_files(host, prefix: str, state: dict) -> None:
     # #126: coordinator.Dockerfile COPYs package_contract into the image
     # (the admission gate imports it); PYTHONPATH is /opt/audiobook.
     _copy_tree(host, root / "package_contract", prefix + "/package_contract")
+    # #146: coordinator.Dockerfile COPYs schemas (jobs.py loads
+    # /opt/audiobook/schemas/job.json at import time). Without this copy the
+    # installed-prefix image build fails on COPY schemas: not found.
+    _copy_tree(host, root / "schemas", prefix + "/schemas")
     host.write(prefix + "/config/coordinator.yaml", (root / "config" / "coordinator.yaml").read_text())
 
 

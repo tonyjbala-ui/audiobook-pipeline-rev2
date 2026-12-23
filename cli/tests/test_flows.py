@@ -102,6 +102,9 @@ def test_coordinator_install_hides_the_operator_key_and_is_stable():
     assert "image: redis:7" in installed
     assert "image: postgres:16" in installed
     assert "dockerfile: coordinator.Dockerfile" in installed
+    # #146: the Dockerfile COPYs schemas into the image; the installed prefix
+    # must carry it or the installed-path image build fails on COPY schemas.
+    assert host.read(linux_paths()["coordinator_prefix"] + "/schemas/job.json")
     acme = coordinator_state()
     acme["tls"] = {"mode": "acme"}
     assert "certbot" not in host.packages

@@ -42,6 +42,12 @@ def render_coordinator_env(state: dict, existing: dict) -> dict:
         "REDIS_BIND": state.get("redis_bind") or "127.0.0.1",
         "REDIS_ADVERTISE": state.get("redis_advertise") or state.get("redis_bind") or "127.0.0.1",
         "S3_ENDPOINT": state.get("s3_endpoint") or "",
+        # Black-box external S3 (never deployed by the install): the keys are
+        # delivered only when the state file carries them, matching
+        # config/coordinator.yaml's ${S3_ACCESS_KEY} / ${S3_SECRET_KEY}. _keep
+        # so a rerun with empty state fields preserves hand-edited env values.
+        "S3_ACCESS_KEY": _keep(existing, state.get("s3_access_key") or "", "S3_ACCESS_KEY"),
+        "S3_SECRET_KEY": _keep(existing, state.get("s3_secret_key") or "", "S3_SECRET_KEY"),
     }
 
 

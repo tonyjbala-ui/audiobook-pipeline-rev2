@@ -21,31 +21,6 @@ services:
       - "127.0.0.1:5432:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
-  minio:
-    image: minio/minio:latest
-    restart: unless-stopped
-    command: server /data --console-address ":9001"
-    environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-audiobook}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
-    ports:
-      - "127.0.0.1:9000:9000"
-      - "127.0.0.1:9001:9001"
-    volumes:
-      - minio-data:/data
-  minio-init:
-    image: minio/mc:latest
-    depends_on:
-      - minio
-    environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-audiobook}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
-      S3_BUCKET: ${S3_BUCKET:-audiobook-pipeline}
-    entrypoint: >
-      /bin/sh -c '
-      until mc alias set local http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD"; do sleep 2; done;
-      mc mb --ignore-existing local/"$$S3_BUCKET";
-      '
   coordinator:
     build:
       context: ..
@@ -56,10 +31,12 @@ services:
       API_KEY_OPERATOR: ${API_KEY_OPERATOR}
       REDIS_PASSWORD: ${REDIS_PASSWORD}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      S3_ENDPOINT: ${S3_ENDPOINT:-http://minio:9000}
+      # Storage is external and black-box (#289): installs never deploy S3.
+      # The names match config/coordinator.yaml exactly (#290).
+      S3_ENDPOINT: ${S3_ENDPOINT}
       S3_BUCKET: ${S3_BUCKET:-audiobook-pipeline}
-      S3_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-audiobook}
-      S3_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY}
+      S3_SECRET_KEY: ${S3_SECRET_KEY}
       STORAGE_ROOT: /var/lib/audiobook
     ports:
       - "127.0.0.1:8000:8000"
@@ -72,4 +49,3 @@ services:
 volumes:
   redis-data:
   postgres-data:
-  minio-data:

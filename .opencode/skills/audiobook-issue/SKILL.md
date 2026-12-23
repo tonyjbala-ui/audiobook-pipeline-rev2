@@ -57,6 +57,13 @@ python3 -m pytest tests/ supervisor/tests cli/tests coordinator/tests \
 
 Remove the test containers and release the VM pair when finished.
 
+Changes that touch the install or deployment surface (`install.sh`, `cli/`
+install or update flows, `deploy/` Dockerfiles/compose/units, or `supervisor/`
+container lifecycle) are not proven by pytest alone. For those, follow the
+`audiobook-sandbox` skill's "Official install path" section and run the real
+install inside the VM pair, checking the installed build. A failing install
+step is a product issue to file, never something to work around by hand.
+
 ## Finish
 
 - Commit on the branch, push it, and open a PR against `main`.
