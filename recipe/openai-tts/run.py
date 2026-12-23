@@ -1,0 +1,475 @@
+"""OpenAI-compatible TTS API recipe.
+
+Runs inside the recipe Docker container — CPU-only, no GPU, no torch:
+  /input  <- book package (script.json, cover.jpg, metadata.json, ...)
+  /output <- audiobook package (m4b/, mp3/, metadata.json, qc-report.json)
+
+Stages:
+  1. LLM annotation (optional, LLM_BASE_URL + LLM_MODEL set): the SYSTEM
+     layer builds the prompt from the engine's DECLARED capabilities. This
+     engine declares no annotation contract (no inline tags, no instruct
+     channel), so this pass runs clean-text only.
+  2. TTS via the OpenAI-compatible API (recipe/openai-tts/tts_api.py): one
+     speech call per 300-char chunk, chunks serial within a chapter. The
+     response bytes are converted to a mono WAV at the declared sample
+     rate (24000) with ffmpeg before the pipeline's standard mastering.
+  3. Mastering (ffmpeg loudnorm to -18 LUFS + room tone).
+  4. Packaging (M4B with stik=2 + nero chapters, per-chapter MP3s, credits,
+     retail sample). Chapter checkpoints are written to CHECKPOINT_DIR
+     per completed chapter.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from typing import Any
+
+import yaml
+
+from common.annotation import AnnotationContract
+from common.annotate_exec import (
+    annotate_chapter,
+    load_llm_settings,
+    merge_annotation_stats,
+    probe_llm,
+)
+from common.audio import (
+    acx_verdict,
+    concat_wavs,
+    crossfade_join,
+    get_audio_duration,
+    master_wav,
+    room_tone_af,
+    trim_to_duration,
+    wav_to_mp3,
+)
+from common.pkg import build_m4b_from_wav, chapter_filename, output_layout
+from common.text import chunk_text, filter_narrated_chapters
+
+from tts_api import SpeechClient, TTSSettings
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+log = logging.getLogger("recipe.openai-tts")
+
+RECIPE_DIR = pathlib.Path(__file__).resolve().parent
+INPUT_DIR = pathlib.Path(os.environ.get("INPUT_DIR", "/input"))
+OUTPUT_DIR = pathlib.Path(os.environ.get("OUTPUT_DIR", "/output"))
+CHECKPOINT_DIR = pathlib.Path(os.environ.get("CHECKPOINT_DIR") or (OUTPUT_DIR / "checkpoint"))
+
+
+def recipe_manifest() -> dict[str, Any]:
+    try:
+        return yaml.safe_load((RECIPE_DIR / "recipe.yaml").read_text()) or {}
+    except Exception:
+        return {}
+
+
+MANIFEST = recipe_manifest()
+ENGINE_MANIFEST = MANIFEST.get("engine") or {}
+CAPABILITIES_PATH = RECIPE_DIR / ENGINE_MANIFEST.get("capabilities", "engine/capabilities.yaml")
+ANNOTATION_PROMPT_PATH = RECIPE_DIR / ENGINE_MANIFEST.get("annotation_prompt", "engine/annotation-prompt.j2")
+MARKUP_EXAMPLES_PATH = RECIPE_DIR / ENGINE_MANIFEST.get("markup_examples", "engine/markup-examples.md")
+
+T = MANIFEST.get("tts") or {}
+M = MANIFEST.get("mastering") or {}
+P = MANIFEST.get("packaging") or {}
+
+TTS_SAMPLE_RATE = int(T.get("sample_rate", 24000) or 24000)
+PACK_SAMPLE_RATE = 44100
+MP3_BITRATE = str(T.get("bitrate", "192k"))
+AAC_BITRATE = "96k"
+MAX_CHARS_PER_TTS = int(T.get("chunk_size", 300) or 300)
+RETAIL_SAMPLE_SECONDS = 60
+
+
+def declared_overlap_ms() -> int:
+    try:
+        return max(0, int(T.get("overlap_ms", 200)))
+    except (TypeError, ValueError):
+        return 200
+
+
+def declared_target_lufs() -> float:
+    try:
+        return float(M.get("target_rms_db", -18.0))
+    except (TypeError, ValueError):
+        return -18.0
+
+
+def declared_room_tone_head_ms() -> int:
+    rt = M.get("room_tone_ms") or {}
+    try:
+        return max(0, int(rt.get("head", 0)))
+    except (TypeError, ValueError):
+        return 0
+
+
+def declared_room_tone_tail_ms() -> int:
+    rt = M.get("room_tone_ms") or {}
+    try:
+        return max(0, int(rt.get("tail", 0)))
+    except (TypeError, ValueError):
+        return 0
+
+
+def style_description(style: str) -> str:
+    for entry in MANIFEST.get("styles", []):
+        if entry.get("name") == style:
+            return str(entry.get("description", ""))
+    return ""
+
+
+# ---------------------------------------------------------------------------
+# Synthesis
+# ---------------------------------------------------------------------------
+
+
+def convert_to_wav(data: bytes, fmt: str, out_wav: pathlib.Path, sample_rate: int) -> None:
+    """Convert raw API response bytes to a mono WAV at the declared sample rate."""
+    out_wav.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out_wav.with_suffix(".tmp." + (fmt if fmt != "wav" else "wav"))
+    tmp.write_bytes(data)
+    try:
+        subprocess.run(
+            ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+             "-i", str(tmp), "-ar", str(sample_rate), "-ac", "1", "-c:a", "pcm_s16le", str(out_wav)],
+            check=True, capture_output=True, text=True,
+        )
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def synthesize_chunk(client: SpeechClient, text: str, out_wav: pathlib.Path) -> None:
+    """One speech call for one chunk. Raises on config or API failure."""
+    data = client.speech(text)
+    fmt = client.settings.response_format
+    convert_to_wav(data, fmt, out_wav, TTS_SAMPLE_RATE)
+
+
+def make_silence_wav_stub(out_wav: pathlib.Path, seconds: float) -> None:
+    from common.audio import make_silence_wav
+
+    make_silence_wav(out_wav, seconds, TTS_SAMPLE_RATE)
+
+
+def synthesize_chapter(client: SpeechClient, chain: list[tuple]) -> None:
+    """Synthesize one chapter's chunks serially. Raises on failure — the
+    author's words are never silently dropped."""
+    for idx, text, out_path in chain:
+        try:
+            synthesize_chunk(client, text, pathlib.Path(out_path))
+        except Exception as exc:  # noqa: BLE001 - re-raised with chunk context
+            raise RuntimeError(
+                f"TTS chunk {idx} failed (endpoint {client.settings.speech_url()}): {exc}"
+            ) from exc
+
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+
+
+def load_script(input_dir: pathlib.Path) -> dict[str, Any]:
+    script_path = input_dir / "script.json"
+    if not script_path.exists():
+        raise FileNotFoundError(f"Missing {script_path}")
+    with open(script_path) as f:
+        script = json.load(f)
+    if not script.get("chapters"):
+        raise ValueError("script.json has no chapters")
+    narrated, skipped = filter_narrated_chapters(script["chapters"])
+    if skipped:
+        log.info("Skipping %d non-narrated frontmatter chapter(s)", len(skipped))
+    if not narrated:
+        raise ValueError("script.json has no narratable chapters")
+    script["chapters"] = narrated
+    return script
+
+
+def compose_opening_text(title: str, author: str) -> str:
+    return f"{title} by {author}, an audiobook."
+
+
+def candidate_chapters(script: dict[str, Any]) -> list[dict[str, Any]]:
+    return [ch for ch in script["chapters"] if ch.get("segments")]
+
+
+def main() -> int:
+    start_time = time.time()
+    log.info("Recipe starting: input=%s output=%s", INPUT_DIR, OUTPUT_DIR)
+
+    if not INPUT_DIR.exists():
+        log.error("Input directory %s does not exist", INPUT_DIR)
+        return 1
+
+    settings = TTSSettings.from_env()
+    missing = settings.missing()
+    if missing:
+        log.error("Missing required TTS API config: %s", ", ".join(missing))
+        return 1
+
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    (OUTPUT_DIR / "m4b").mkdir(parents=True, exist_ok=True)
+    (OUTPUT_DIR / "mp3").mkdir(parents=True, exist_ok=True)
+    CHECKPOINT_DIR.mkdir(parents=True, exist_ok=True)
+
+    script = load_script(INPUT_DIR)
+    metadata = json.loads((INPUT_DIR / "metadata.json").read_text()) if (INPUT_DIR / "metadata.json").exists() else {}
+    title = metadata.get("title") or script.get("title", "Untitled")
+    author = metadata.get("author") or script.get("author", "Unknown")
+    style = os.environ.get("PERFORMANCE_STYLE", "neutral")
+    recipe_version = os.environ.get("RECIPE_VERSION", "unknown")
+    cover_path = INPUT_DIR / "cover.jpg"
+    if not cover_path.exists():
+        cover_env = os.environ.get("COVER_ART", "")
+        if cover_env and pathlib.Path(cover_env).exists():
+            cover_path = pathlib.Path(cover_env)
+
+    log.info("Book: %s by %s (%d chapters), style=%s", title, author, len(script["chapters"]), style)
+
+    contract = AnnotationContract.from_capabilities(CAPABILITIES_PATH)
+    if not contract.configured:
+        log.info("No annotation contract declared — clean text, no directions")
+
+    llm_settings = load_llm_settings()
+    llm_endpoint = probe_llm(llm_settings) if llm_settings else None
+    if llm_settings and llm_endpoint:
+        if llm_endpoint["reachable"]:
+            log.info("LLM endpoint reachable from inside the container: %s", llm_settings["base_url"])
+        else:
+            log.error("LLM endpoint UNREACHABLE (%s) — annotation pass skipped (#118)", llm_endpoint["error"])
+
+    annotation_stats: dict[str, int] = {}
+    if llm_settings and contract.configured and (llm_endpoint or {}).get("reachable"):
+        chapters_to_annotate = candidate_chapters(script)
+        for ch in chapters_to_annotate:
+            _, stats = annotate_chapter(
+                ch, contract, llm_settings, style, style_description(style),
+                ANNOTATION_PROMPT_PATH, MARKUP_EXAMPLES_PATH)
+            merge_annotation_stats(annotation_stats, stats)
+        log.info("Annotation pass complete: %s", annotation_stats)
+
+    client = SpeechClient(settings)
+
+    temp_dir = tempfile.mkdtemp(prefix="recipe-")
+
+    narrated_chapter_nums = {
+        ch["chapter"] if ch.get("chapter") is not None else idx
+        for idx, ch in enumerate(candidate_chapters(script), start=1)
+    }
+    chapter_info: list[dict[str, Any]] = []
+    existing_checkpoints: dict[int, pathlib.Path] = {}
+    for f in CHECKPOINT_DIR.glob("chapter-*.wav"):
+        try:
+            ch_num = int(f.stem.split("-")[1])
+        except (ValueError, IndexError):
+            continue
+        if ch_num not in narrated_chapter_nums:
+            log.info("Ignoring checkpoint %s (chapter %d not in narrated script)", f.name, ch_num)
+            continue
+        existing_checkpoints[ch_num] = f
+    if existing_checkpoints:
+        log.info("Loaded %d chapter checkpoints from %s", len(existing_checkpoints), CHECKPOINT_DIR)
+
+    chapter_wav_lists: dict[int, list[pathlib.Path]] = {}
+    next_idx = 0
+
+    chapter_temp: dict[int, pathlib.Path] = {}
+    chains: dict[int, list[tuple]] = {}
+
+    for chapter in script["chapters"]:
+        ch_num = chapter.get("chapter", len(chapter_info) + 1)
+        ch_title = chapter.get("title", f"Chapter {ch_num}")
+        segments = chapter.get("segments", [])
+        if not segments:
+            continue
+        if ch_num in existing_checkpoints:
+            cp_wav = existing_checkpoints[ch_num]
+            chapter_info.append({"chapter": ch_num, "title": ch_title, "temp_dir": None, "wav": cp_wav, "mastered": cp_wav})
+            log.info("Chapter %d loaded from checkpoint", ch_num)
+            continue
+
+        ch_temp_dir = pathlib.Path(temp_dir) / f"ch{ch_num:03d}"
+        ch_temp_dir.mkdir(parents=True, exist_ok=True)
+        chapter_temp[ch_num] = ch_temp_dir
+        chapter_info.append({"chapter": ch_num, "title": ch_title, "temp_dir": ch_temp_dir})
+        wav_list: list[pathlib.Path] = []
+        chain: list[tuple] = []
+        for i, seg in enumerate(segments):
+            seg_id = seg.get("id", f"seg-{i:03d}")
+            text = seg.get("text", "").strip()
+            if not text:
+                continue
+            for j, chunk in enumerate(chunk_text(text, MAX_CHARS_PER_TTS)):
+                wav_name = f"{seg_id}-{j:02d}.wav" if len(chunk_text(text, MAX_CHARS_PER_TTS)) > 1 else f"{seg_id}.wav"
+                wav_path = ch_temp_dir / wav_name
+                chain.append((next_idx, chunk, str(wav_path)))
+                wav_list.append(wav_path)
+                next_idx += 1
+        chapter_wav_lists[ch_num] = wav_list
+        if chain:
+            chains[ch_num] = chain
+
+    # Credits synthesize through the same path — standalone single-chunk chains.
+    credits_dir = pathlib.Path(temp_dir) / "credits"
+    credits_dir.mkdir(parents=True, exist_ok=True)
+    opening_text = compose_opening_text(title, author)
+    closing_text = f"Thank you for listening to {title}."
+    opening_wav = credits_dir / "opening.wav"
+    closing_wav = credits_dir / "closing.wav"
+
+    synthesis_start = time.time()
+    for ch_num, chain in chains.items():
+        try:
+            synthesize_chapter(client, chain)
+        except RuntimeError as exc:
+            # The author's words must not be silently dropped (principle 2):
+            # fail the chapter loudly, never degrade to silence.
+            log.error("Chapter %d: %s", ch_num, exc)
+            raise
+    for name, text, wav in (("Opening", opening_text, opening_wav), ("Closing", closing_text, closing_wav)):
+        try:
+            synthesize_chunk(client, text, wav)
+        except Exception as exc:  # noqa: BLE001 - credits degrade to silence
+            log.warning("%s credits TTS failed (%s), using silence", name, exc)
+            make_silence_wav_stub(wav, 2.0)
+    synthesis_seconds = time.time() - synthesis_start
+
+    for ch in chapter_info:
+        if "mastered" in ch:
+            continue
+        wav_list = chapter_wav_lists.get(ch["chapter"], [])
+        if not wav_list:
+            continue
+        ch_wav = ch["temp_dir"] / f"chapter-{ch['chapter']:03d}.wav"
+        crossfade_join(wav_list, ch_wav, declared_overlap_ms())
+        ch["wav"] = ch_wav
+        log.info("Chapter %d complete", ch["chapter"])
+
+    if not any("wav" in ch for ch in chapter_info):
+        log.error("No chapters were generated")
+        return 1
+
+    # Stage 3: Mastering
+    log.info("Mastering audio...")
+    mastered_dir = pathlib.Path(temp_dir) / "mastered"
+    mastered_dir.mkdir(parents=True, exist_ok=True)
+    rt_af = room_tone_af(declared_room_tone_head_ms(), declared_room_tone_tail_ms())
+
+    for ch in chapter_info:
+        if "mastered" in ch:
+            continue
+        mastered = mastered_dir / f"chapter-{ch['chapter']:03d}.wav"
+        master_wav(ch["wav"], mastered, declared_target_lufs(), PACK_SAMPLE_RATE, rt_af)
+        cp_path = CHECKPOINT_DIR / f"chapter-{ch['chapter']:03d}.wav"
+        tmp_path = cp_path.with_suffix(".tmp")
+        shutil.copy2(mastered, tmp_path)
+        tmp_path.rename(cp_path)
+        ch["mastered"] = mastered
+        log.info("Chapter %d mastered and checkpointed", ch["chapter"])
+
+    mastered_opening = mastered_dir / "opening.wav"
+    mastered_closing = mastered_dir / "closing.wav"
+    master_wav(opening_wav, mastered_opening, declared_target_lufs(), PACK_SAMPLE_RATE, rt_af)
+    master_wav(closing_wav, mastered_closing, declared_target_lufs(), PACK_SAMPLE_RATE, rt_af)
+
+    mastered_chapters = [ch["mastered"] for ch in chapter_info]
+
+    # Stage 4: Packaging
+    log.info("Packaging...")
+    layout = output_layout(OUTPUT_DIR)
+    narrator = str(((P.get("metadata") or {}).get("narrator")) or "OpenAI TTS (API)")
+
+    for ch in chapter_info:
+        wav_to_mp3(ch["mastered"], layout["mp3_dir"] / chapter_filename(ch["chapter"]), MP3_BITRATE, PACK_SAMPLE_RATE)
+    wav_to_mp3(mastered_opening, layout["opening_credits"], MP3_BITRATE, PACK_SAMPLE_RATE)
+    wav_to_mp3(mastered_closing, layout["closing_credits"], MP3_BITRATE, PACK_SAMPLE_RATE)
+
+    full_wav = mastered_dir / "full.wav"
+    concat_wavs([mastered_opening] + mastered_chapters + [mastered_closing], full_wav)
+    full_duration = get_audio_duration(full_wav)
+
+    m4b_chapters = []
+    current_ms = 0
+    opening_dur_ms = int(get_audio_duration(mastered_opening) * 1000)
+    m4b_chapters.append({"start_ms": 0, "end_ms": opening_dur_ms, "title": "Opening Credits"})
+    current_ms = opening_dur_ms
+    for ch in chapter_info:
+        ch_dur_ms = int(get_audio_duration(ch["mastered"]) * 1000)
+        m4b_chapters.append({"start_ms": current_ms, "end_ms": current_ms + ch_dur_ms, "title": ch["title"]})
+        current_ms += ch_dur_ms
+    closing_dur_ms = int(get_audio_duration(mastered_closing) * 1000)
+    m4b_chapters.append({"start_ms": current_ms, "end_ms": current_ms + closing_dur_ms, "title": "Closing Credits"})
+
+    build_m4b_from_wav(full_wav, layout["m4b"], title, author, narrator,
+                       AAC_BITRATE, PACK_SAMPLE_RATE, cover_path, m4b_chapters)
+
+    trim_to_duration(full_wav, layout["retail_sample"].with_suffix(".wav"), RETAIL_SAMPLE_SECONDS)
+    wav_to_mp3(layout["retail_sample"].with_suffix(".wav"), layout["retail_sample"], MP3_BITRATE, PACK_SAMPLE_RATE)
+    layout["retail_sample"].with_suffix(".wav").unlink(missing_ok=True)
+
+    layout["metadata"].write_text(json.dumps({
+        "title": title,
+        "author": author,
+        "narrator": narrator,
+        "recipe": "openai-tts",
+        "recipe_version": recipe_version,
+        "performance_style": style,
+        "language": script.get("language", "en"),
+        "total_chapters": len(chapter_info),
+        "total_duration_seconds": round(full_duration, 1),
+        "sample_rate": PACK_SAMPLE_RATE,
+        "mp3_bitrate": MP3_BITRATE,
+        "m4b_codec": "aac",
+        "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }, indent=2))
+
+    acx = acx_verdict(full_wav)
+    log.info("ACX measured: LUFS=%s peak=%s dB floor=%s dB -> compliant=%s",
+             acx["measured"]["integrated_lufs"], acx["measured"]["true_peak_db"],
+             acx["measured"]["noise_floor_db"], acx["acx_compliant"])
+
+    layout["qc_report"].write_text(json.dumps({
+        "acx_compliant": acx["acx_compliant"],
+        "acx_measurements": acx["measured"],
+        "acx_checks": acx["checks"],
+        "failed_segments": 0,
+        "total_chapters": len(chapter_info),
+        "total_duration_seconds": round(full_duration, 1),
+        "sample_rate": PACK_SAMPLE_RATE,
+        "channels": 1,
+        "files": {
+            "m4b": str(layout["m4b"].relative_to(OUTPUT_DIR)),
+            "mp3_chapters": [chapter_filename(ch["chapter"]) for ch in chapter_info],
+            "opening_credits": "mp3/opening-credits.mp3",
+            "closing_credits": "mp3/closing-credits.mp3",
+            "retail_sample": "mp3/retail-sample.mp3",
+        },
+        "engine": {
+            "name": "openai-tts-api",
+            "model": settings.model,
+            "voice": settings.voice,
+            "response_format": settings.response_format,
+            "synthesis_seconds": round(synthesis_seconds, 1),
+        },
+        "llm_annotation": llm_settings is not None,
+        "annotation": {"engine_contract": contract.engine if contract.configured else None, "stats": annotation_stats},
+        "elapsed_seconds": round(time.time() - start_time, 1),
+    }, indent=2))
+
+    shutil.rmtree(temp_dir, ignore_errors=True)
+
+    log.info("Recipe complete in %.1fs: %s", time.time() - start_time, layout["m4b"])
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,67 @@
+name: "openai-tts"
+version: "0.1.0"
+stack: "openai-tts-api"
+
+description: >
+  OpenAI-compatible TTS API recipe: synthesis runs through a pre-supplied
+  OpenAI-compatible /v1/audio/speech endpoint instead of a local GPU model,
+  so a GPU-less worker can run convert. Voice, endpoint and credentials are
+  supplied out of band by the supervisor (config/supervisor.yaml `tts_api:`
+  block -> TTS_API_* env vars), never pinned in this file. Chapters are the
+  unit of work: one speech call per chunk, chunks serial within a chapter.
+
+min_hardware:
+  gpu: false
+  vram_gb: 0
+  ram_gb: 4
+  disk_gb: 10
+
+engine:
+  capabilities: "engine/capabilities.yaml"
+  markup_examples: "engine/markup-examples.md"
+  annotation_prompt: "engine/annotation-prompt.j2"
+  chunk_size: "paragraph"
+
+styles:
+  - name: "neutral"
+    description: "Steady, warm, engaged narration — even pace, lean on the natural rhythm of the sentences"
+    prompt: "styles/neutral.j2"
+
+tts:
+  sample_rate: 24000     # declared output rate; API audio is converted to mono WAV at this rate
+  voice: ""              # voice id comes from TTS_API_VOICE (out of band), not from this file
+  chunk_size: 300        # characters per speech call
+  overlap_ms: 200        # seam blend between chunks (same as the GPU recipes)
+  bitrate: "192k"
+  format: "mp3"
+
+mastering:
+  target_rms_db: -18.0   # LUFS integrated (ACX: -23 to -18) — same ceiling target as the GPU recipes
+  max_peak_db: -3.0
+  max_noise_floor_db: -60
+  room_tone_ms:
+    head: 1000
+    tail: 3000
+
+packaging:
+  config: "packaging.yaml"
+  formats:
+    - type: "m4b"
+      codec: "aac"
+      bitrate: "96k"
+      chapters:
+        style: "both"
+        read_header: false
+    - type: "mp3"
+      codec: "mp3"
+      bitrate: "192k"
+      cbr: true
+  metadata:
+    narrator: "OpenAI TTS (API)"
+  cover_art:
+    required: false
+
+image:
+  name: "audiobook-recipe-openai-tts"
+  tag: "local"
+  dockerfile: "../../deploy/recipe-openai-tts.Dockerfile"

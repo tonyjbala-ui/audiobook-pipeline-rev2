@@ -22,11 +22,18 @@ docker build -t audiobook-worker-prep:local -f "$DEPLOY/worker-prep.Dockerfile" 
 echo "Building audiobook-worker-tts:local..."
 docker build -t audiobook-worker-tts:local -f "$DEPLOY/worker-tts.Dockerfile" "$CONTEXT"
 
-echo "Building audiobook-recipe-michael-cosyvoice:local..."
-docker build -t audiobook-recipe-michael-cosyvoice:local -f "$DEPLOY/recipe-michael-cosyvoice.Dockerfile" "$CONTEXT"
+if [ "${AUDIOBOOK_SKIP_GPU_IMAGES:-0}" != "1" ]; then
+  echo "Building audiobook-recipe-michael-cosyvoice:local..."
+  docker build -t audiobook-recipe-michael-cosyvoice:local -f "$DEPLOY/recipe-michael-cosyvoice.Dockerfile" "$CONTEXT"
 
-echo "Building audiobook-recipe-ggardner-indextts:local..."
-docker build -t audiobook-recipe-ggardner-indextts:local -f "$DEPLOY/recipe-ggardner-indextts.Dockerfile" "$CONTEXT"
+  echo "Building audiobook-recipe-ggardner-indextts:local..."
+  docker build -t audiobook-recipe-ggardner-indextts:local -f "$DEPLOY/recipe-ggardner-indextts.Dockerfile" "$CONTEXT"
+else
+  echo "Skipping GPU recipe images (AUDIOBOOK_SKIP_GPU_IMAGES=1)."
+fi
+
+echo "Building audiobook-recipe-openai-tts:local..."
+docker build -t audiobook-recipe-openai-tts:local -f "$DEPLOY/recipe-openai-tts.Dockerfile" "$CONTEXT"
 
 echo "Building audiobook-probe:dev..."
 docker build -t audiobook-probe:dev -f "$DEPLOY/probe.Dockerfile" "$CONTEXT"

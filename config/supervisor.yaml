@@ -33,6 +33,24 @@ llm:
   # Total wall clock for one chat call, retries included (busy endpoints).
   retry_budget_seconds: 600
 
+# OpenAI-compatible TTS API interface for the GPU-less `api` engine recipe.
+# The supervisor owns this config (injected as TTS_API_* env vars into the
+# TTS worker, which forwards them into the recipe container); provisioned
+# out of band, like the LLM endpoint. Do not add a worker-side copy.
+tts_api:
+  # Base URL of the OpenAI-compatible endpoint (with or without trailing /v1).
+  base_url: "${TTS_API_BASE_URL}"
+  # Bearer token when the endpoint requires one.
+  api_key: "${TTS_API_KEY}"
+  # Model id the endpoint expects.
+  model: "${TTS_API_MODEL}"
+  # Optional named voice id; the endpoint's default voice is used when unset.
+  voice: "${TTS_API_VOICE}"
+  # Audio response format (default wav).
+  response_format: "${TTS_API_RESPONSE_FORMAT:-wav}"
+  # Per-request timeout in seconds (default 120).
+  timeout_seconds: "${TTS_API_TIMEOUT_SECONDS:-120}"
+
 docker:
   socket: "/var/run/docker.sock"
   images:

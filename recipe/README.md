@@ -15,12 +15,13 @@ components, identical across recipes; they ride along in the recipe image
 because the convert stage is fully containerized (see the Recipe scope
 section below).
 
-Two recipes ship today, plus the shared library every recipe image carries:
+Three recipes ship today, plus the shared library every recipe image carries:
 
 | Directory | What it is | Stack |
 |---|---|---|
 | [`michael-cosyvoice/`](michael-cosyvoice/) | CosyVoice 3 recipe (`FunAudioLLM/Fun-CosyVoice3-0.5B-2512`, Apache-2.0), reference voice Grover Gardner | `cosyvoice3` |
 | [`ggardner-indextts/`](ggardner-indextts/) | IndexTTS-2.5 recipe (`IndexTeam/IndexTTS-2.5`, bilibili Model Use License) | `indextts2.5` |
+| [`openai-tts/`](openai-tts/) | OpenAI-compatible TTS API recipe (`/v1/audio/speech` endpoint supplied out of band), no local GPU or weights | `openai-tts-api` |
 | [`common/`](common/) | Engine-neutral library (annotation, text, audio, packaging) shipped into every recipe image — not a recipe itself | — |
 
 This README is written for both humans and agents. It explains what a recipe
@@ -62,7 +63,7 @@ The pipeline has two job types:
 1. **Prep** (CPU): a PDF/EPUB becomes a voice-agnostic **book package** —
    clean EPUB, narrator script, page ledger, cover art, metadata, LLM analysis.
    Nothing in the book package knows about voices or engines.
-2. **Convert** (GPU): the recipe takes over. The TTS worker claims the convert
+2. **Convert** (GPU unless the recipe is GPU-less): the recipe takes over. The TTS worker claims the convert
    job, runs the recipe's Docker image, and the recipe turns the book package
    into the finished audiobook package.
 
@@ -79,12 +80,18 @@ Contract between the TTS worker and the recipe container:
 - When the node provides a model cache, it is mounted at `/models` and
   `HF_HOME=/models/huggingface`, so engine weights download once per node,
   not once per job.
-- **GPU is mandatory.** A TTS recipe launch without a GPU device request is a
+- **GPU is mandatory — one exception.** A TTS recipe launch without a GPU device request is a
   configuration error that fails loudly (GPU-or-fail, #103) — it never
-  silently renders CPU-only.
+  silently renders CPU-only. The exception is the `openai-tts` recipe: its
+  `voice_recipe.engine` is `"api"` (`{"image": "audiobook-recipe-openai-tts:local", "engine": "api"}`), which is the ONE signal that a recipe needs no GPU. Everything else stays GPU-or-fail.
 - Environment passed in: `RECIPE_VERSION`, `PERFORMANCE_STYLE` (defaults to
-  `neutral`), `COVER_ART=/input/cover.jpg`, and the `LLM_*` variables when the
-  node runs an annotation LLM.
+  `neutral`), `COVER_ART=/input/cover.jpg`, the `LLM_*` variables when the
+  node runs an annotation LLM, and the `TTS_API_*` variables (`TTS_API_BASE_URL`,
+  `TTS_API_KEY`, `TTS_API_MODEL`, `TTS_API_VOICE`, `TTS_API_RESPONSE_FORMAT`,
+  `TTS_API_TIMEOUT_SECONDS`) for the `openai-tts` API engine — the supervisor
+  owns the `tts_api:` block in `config/supervisor.yaml` (provisioned out of
+  band, like the LLM endpoint) and injects them into the TTS worker, which
+  forwards them to the recipe container with a prefix rule.
 
 Inside the container, `run.py` runs four stages in order:
 

@@ -96,6 +96,15 @@ class SupervisorSettings:
     retry_max_seconds: int = 30
     offline_threshold_seconds: int = 120
     llm_retry_budget_seconds: int = 600
+    # OpenAI-compatible TTS API config (the GPU-less `api` engine recipe).
+    # Named exactly so the supervisor can report a capability boolean
+    # (tts_api_base_url) without leaking the endpoint URL into hardware.
+    tts_api_base_url: str = ""
+    tts_api_api_key: str = ""
+    tts_api_model: str = ""
+    tts_api_voice: str = ""
+    tts_api_response_format: str = "wav"
+    tts_api_timeout_seconds: int = 120
 
 
 def load_settings(path: str | Path) -> SupervisorSettings:
@@ -139,6 +148,11 @@ def load_settings(path: str | Path) -> SupervisorSettings:
         llm_retry_budget = int(raw_budget)
     except (TypeError, ValueError):
         llm_retry_budget = 600
+    tts_api = data.get("tts_api") or {}
+    try:
+        tts_api_timeout = int(tts_api.get("timeout_seconds") or 120)
+    except (TypeError, ValueError):
+        tts_api_timeout = 120
     resilience = data.get("resilience") or {}
 
     def _retry_int(key: str, default: int) -> int:
@@ -185,4 +199,10 @@ def load_settings(path: str | Path) -> SupervisorSettings:
         retry_initial_seconds=_retry_int("retry_initial_seconds", 2),
         retry_max_seconds=_retry_int("retry_max_seconds", 30),
         offline_threshold_seconds=_retry_int("offline_threshold_seconds", 120),
+        tts_api_base_url=str(tts_api.get("base_url") or "").strip(),
+        tts_api_api_key=str(tts_api.get("api_key") or ""),
+        tts_api_model=str(tts_api.get("model") or "").strip(),
+        tts_api_voice=str(tts_api.get("voice") or "").strip(),
+        tts_api_response_format=str(tts_api.get("response_format") or "wav").strip() or "wav",
+        tts_api_timeout_seconds=tts_api_timeout,
     )

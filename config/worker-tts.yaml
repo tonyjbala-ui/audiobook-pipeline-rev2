@@ -20,6 +20,12 @@ default_recipe_image: "${DEFAULT_RECIPE_IMAGE}"
 storage:
   root: "${STORAGE_ROOT}"
 
+# OpenAI-compatible TTS API interface forwarded into the voice-recipe container
+# for the GPU-less `api` engine recipe. #97/#188: the supervisor owns the TTS API
+# config (config/supervisor.yaml `tts_api:`) and injects it as TTS_API_* env
+# vars; this worker forwards them. Do not add a `tts_api:` block here; a
+# worker-side copy drifts.
+
 # OpenAI-compatible LLM interface forwarded into the voice-recipe container
 # for script annotation. #97: the supervisor owns the LLM config
 # (config/supervisor.yaml `llm:`) and injects it as LLM_* env vars; this

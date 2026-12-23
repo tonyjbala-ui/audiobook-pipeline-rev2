@@ -5,6 +5,7 @@ import os
 from uuid import uuid4
 from supervisor.config import SupervisorSettings
 from supervisor.coordinator_client import CoordinatorClient
+from supervisor.hardware import detect_hardware
 
 logger = logging.getLogger(__name__)
 
@@ -190,16 +191,29 @@ class DockerManager:
         }
         if worker_type == "tts":
             env["DEFAULT_RECIPE_IMAGE"] = self.settings.recipe_image
+            env.update(self._tts_api_env())
         volumes = ["/var/lib/audiobook:/var/lib/audiobook"]
         extra_devices: list[str] = []
         if worker_type == "tts":
             # Mount docker.sock so the TTS worker can launch recipe containers.
             volumes.append("/var/run/docker.sock:/var/run/docker.sock")
-        gpu = worker_type == "tts"
+        # The TTS worker itself only requests a GPU device when this node
+        # declares one; a GPU-less API node still runs the TTS worker.
+        gpu = worker_type == "tts" and bool(detect_hardware().get("gpu"))
         self.runner.start_worker(name, image, env, gpu, volumes, extra_devices)
         import time
 
         self.worker_started_at[name] = time.time()
+
+    def _tts_api_env(self) -> dict[str, str]:
+        return {
+            "TTS_API_BASE_URL": self.settings.tts_api_base_url,
+            "TTS_API_KEY": self.settings.tts_api_api_key,
+            "TTS_API_MODEL": self.settings.tts_api_model,
+            "TTS_API_VOICE": self.settings.tts_api_voice,
+            "TTS_API_RESPONSE_FORMAT": self.settings.tts_api_response_format,
+            "TTS_API_TIMEOUT_SECONDS": str(self.settings.tts_api_timeout_seconds),
+        }
 
     def _llm_env(self) -> dict[str, str]:
         return {

@@ -19,6 +19,7 @@ from cli.flows import (
     install_standalone,
     invite_node,
     node_packages,
+    render_node_env,
     uninstall_coordinator,
     uninstall_node,
     update_role,
@@ -169,6 +170,7 @@ def _update_source_tree(tmp_path: Path) -> Path:
         "worker-tts.Dockerfile",
         "recipe-michael-cosyvoice.Dockerfile",
         "recipe-ggardner-indextts.Dockerfile",
+        "recipe-openai-tts.Dockerfile",
         "probe.Dockerfile",
         "build-images.sh",
     ):
@@ -283,6 +285,7 @@ def test_update_node_syncs_restarts_and_keeps_operator_config(monkeypatch, tmp_p
         "worker-tts.Dockerfile",
         "recipe-michael-cosyvoice.Dockerfile",
         "recipe-ggardner-indextts.Dockerfile",
+        "recipe-openai-tts.Dockerfile",
         "probe.Dockerfile",
         "build-images.sh",
     ):
@@ -758,3 +761,36 @@ def test_coordinator_uninstall_keeps_env_unless_purged():
     assert "audiobook-coordinator.service" not in host.units
     uninstall_coordinator(host, purge=True, messages=[])
     assert linux_paths()["coordinator_env"] not in host.files
+
+
+def test_gpu_less_api_node_with_tts_api_base_url_is_allowed():
+    state = {
+        "queues": ["prep", "convert"],
+        "tts_api": {"base_url": "http://tts.example:9000/v1", "api_key": "", "model": "m", "voice": ""},
+    }
+    code, packages = node_packages(state, MemoryHost(gpu=False), False)
+    assert code == EXIT_OK
+    assert packages == ["docker-ce"]
+
+
+def test_gpu_less_convert_node_without_tts_api_refused():
+    state = {"queues": ["prep", "convert"]}
+    code, packages = node_packages(state, MemoryHost(gpu=False), False)
+    assert code == EXIT_PRECONDITION
+    assert packages == []
+
+
+def test_render_node_env_sets_gpu_skip_and_tts_api():
+    state = node_state(
+        gpu_images=False,
+        tts_api={"base_url": "http://tts.example:9000/v1", "api_key": "k", "model": "m", "voice": "v"},
+    )
+    env = render_node_env(state)
+    assert env["AUDIOBOOK_SKIP_GPU_IMAGES"] == "1"
+    assert env["TTS_API_BASE_URL"] == "http://tts.example:9000/v1"
+    assert env["TTS_API_KEY"] == "k"
+    assert env["TTS_API_MODEL"] == "m"
+    assert env["TTS_API_VOICE"] == "v"
+    env_gpu = render_node_env(node_state(gpu_images=True))
+    assert env_gpu["AUDIOBOOK_SKIP_GPU_IMAGES"] == "0"
+    assert env_gpu["TTS_API_BASE_URL"] == ""

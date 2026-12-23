@@ -1,0 +1,35 @@
+# OpenAI-compatible TTS API engine capabilities
+# Used by the (optional) LLM annotation pass to know what the engine can
+# consume. This engine is a remote HTTP endpoint, not a local model: there
+# is no zero-shot cloning and no reference clip — the voice is an optional
+# named voice id supplied by config (TTS_API_VOICE); when unset the endpoint
+# serves its own default voice.
+
+engine: "openai-tts-api"
+output_rate: 24000
+
+voice:
+  method: "optional named voice id supplied by config (TTS_API_VOICE); endpoint default when unset"
+  transcript_required: false
+  zero_shot_clone: false
+  reference_clip: false
+
+# No inline narrative tags, no instruct/emotion channel, no cross-chunk
+# prosody: the endpoint receives plain text plus a voice id.
+inline_markup: none
+
+limitations:
+  - "No inline tags, no instruct/emotion channel, no inline pause markers — plain text only"
+  - "No cross-chunk prosody: each speech call is independent; chapters are the seam"
+  - "Max input characters per request bounded by the endpoint (this recipe chunks at 300 chars)"
+  - "No zero-shot cloning: the voice is the configured named voice id"
+
+# ---------------------------------------------------------------------------
+# The annotation contract the SYSTEM reads (#112). This engine consumes no
+# markup: an empty inline vocabulary, no instruct channel. An unconfigured
+# contract means clean text with no cues — which is correct for this engine.
+annotation_contract:
+  inline_tags: []
+  punctuation_rules: []
+  retries: 2
+  direction_granularity: segment

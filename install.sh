@@ -17,7 +17,8 @@
 # given.
 #
 # Cannot be hidden by any installer, stated up front:
-#   - first start builds five Docker images (minutes; TTS pulls CUDA wheels)
+#   - first start builds Docker images (minutes when GPU recipes are enabled;
+#     GPU recipe images are skipped by default, opt in with --gpu-images)
 #   - GPU nodes need the NVIDIA driver already installed
 #   - firewall Redis (6379) so only the coordinator and nodes can reach it
 set -eu
@@ -46,7 +47,8 @@ common flags:
 
 standalone flags:
   --node-id <id>       local node id (default: local)
-  --queues <list>      comma list (default: prep,convert with a GPU, else prep)
+  --queues <list>      comma list (default: prep,convert with a GPU, else prep
+                       with --tts-api-url, else prep)
   --llm-url <url>      OpenAI-compatible endpoint, required
   --llm-api-key <key>  optional key for the LLM endpoint
   --llm-slots <n>      advertised seat count (default: 4)
@@ -71,6 +73,13 @@ node flags:
   --llm-url <url>           OpenAI-compatible endpoint, required
   --llm-api-key <key>       optional
   --llm-slots <n>           advertised seat count (default: 8)
+
+GPU / TTS-API flags (standalone and node only):
+  --gpu-images             build the heavy GPU recipe images (default: skip)
+  --tts-api-url <url>      OpenAI-compatible TTS API base URL
+  --tts-api-key <key>      optional bearer token for the TTS API
+  --tts-api-model <id>     required with --tts-api-url
+  --tts-api-voice <id>     optional named voice id
 EOF
 }
 
@@ -117,6 +126,11 @@ REDIS_PASSWORD=""
 # Filled by the invite step (node role only); empty in a dry run.
 NODE_API_KEY=""
 COORDINATOR_ID=""
+GPU_IMAGES=0
+TTS_API_URL=""
+TTS_API_KEY=""
+TTS_API_MODEL=""
+TTS_API_VOICE=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -142,12 +156,25 @@ while [ $# -gt 0 ]; do
     --operator-api-key) OPERATOR_API_KEY="${2:?--operator-api-key needs a value}"; shift ;;
     --redis-host) REDIS_HOST="${2:?--redis-host needs a value}"; shift ;;
     --redis-password) REDIS_PASSWORD="${2:?--redis-password needs a value}"; shift ;;
+    --gpu-images) GPU_IMAGES=1 ;;
+    --tts-api-url) TTS_API_URL="${2:?--tts-api-url needs a value}"; shift ;;
+    --tts-api-key) TTS_API_KEY="${2:?--tts-api-key needs a value}"; shift ;;
+    --tts-api-model) TTS_API_MODEL="${2:?--tts-api-model needs a value}"; shift ;;
+    --tts-api-voice) TTS_API_VOICE="${2:?--tts-api-voice needs a value}"; shift ;;
     *) usage >&2; die "unknown argument: $1" ;;
   esac
   shift
 done
 
 [ -n "$ROLE" ] || { usage >&2; die "role required: standalone, coordinator, or node"; }
+
+# GPU / TTS-API flags are for the node roles only (coordinator holds no node config).
+if [ "$ROLE" = coordinator ] && { [ "$GPU_IMAGES" = 1 ] || [ -n "$TTS_API_URL$TTS_API_KEY$TTS_API_MODEL$TTS_API_VOICE" ]; }; then
+  die "--gpu-images and --tts-api-* flags are not valid for the coordinator role"
+fi
+if [ -n "$TTS_API_URL" ] && [ -z "$TTS_API_MODEL" ]; then
+  die "--tts-api-model is required with --tts-api-url"
+fi
 
 detect_private_ip() {
   # First private address the default route uses. Falls back to hostname -I.
@@ -164,7 +191,7 @@ case "$ROLE" in
     [ -n "$LLM_URL" ] || die "--llm-url is required (install fails without an LLM endpoint)"
     : "${NODE_ID:=local}"
     if [ -z "$QUEUES" ]; then
-      if has_gpu; then QUEUES="prep,convert"; else QUEUES="prep"; fi
+      if has_gpu || [ -n "$TTS_API_URL" ]; then QUEUES="prep,convert"; else QUEUES="prep"; fi
     fi
     : "${LLM_SLOTS:=4}"
     ;;
@@ -203,6 +230,8 @@ if [ -n "$S3_ENDPOINT$S3_ACCESS_KEY$S3_SECRET_KEY" ]; then
 fi
 
 render_state() {
+  GPU_IMAGES_YAML=false
+  [ "$GPU_IMAGES" = 1 ] && GPU_IMAGES_YAML=true
   case "$ROLE" in
     standalone)
       cat <<EOF
@@ -223,6 +252,12 @@ llm:
   timeout_seconds: 120
   slots: $LLM_SLOTS
 queues: [$(yq "$QUEUES")]
+gpu_images: $GPU_IMAGES_YAML
+tts_api:
+  base_url: "$(yq "$TTS_API_URL")"
+  api_key: "$(yq "$TTS_API_KEY")"
+  model: "$(yq "$TTS_API_MODEL")"
+  voice: "$(yq "$TTS_API_VOICE")"
 working_hours:
   enabled: false
   start: "00:00"
@@ -257,6 +292,12 @@ coordinator_url: "$(yq "$COORDINATOR_URL")"
 coordinator_id: "$(yq "$COORDINATOR_ID")"
 coordinator_ca_file: ""
 queues: [$(yq "$QUEUES")]
+gpu_images: $GPU_IMAGES_YAML
+tts_api:
+  base_url: "$(yq "$TTS_API_URL")"
+  api_key: "$(yq "$TTS_API_KEY")"
+  model: "$(yq "$TTS_API_MODEL")"
+  voice: "$(yq "$TTS_API_VOICE")"
 working_hours:
   enabled: false
   start: "00:00"

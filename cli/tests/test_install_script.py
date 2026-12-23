@@ -195,3 +195,61 @@ def test_no_role_rejected() -> None:
     proc = dry_run([])
     assert proc.returncode != 0
     assert "role required" in proc.stderr
+
+
+def test_gpu_images_off_by_default() -> None:
+    proc = dry_run(["standalone", "--llm-url", "http://127.0.0.1:8080/v1"])
+    assert proc.returncode == 0, proc.stderr
+    assert state_yaml(proc)["gpu_images"] is False
+
+
+def test_gpu_images_opt_in() -> None:
+    proc = dry_run(["standalone", "--llm-url", "http://127.0.0.1:8080/v1", "--gpu-images"])
+    assert proc.returncode == 0, proc.stderr
+    assert state_yaml(proc)["gpu_images"] is True
+
+
+def test_tts_api_flags_shape_state_block() -> None:
+    proc = dry_run(
+        [
+            "standalone",
+            "--llm-url", "http://127.0.0.1:8080/v1",
+            "--tts-api-url", "http://tts.example:9000/v1",
+            "--tts-api-key", "tts-key",
+            "--tts-api-model", "tts-model",
+            "--tts-api-voice", "voice-1",
+        ]
+    )
+    assert proc.returncode == 0, proc.stderr
+    state = state_yaml(proc)
+    assert state["tts_api"] == {
+        "base_url": "http://tts.example:9000/v1",
+        "api_key": "tts-key",
+        "model": "tts-model",
+        "voice": "voice-1",
+    }
+
+
+def test_gpu_less_tts_api_defaults_queues_to_prep_convert() -> None:
+    proc = dry_run(
+        [
+            "standalone",
+            "--llm-url", "http://127.0.0.1:8080/v1",
+            "--tts-api-url", "http://tts.example:9000/v1",
+            "--tts-api-model", "tts-model",
+        ]
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert state_yaml(proc)["queues"] == ["prep", "convert"]
+
+
+def test_tts_api_url_without_model_rejected() -> None:
+    proc = dry_run(["standalone", "--llm-url", "http://x/v1", "--tts-api-url", "http://t/v1"])
+    assert proc.returncode != 0
+    assert "--tts-api-model is required" in proc.stderr
+
+
+def test_tts_api_flags_rejected_for_coordinator() -> None:
+    proc = dry_run(["coordinator", "--advertise", "10.0.0.5", "--tts-api-url", "http://t/v1", "--tts-api-model", "m"])
+    assert proc.returncode != 0
+    assert "not valid for the coordinator role" in proc.stderr

@@ -49,6 +49,7 @@ class RecipeRunner:
         models_dir: str | None = None,
         cancel_check=None,
         checkpoint_dir: str | None = None,
+        gpu_required: bool = True,
     ) -> int:
         raise NotImplementedError
 
@@ -72,6 +73,7 @@ class DockerRecipeRunner(RecipeRunner):
         cancel_check=None,
         checkpoint_dir: str | None = None,
         poll_seconds: float = 5,
+        gpu_required: bool = True,
     ) -> int:
         import docker.types
         from requests.exceptions import ConnectionError as RequestsConnectionError
@@ -109,23 +111,24 @@ class DockerRecipeRunner(RecipeRunner):
         # the worker and recipe containers silently ran CPU-only (#101).
         # Bare-metal workers without GPU_DEVICE keep the presence fallback.
         device = os.environ.get("GPU_DEVICE", "").strip()
-        if device and device.lower() != "all":
+        if gpu_required and device and device.lower() != "all":
             kwargs["device_requests"] = [
                 docker.types.DeviceRequest(
                     device_ids=[d.strip() for d in device.split(",") if d.strip()],
                     capabilities=[["gpu"]],
                 )
             ]
-        elif device.lower() == "all" or (not device and os.path.exists("/dev/nvidia0")):
+        elif gpu_required and (device.lower() == "all" or (not device and os.path.exists("/dev/nvidia0"))):
             kwargs["device_requests"] = [docker.types.DeviceRequest(count=-1, capabilities=[["gpu"]])]
         # GPU or fail (#103): a TTS recipe container without a GPU device
         # request is a configuration error, and a failed GPU launch is
-        # never retried on CPU — the job fails loudly instead.
-        if "device_requests" not in kwargs:
+        # never retried on CPU — the job fails loudly instead. The `api`
+        # engine (engine == "api") is the ONE exception: it needs no GPU.
+        if gpu_required and "device_requests" not in kwargs:
             raise RuntimeError(
                 "no GPU device request for the recipe container "
                 "(GPU_DEVICE unset and no host NVIDIA device) — "
-                "TTS is GPU-or-fail (#103)"
+                "TTS is GPU-or-fail (#103); this job must go to a GPU node"
             )
         try:
             container = self.client.containers.run(**kwargs)
@@ -468,6 +471,10 @@ class TTSWorker:
 
     def _process_job_inner(self, job: dict, job_id: str) -> dict:
         recipe = job.get("voice_recipe", {})
+        # engine == "api" is the ONE signal that a recipe needs no GPU
+        # (the OpenAI-compatible TTS API recipe). Everything else stays
+        # GPU-or-fail (#103).
+        gpu_required = recipe.get("engine") != "api"
         image = recipe.get("image") or self.settings.get("default_recipe_image") or os.environ.get("DEFAULT_RECIPE_IMAGE") or "audiobook-recipe-michael-cosyvoice:local"
 
         import pathlib
@@ -517,6 +524,12 @@ class TTSWorker:
                 "CHECKPOINT_DIR": "/checkpoint",
             }
             env.update(llm_env(llm_settings_from_mapping(self.settings)))
+            # Forward the TTS API config out of band — the supervisor owns
+            # it, provisioned like the LLM endpoint. Prefix rule, not a
+            # duplicated name list.
+            for key, value in os.environ.items():
+                if key.startswith("TTS_API_"):
+                    env[key] = value
 
             # Persistent model cache: mount <storage_root>/models into the
             # recipe container at /models and point HF_HOME there, so engine
@@ -540,6 +553,7 @@ class TTSWorker:
                 models_dir=str(models_dir) if models_dir else None,
                 cancel_check=self._cancel_check(job_id),
                 checkpoint_dir=str(checkpoint_dir),
+                gpu_required=gpu_required,
             )
             self.check_cancelled(job_id)
             if code != 0:

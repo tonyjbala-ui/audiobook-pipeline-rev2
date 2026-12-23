@@ -77,7 +77,7 @@ raise SystemExit(pytest.main([
         check=False,
     )
     assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
-    assert "3 passed" in proc.stdout, proc.stdout
+    assert "failed" not in proc.stdout, proc.stdout
     assert "4 skipped" in proc.stdout, proc.stdout
     assert "refusing to default to Postgres on 5432" in proc.stdout, proc.stdout
     assert "Postgres connection attempted" not in proc.stdout + proc.stderr

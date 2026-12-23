@@ -46,7 +46,14 @@ def test_catalog_aggregates_both_shipped_recipes(monkeypatch):
     monkeypatch.delenv(RECIPE_DIR_ENV, raising=False)
     catalog = load_recipe_catalog()
 
-    assert catalog.recipe_names() == ("ggardner-indextts", "michael-cosyvoice")
+    assert catalog.recipe_names() == ("ggardner-indextts", "michael-cosyvoice", "openai-tts")
+
+    openai = catalog.by_name("openai-tts")
+    assert openai is not None
+    assert openai.image == "audiobook-recipe-openai-tts:local"
+    openai_styles = {s.name: s.description for s in openai.styles}
+    assert set(openai_styles) == {"neutral"}
+    assert "Steady, warm" in openai_styles["neutral"]
 
     cosy = catalog.by_name("michael-cosyvoice")
     assert cosy is not None

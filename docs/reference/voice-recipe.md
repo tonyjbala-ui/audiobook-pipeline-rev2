@@ -13,6 +13,24 @@ A voice recipe is a **self-contained bundle** that defines everything needed to 
 - Enable versioning and rollback
 - Support multiple TTS stacks (CosyVoice 3, Higgs V3, Piper, etc.)
 
+## GPU-less API recipe (`openai-tts`, #188)
+
+The `openai-tts` recipe is the ONE GPU-less exception to the
+GPU-or-fail rule (#103): synthesis runs through a pre-supplied
+OpenAI-compatible `/v1/audio/speech` endpoint, so a GPU-less worker can
+run convert. A job names it with `voice_recipe: {"image": "audiobook-recipe-openai-tts:local", "engine": "api"}` — `engine == "api"` is the only signal that a recipe needs no GPU; everything else stays GPU-or-fail.
+
+The recipe declares `min_hardware.gpu: false` and `stack: openai-tts-api`.
+The endpoint, voice and credentials are **not** in the recipe — the
+supervisor owns the `tts_api:` block in `config/supervisor.yaml` (provisioned
+out of band, like the LLM endpoint) and injects the `TTS_API_*` env vars
+(`TTS_API_BASE_URL`, `TTS_API_KEY`, `TTS_API_MODEL`, `TTS_API_VOICE`,
+`TTS_API_RESPONSE_FORMAT` default `wav`, `TTS_API_TIMEOUT_SECONDS` default
+`120`) into the TTS worker, which forwards them into the recipe container
+with a prefix rule. A GPU-less node keeps the `convert` queue when its
+hardware declaration reports `tts_api.configured: true` (a capability
+boolean only — the endpoint URL/key never leave the node).
+
 ## Storage
 
 Voice recipes live in a **separate git repo** from the pipeline code. This enables both systems to iterate independently.

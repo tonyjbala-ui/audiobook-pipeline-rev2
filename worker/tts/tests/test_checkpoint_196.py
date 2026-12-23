@@ -115,6 +115,7 @@ class CheckpointRunner(RecipeRunner):
         models_dir: str | None = None,
         cancel_check=None,
         checkpoint_dir: str | None = None,
+        gpu_required: bool = True,
     ) -> int:
         out = pathlib.Path(output_dir)
         env_cp = env.get("CHECKPOINT_DIR")
@@ -125,7 +126,7 @@ class CheckpointRunner(RecipeRunner):
         cp = pathlib.Path(checkpoint_dir) if checkpoint_dir else (
             pathlib.Path(env_cp) if env_cp else out / "checkpoint"
         )
-        self.calls.append({"env": dict(env), "checkpoint_dir": checkpoint_dir, "output": str(out)})
+        self.calls.append({"env": dict(env), "checkpoint_dir": checkpoint_dir, "output": str(out), "gpu_required": gpu_required})
         cp.mkdir(parents=True, exist_ok=True)
         (cp / "chapter-001.wav").write_bytes(b"mastered chapter one")
         if self.code != 0:
