@@ -102,6 +102,8 @@ def test_coordinator_install_hides_the_operator_key_and_is_stable():
     assert "image: redis:7" in installed
     assert "image: postgres:16" in installed
     assert "dockerfile: coordinator.Dockerfile" in installed
+    # #293: default loopback state keeps the API loopback-only.
+    assert '- "127.0.0.1:8000:8000"' in installed
     # #146: the Dockerfile COPYs schemas into the image; the installed prefix
     # must carry it or the installed-path image build fails on COPY schemas.
     assert host.read(linux_paths()["coordinator_prefix"] + "/schemas/job.json")
@@ -111,6 +113,19 @@ def test_coordinator_install_hides_the_operator_key_and_is_stable():
     again = install_coordinator(host, coordinator_state(), [])
     assert again["changed"] is False
     assert parse_env(host.read(linux_paths()["coordinator_env"]))["API_KEY_OPERATOR"] == secret
+
+
+def test_coordinator_install_binds_api_to_advertised_host():
+    """#293: the API port follows the api_url host, like the Redis bind."""
+    host = MemoryHost()
+    remote = coordinator_state()
+    remote["api_url"] = "http://10.0.0.5:8000/api/v1"
+    remote["redis_bind"] = "10.0.0.5"
+    assert install_coordinator(host, remote, [])["changed"] is True
+    installed = host.read(linux_paths()["coordinator_prefix"] + "/docker-compose.dev.yml")
+    assert '- "10.0.0.5:8000:8000"' in installed
+    assert '- "127.0.0.1:8000:8000"' not in installed
+    assert '- "10.0.0.5:6379:6379"' in installed
 
 
 def test_node_apply_restarts_only_when_hours_change():

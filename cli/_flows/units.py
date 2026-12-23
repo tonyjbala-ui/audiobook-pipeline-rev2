@@ -29,6 +29,14 @@ def _install_coordinator_files(host, prefix: str, state: dict) -> None:
     )
     bind = state.get("redis_bind") or "127.0.0.1"
     compose = compose.replace('      - "127.0.0.1:6379:6379"', f'      - "{bind}:6379:6379"')
+    # #293: the API port follows the host nodes use to reach the coordinator
+    # (the api_url host), mirroring the Redis bind treatment. Loopback
+    # advertise keeps the dev stand loopback-only; a private-IP api_url opens
+    # the API on that address only.
+    api_host = (state.get("api_url") or "").split("//", 1)[-1].split("/", 1)[0]
+    api_host = api_host.rsplit(":", 1)[0] if ":" in api_host else api_host
+    if api_host:
+        compose = compose.replace('      - "127.0.0.1:8000:8000"', f'      - "{api_host}:8000:8000"')
     host.write(prefix + "/docker-compose.dev.yml", compose)
     host.write(prefix + "/coordinator.Dockerfile", (root / "deploy" / "coordinator.Dockerfile").read_text())
     _copy_tree(host, root / "coordinator", prefix + "/coordinator")
