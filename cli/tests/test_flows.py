@@ -632,6 +632,33 @@ def test_standalone_invites_a_local_node_and_checks_its_key():
     assert patched_body["working_hours"] == {"enabled": False, "start": "00:00", "end": "23:59", "timezone": "UTC"}
 
 
+def test_standalone_gpu_less_api_node_env_carries_skip_and_tts_api():
+    host = MemoryHost(gpu=False)
+    api = FakeApi()
+    state = coordinator_state()
+    state.update({
+        "node_id": "local",
+        "queues": ["prep", "convert"],
+        "probe_image": "audiobook-probe:dev",
+        "gpu_images": False,
+        "tts_api": {
+            "base_url": "http://tts.example:8092/v1",
+            "api_key": "tts-key",
+            "model": "fish_audio",
+            "voice": "",
+        },
+        "llm": {"base_url": "http://100.64.0.9:8081/v1", "api_key": "", "model": ""},
+    })
+    result = install_standalone(host, state, api, [])
+    assert result["code"] == EXIT_OK
+    node_env = parse_env(host.read(linux_paths()["node_env"]))
+    assert node_env["AUDIOBOOK_SKIP_GPU_IMAGES"] == "1"
+    assert node_env["TTS_API_BASE_URL"] == "http://tts.example:8092/v1"
+    assert node_env["TTS_API_KEY"] == "tts-key"
+    assert node_env["TTS_API_MODEL"] == "fish_audio"
+    assert node_env["TTS_API_VOICE"] == ""
+
+
 def test_standalone_fails_fast_before_installing_coordinator_without_llm():
     host = MemoryHost(gpu=False)
     api = FakeApi()

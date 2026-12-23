@@ -196,6 +196,11 @@ def install_standalone(host, state: dict, api, messages: list[str], force: bool 
         },
         "probe_image": state.get("probe_image") or "audiobook-probe:dev",
         "llm": state.get("llm") if isinstance(state.get("llm"), dict) else {},
+        # GPU-less API path: the local node must see the same image-build and
+        # TTS-API declarations as a separately invited node, or render_node_env
+        # and node_packages would fall back to GPU-only behavior.
+        "gpu_images": bool(state.get("gpu_images")),
+        "tts_api": state.get("tts_api") if isinstance(state.get("tts_api"), dict) else {},
     }
     invited = api.invite(
         node_state["coordinator_url"],
