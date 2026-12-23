@@ -1,0 +1,31 @@
+# Created with: incus --project sandbox profile show sandbox-storage
+description: Dedicated S3 storage VM profile for the dev/test sandbox
+config:
+  cloud-init.network-config: |-
+    version: 2
+    ethernets:
+      enp5s0:
+        addresses:
+          - 10.77.0.10/24
+        routes:
+          - to: 0.0.0.0/0
+            via: 10.77.0.1
+        nameservers:
+          addresses:
+            - 10.77.0.1
+  limits.cpu: "1"
+  limits.memory: 2GiB
+devices:
+  cloud-init:
+    source: cloud-init:config
+    type: disk
+  eth0:
+    network: sandbox-net
+    type: nic
+  root:
+    path: /
+    pool: sandbox
+    size: 20GiB
+    type: disk
+name: sandbox-storage
+project: sandbox

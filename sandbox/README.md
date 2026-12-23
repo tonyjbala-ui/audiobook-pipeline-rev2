@@ -13,13 +13,22 @@ worker VM pairs.
 - [`incus/profile-sandbox.yaml`](incus/profile-sandbox.yaml) — the `sandbox`
   profile: 1 CPU, 2 GiB RAM, 8 GiB root disk, cloud-init disk, `sandbox-net`
   NIC, DHCP4 on `enp5s0`.
-- [`golden/cloud-init.yaml.tmpl`](golden/cloud-init.yaml.tmpl) — golden image
-  build cloud-init. Render the `__SANDBOX_SSH_PUBLIC_KEY__` placeholder before
-  use.
+- [`golden/cloud-init.yaml.tmpl`](golden/cloud-init.yaml.tmpl) — generic base
+  image build cloud-init. Render the `__SANDBOX_SSH_PUBLIC_KEY__` placeholder
+  before use.
+- [`golden/storage-cloud-init.yaml.tmpl`](golden/storage-cloud-init.yaml.tmpl)
+  — dedicated S3 storage image build cloud-init, rendered from
+  [`storage/s3.env`](storage/s3.env) on top of `audiobook-sandbox-base`.
+- [`incus/profile-sandbox-storage.yaml`](incus/profile-sandbox-storage.yaml) —
+  the `sandbox-storage` profile: 1 CPU, 2 GiB RAM, 20 GiB root disk, static
+  `10.77.0.10/24` on `sandbox-net`.
+- [`storage/s3.env`](storage/s3.env) — well-known sandbox-only S3 endpoint,
+  bucket, region, and credentials for the storage API.
 - Agent entry point: [`.opencode/agents/vm-manager.md`](../.opencode/agents/vm-manager.md).
 - Dev-agent skill: [`.opencode/skills/audiobook-sandbox/SKILL.md`](../.opencode/skills/audiobook-sandbox/SKILL.md).
-- Architecture and decisions: [ADR-006](../docs/decisions/006-sandbox-vm-provisioning.md)
-  and [sandbox VMs explanation](../docs/explanation/sandbox-vms.md).
+- Architecture and decisions: [ADR-006](../docs/decisions/006-sandbox-vm-provisioning.md),
+  [ADR-007](../docs/decisions/007-sandbox-s3-storage-vm.md), and
+  [sandbox VMs explanation](../docs/explanation/sandbox-vms.md).
 
 ## Host and trust boundary
 
@@ -29,10 +38,16 @@ worker VM pairs.
 | Host tailnet address | `100.64.0.9` |
 | Incus API | `https://100.64.0.9:8443` |
 | Project | `sandbox` (restricted) |
-| Profile | `sandbox` |
-| Network | `sandbox-net` (`10.77.0.1/24`, NAT) |
-| Golden image alias | `audiobook-sandbox-base` |
-| Golden image fingerprint | `4e14b814b08927795bbaf732c3755e792789b3195b0eeb96c2c0d00946edf389` (`audiobook-sandbox-golden-v1`) |
+| Profile | `sandbox` (lease pairs); `sandbox-storage` (S3 VM) |
+| Network | `sandbox-net` (`10.77.0.1/24`, NAT, DHCP `.20`-`.254`) |
+| Base golden image alias | `audiobook-sandbox-base` |
+| Base golden image fingerprint | `4e14b814b08927795bbaf732c3755e792789b3195b0eeb96c2c0d00946edf389` (`audiobook-sandbox-golden-v1`) |
+| Storage golden image alias | `audiobook-sandbox-storage` |
+| Storage golden image fingerprint | `7e6f41fb555da3b4d59c06d224165c312b3b5ac1f9b5ff9809dedc77888862ce` (`audiobook-sandbox-storage-golden-v2`) |
+| Storage VM | `sandbox-storage` (`10.77.0.10`, persistent, 20 GiB root disk) |
+| Storage S3 API | `http://10.77.0.10:9000` (MinIO console disabled) |
+| S3 bucket / region | `audiobook-pipeline` / `us-east-1` |
+| Storage maintenance SSH | user `maint`, key `~/.ssh/id_audiobook_storage_maint` on the OpenCode host; public key fingerprint `SHA256:y9PE+xbOLV7AESWrABOvIeRghAXtqNUEFNQuq+EpuWw` |
 | Raw base alias | `debian-bookworm-cloud-base` (`6484379cabe18713e2a4cedeaf573d7e2fafab074b22251528b66e490c8a9f9d`) |
 | VM-Manager cert | client cert `vm-manager`, fingerprint `6fb836e8e106`, restricted to project `sandbox`, expiry 2027-12-21 |
 | VM-Manager cert files on OpenCode host | `~/.config/opencode/incus/vm-manager.crt`, `~/.config/opencode/incus/vm-manager.key` |
@@ -42,9 +57,10 @@ Only the VM-Manager agent holds Incus control-plane access. Private keys and
 certificate private material never go in this repo or an environment card.
 Dev agents request VMs from VM-Manager and never SSH into `5060` or call Incus.
 
-Project limits on `sandbox`: 6 CPUs, 12 GiB RAM, 6 virtual machines. Each VM
-uses 1 CPU, 2 GiB RAM, and an 8 GiB root disk, so the project fits at most six
-VMs (three pairs).
+Project limits on `sandbox`: 6 CPUs, 12 GiB RAM, 6 virtual machines. Each
+lease VM uses 1 CPU, 2 GiB RAM, and an 8 GiB root disk; the storage VM uses
+1 CPU, 2 GiB RAM, and a 20 GiB root disk. With storage running, the project
+fits two concurrent pairs plus one spare VM slot unless limits are raised.
 
 ## Golden image
 
@@ -138,9 +154,188 @@ long-term key, and show:
 From the OpenCode host, direct SSH to the VM address must work without a
 `ProxyCommand` through `5060`. Delete the test VM when done.
 
+## Dedicated S3 storage VM
+
+Sandbox VM pairs share a persistent S3-compatible store on its own VM. The
+store is not part of `audiobook-sandbox-base` and is not created, renewed, or
+deleted by lease operations. It exposes the S3 API only; the MinIO browser
+console is disabled.
+
+The storage VM has **no dev/test access**: the `agent` user and the
+`id_audiobook_sandbox` key are not present or accepted, and agents have no SSH
+or sudo access to it. Maintenance access uses user `maint` with the separate
+`~/.ssh/id_audiobook_storage_maint` key on the OpenCode host. That key is for
+maintenance operations only and is never handed to issue agents or baked into
+the generic base image. Share the S3 endpoint and bucket credentials below as
+the only dev/test interface.
+
+| Value | Sandbox value |
+| --- | --- |
+| S3 endpoint | `http://10.77.0.10:9000` |
+| Bucket | `audiobook-pipeline` |
+| Region | `us-east-1` |
+| Access key | `audiobook-sandbox` |
+| Secret key | `sandbox-only-345678` |
+
+[`storage/s3.env`](storage/s3.env) is the source of truth for these values.
+They are sandbox-only credentials for disposable test VMs and are never used
+in production. Shared bucket state persists across leases; use unique job IDs
+or prefixes and clean up your own objects.
+
+### Storage golden image
+
+`audiobook-sandbox-storage` is built on top of `audiobook-sandbox-base` with
+[`golden/storage-cloud-init.yaml.tmpl`](golden/storage-cloud-init.yaml.tmpl).
+Because MinIO no longer serves prebuilt binaries from `dl.min.io`, the recipe
+compiles pinned `RELEASE.2025-10-15T17-29-55Z` source with a pinned Go
+toolchain, installs pinned `mc`, creates the `minio` user and systemd unit,
+pre-creates `audiobook-pipeline`, removes the base image's `agent` user and
+sandbox key, creates only the `maint` maintenance user with the maintenance
+public key, and removes the toolchain and build caches before publish.
+
+Render the template on the OpenCode host from `storage/s3.env` and the
+maintenance public key, then copy it to `5060`:
+
+```bash
+python3 - <<'PY'
+from pathlib import Path
+env = {}
+for line in Path("sandbox/storage/s3.env").read_text().splitlines():
+    line = line.strip()
+    if not line or line.startswith("#"):
+        continue
+    key, value = line.split("=", 1)
+    env[key] = value
+tmpl = Path("sandbox/golden/storage-cloud-init.yaml.tmpl").read_text()
+for key, value in env.items():
+    tmpl = tmpl.replace(f"__{key}__", value)
+maint_pub = Path.home().joinpath(".ssh/id_audiobook_storage_maint.pub").read_text().strip().splitlines()[0]
+tmpl = tmpl.replace("__STORAGE_MAINT_SSH_PUBLIC_KEY__", maint_pub)
+Path("/tmp/sandbox-storage-user-data.yaml").write_text(tmpl)
+PY
+ssh 5060 'cat > /tmp/sandbox-storage-user-data.yaml' < /tmp/sandbox-storage-user-data.yaml
+```
+
+On `5060`, create the build VM from the generic base image with a 20 GiB root
+disk so the Go build has room, then start it:
+
+```bash
+sudo incus --project sandbox init audiobook-sandbox-base sandbox-storage-build-1 \
+  --profile sandbox -d root,size=20GiB
+sudo sh -c 'incus --project sandbox config set sandbox-storage-build-1 cloud-init.user-data "$(cat /tmp/sandbox-storage-user-data.yaml)"'
+sudo incus --project sandbox start sandbox-storage-build-1
+```
+
+Wait for `/var/lib/audiobook/storage-build-ready` and `cloud-init status
+--long` to report `done` (the MinIO compile takes several minutes). Verify as
+maintenance user `maint` over SSH before sanitizing:
+
+```bash
+ssh -i ~/.ssh/id_audiobook_storage_maint maint@<build-ip>
+minio --version
+mc --version
+systemctl is-active minio
+curl -fsS http://127.0.0.1:9000/minio/health/live
+sudo sshd -T | grep -E 'allowusers|permitrootlogin|passwordauthentication|pubkeyauthentication'
+set -a; . /etc/audiobook/sandbox-s3.env; set +a
+mkdir -p /tmp/mc-check
+HOME=/tmp/mc-check mc alias set sandbox http://127.0.0.1:9000 "$S3_ACCESS_KEY" "$S3_SECRET_KEY"
+HOME=/tmp/mc-check mc ls sandbox/$S3_BUCKET
+HOME=/tmp/mc-check mc cp /etc/hostname sandbox/$S3_BUCKET/packages/storage-build-probe.txt
+HOME=/tmp/mc-check mc cat sandbox/$S3_BUCKET/packages/storage-build-probe.txt
+HOME=/tmp/mc-check mc rm sandbox/$S3_BUCKET/packages/storage-build-probe.txt
+```
+
+Also confirm `id agent` fails and that login as `agent` with
+`~/.ssh/id_audiobook_sandbox` is rejected. Then sanitize, stop MinIO cleanly,
+and power off:
+
+```bash
+sudo systemctl stop minio.service
+sudo cloud-init clean --logs --seed
+sudo truncate -s 0 /etc/machine-id
+sudo rm -f /var/lib/dbus/machine-id /etc/ssh/ssh_host_*
+rm -f ~/.bash_history
+rm -rf /tmp/mc-check
+sudo rm -rf /root/.cache
+sudo rm -f /var/lib/audiobook/storage-build-ready
+sudo rm -rf /var/log/cloud-init* /var/log/journal/* /run/log/journal/*
+sudo apt-get clean
+sudo swapoff /swapfile || true
+sync
+sudo poweroff
+```
+
+Publish a versioned alias, move `audiobook-sandbox-storage` to the new
+fingerprint, and remove the build instance:
+
+```bash
+sudo incus --project sandbox publish sandbox-storage-build-1 --alias audiobook-sandbox-storage-golden-v2
+sudo incus --project sandbox image alias list
+sudo incus --project sandbox image alias delete audiobook-sandbox-storage || true
+sudo incus --project sandbox image alias create audiobook-sandbox-storage <fingerprint>
+sudo incus --project sandbox delete sandbox-storage-build-1
+```
+
+The maintenance key lives only on the OpenCode host at
+`~/.ssh/id_audiobook_storage_maint` (generate a replacement with
+`ssh-keygen -t ed25519 -C audiobook-storage-maintenance -f ~/.ssh/id_audiobook_storage_maint`
+if absent). Its public half is rendered into the storage image; it is never
+given to issue agents or added to `audiobook-sandbox-base`.
+
+Do not delete the old storage image until a storage VM booted from the new
+image passes the smoke check. Rebuilding or recreating the VM discards its
+data.
+
+### Create the storage VM
+
+Copy [`incus/profile-sandbox-storage.yaml`](incus/profile-sandbox-storage.yaml)
+to `/tmp/profile-sandbox-storage.yaml` on `5060`, then apply the network DHCP
+range and storage profile and create the persistent VM:
+
+```bash
+sudo incus network set sandbox-net ipv4.dhcp.ranges 10.77.0.20-10.77.0.254
+sudo incus --project sandbox profile create sandbox-storage < /tmp/profile-sandbox-storage.yaml
+sudo incus --project sandbox init audiobook-sandbox-storage sandbox-storage --profile sandbox-storage
+sudo sh -c 'incus --project sandbox config set sandbox-storage cloud-init.user-data "#cloud-config
+hostname: sandbox-storage
+preserve_hostname: false
+users: []
+ssh_pwauth: false
+disable_root: true"'
+sudo incus --project sandbox config set sandbox-storage user.audiobook.resource s3
+sudo incus --project sandbox start sandbox-storage
+```
+
+The storage VM has no `user.audiobook.lease_id` label and its name does not
+match `lease-<id>-coordinator|worker`, so lease reconcile ignores it.
+
+### Storage smoke check
+
+From the OpenCode host, verify maintenance SSH and the S3-only surface:
+
+```bash
+ssh -i ~/.ssh/id_audiobook_storage_maint maint@10.77.0.10 \
+  'hostname; ip -4 -o addr show enp5s0; df -h /; systemctl is-active minio; sudo sshd -T | grep -E "allowusers|permitrootlogin|passwordauthentication|pubkeyauthentication"'
+curl -fsS http://10.77.0.10:9000/minio/health/live
+# Dev/test key and user must be rejected:
+! ssh -i ~/.ssh/id_audiobook_sandbox -o BatchMode=yes -o IdentitiesOnly=yes agent@10.77.0.10 true
+! ssh -i ~/.ssh/id_audiobook_sandbox -o BatchMode=yes -o IdentitiesOnly=yes maint@10.77.0.10 true
+```
+
+The root filesystem is 20 GiB, MinIO is active and enabled, the maintenance
+user is `maint` with `AllowUsers maint`, the root login and password auth are
+disabled, port 9001 is closed, and the `audiobook-pipeline` bucket accepts an
+authenticated put/get/list round trip. Check out a fresh lease and confirm
+`10.77.0.10:9000` is reachable from both VMs, the dev key cannot SSH to
+`10.77.0.10`, and `python3 -m cli vm reconcile` leaves `sandbox-storage` in
+place.
+
 ## Networking
 
-VMs receive `10.77.0.x` on `sandbox-net`. All coding agents run on the tailnet
+VMs receive `10.77.0.x` on `sandbox-net`. DHCP uses `10.77.0.20-10.77.0.254`
+so static infrastructure addresses such as the storage VM's `10.77.0.10` stay
+clear of leases. All coding agents run on the tailnet
 and reach VMs over the tailnet through `5060`, which advertises
 `10.77.0.0/24` as a Tailscale subnet router. No per-VM Tailscale is used and no
 Tailscale auth keys are injected through cloud-init.
@@ -189,7 +384,8 @@ human-readable lines.
 - `reconcile`: expires active leases past TTL, deletes their VMs, purges
   orphan instances labelled `user.audiobook.lease_id` (or named
   `lease-<id>-coordinator|worker`) that are not active, prunes released/expired
-  tombstones after 7 days, and reports counts.
+  tombstones after 7 days, and reports counts. The persistent
+  `sandbox-storage` VM carries no lease label and is never purged.
 
 Lease state is stored in `~/.local/state/audiobook-sandbox/leases.json` (mode
 0600, locked around each operation). Overrides:

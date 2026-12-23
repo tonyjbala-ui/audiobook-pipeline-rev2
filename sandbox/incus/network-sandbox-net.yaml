@@ -4,6 +4,8 @@ name: sandbox-net
 type: bridge
 config:
   ipv4.address: 10.77.0.1/24
+  # Keep static sandbox infrastructure addresses (10.77.0.10) clear of DHCP.
+  ipv4.dhcp.ranges: 10.77.0.20-10.77.0.254
   ipv4.nat: "true"
   ipv6.address: fd42:a609:4657:de79::1/64
   ipv6.nat: "true"

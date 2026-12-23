@@ -12,8 +12,10 @@ lifecycle, and host configuration so each lives where it can be maintained.
 | Gatekeeper agent | `.opencode/agents/vm-manager.md` | Only holder of Incus control-plane authority; handles checkout, renew, release, reconcile requests |
 | Dev-agent skill | `.opencode/skills/audiobook-sandbox/SKILL.md` | How issue agents request a pair, connect over SSH, test, and release |
 | Lifecycle automation | `cli/vm/` via `python3 -m cli vm ...` | Lease state, cloud-init injection, pair creation, readiness checks, purge, TTL reconcile |
-| Golden image recipe | `sandbox/golden/cloud-init.yaml.tmpl` | Reproducible image contents baked before first boot |
-| Incus config | `sandbox/incus/` | Restricted project limits, bridge network, and VM profile |
+| Golden image recipe | `sandbox/golden/cloud-init.yaml.tmpl` | Reproducible generic image contents baked before first boot |
+| Storage golden image recipe | `sandbox/golden/storage-cloud-init.yaml.tmpl` | Separate MinIO storage image baked on top of the generic image |
+| S3 storage VM | `sandbox-storage` (`10.77.0.10`, profile `sandbox-storage`) | Persistent shared S3 resource outside the lease lifecycle |
+| Incus config | `sandbox/incus/` | Restricted project limits, bridge network, lease profile, and storage profile |
 | Operator runbook | `sandbox/README.md` | Host facts, image rebuild and smoke steps, network path, trust boundary |
 
 ## Trust boundary
@@ -42,6 +44,27 @@ Per-lease cloud-init carries what changes per checkout: hostname, lease ID,
 role, expiry, and later any role-specific settings. Repo code and secrets are
 not baked into the image; agents clone or copy code and install task
 dependencies inside the VM.
+
+## Shared S3 storage
+
+A separate persistent VM, `sandbox-storage`, provides a MinIO-backed S3
+endpoint at `10.77.0.10:9000` on `sandbox-net`. Its own golden image,
+`audiobook-sandbox-storage`, is derived from the generic base image and bakes
+the pinned MinIO server, `mc`, systemd unit, credentials, and the
+`audiobook-pipeline` bucket. The MinIO browser console is disabled; only the
+S3 API is exposed. The well-known values live in `sandbox/storage/s3.env`;
+they are sandbox-only credentials shared by every lease.
+
+The storage VM is S3-only for dev/test agents. It removes the base image's
+`agent` user and sandbox public key and accepts only the separate maintenance
+SSH key (user `maint`) for operator maintenance. Issue agents have no SSH or
+sudo access to it, just as with an external S3 service.
+
+The storage VM is outside the lease lifecycle: checkout, renew, release, and
+reconcile never create or delete it, and its 20 GiB root disk persists across
+leases and reboots. Leases share the bucket, so tests use unique job IDs or
+prefixes and remove their own objects. See
+[ADR-007](../decisions/007-sandbox-s3-storage-vm.md).
 
 ## Network path
 

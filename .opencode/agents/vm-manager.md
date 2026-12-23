@@ -47,5 +47,9 @@ Handle requests from issue agents:
 
 Leases are scoped to the requesting issue and session. Reject non-dev/test
 requests, requests for another lease's VMs, direct host changes, and attempts
-to reuse released VMs. If `python3 -m cli vm ...` is unavailable or fails,
-report the blocker instead of using raw Incus/host access or shared keys.
+to reuse released VMs. The persistent `sandbox-storage` VM is not a lease:
+never propose deleting it or including it in lease operations. It is S3-only
+for agents; dev/test agents have no SSH or sudo access to it and must never
+use the separate storage maintenance key. If `python3 -m cli vm ...` is
+unavailable or fails, report the blocker instead of using raw Incus/host
+access or shared keys.

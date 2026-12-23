@@ -60,6 +60,25 @@ Inside a VM:
 Run tests inside the VM, not on the shared host. Use isolated test Postgres and
 Redis services inside the VM, never a live deployment.
 
+## Shared S3 storage
+
+A separate persistent VM provides MinIO-backed S3 storage on `sandbox-net` for
+every lease. It is not part of your pair and is never released with it. It is
+an S3 resource only: dev/test agents have no SSH or sudo access to it, and the
+dev `id_audiobook_sandbox` key is not accepted there. Never look for or use the
+separate storage maintenance key.
+
+- S3 endpoint `http://10.77.0.10:9000` (MinIO console disabled)
+- Bucket `audiobook-pipeline`, region `us-east-1`
+- Access key `audiobook-sandbox`, secret key `sandbox-only-345678`
+- Source of truth: `sandbox/storage/s3.env`
+
+These are sandbox-only credentials. Use them for coordinator `S3_ENDPOINT`,
+`S3_ACCESS_KEY`, and `S3_SECRET_KEY` values; the bucket and region match the
+defaults in `config/coordinator.yaml`. The bucket is shared across leases, so
+use unique job IDs or key prefixes and clean up your own objects. Do not stop
+MinIO, change its credentials, or delete the storage VM or its data.
+
 ## Renew and release
 
 - Ask `vm-manager` to `renew` with the lease ID before the expiry if the work
