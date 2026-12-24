@@ -71,8 +71,9 @@ tts:
   priming_whole_max_ms: 15000  # tier-2 cap: prime with the WHOLE previous chunk when no clean sentence cut exists (measured: comma pauses make exact cuts rare)
   overlap_ms: 200          # Seam blend between chunks (docs: voice-recipe.md tts.overlap_ms); the tone handoff itself is priming's job (#115)
   chunk_size: 300         # Characters per TTS call; run.py's chunk_text() reads this
-  voice: "voices/ggardner.wav"  # expressive human reference — Grover Gardner reading the public-domain introduction to The Prince; the flat demo clip voices/Michael.wav stays bundled for A/B
+  voice: "voices/anthony.wav"  # Anthony 9.4s reference (kitchen/voice-lab default); ggardner.wav and Michael.wav remain bundled for A/B
   voices:                 # Reader names for the bundled voices (#181 req 3); tts.voice selects one, run.py resolves the name from this map — no second name declaration.
+    voices/anthony.wav: "Anthony"
     voices/ggardner.wav: "Grover Gardner"
     voices/Michael.wav: "Michael"
   seed: 1234              # Fixed seed, re-applied per call (deterministic takes)
