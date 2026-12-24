@@ -8,6 +8,8 @@ import re
 import unicodedata
 from functools import lru_cache
 
+from worker.prep.ocr import normalize_tesseract_language
+
 LANGUAGES = ("eng", "deu", "spa")
 FILES = {"eng": "american-english-large", "deu": "ngerman", "spa": "spanish"}
 TESSERACT_PACKS = {"eng": "tesseract-ocr-eng", "deu": "tesseract-ocr-deu", "spa": "tesseract-ocr-spa"}
@@ -29,8 +31,9 @@ def _words(path):
         return frozenset(unicodedata.normalize("NFC", w.strip()).lower() for w in f if w.strip())
 
 
-# ISO 639-1 / BCP-47 tags that job metadata may carry for the supported languages.
-_ALIASES = {"en": "eng", "de": "deu", "es": "spa"}
+# ISO 639-1 / BCP-47 tags that job metadata may carry for the supported languages,
+# derived from the single mapping table in ocr.py (#318).
+_ALIASES = {code: normalize_tesseract_language(code) for code in ("en", "de", "es")}
 
 
 def normalize_language(lang):

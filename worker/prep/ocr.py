@@ -27,6 +27,49 @@ PIPE_WORD_RE = re.compile(r"[|]+")
 # produce huge space runs.
 MAX_INDENT_SPACES = 12
 
+# ISO 639-1 -> ISO 639-2/T codes used by Tesseract traineddata filenames.
+# Job/EPUB metadata uses 2-letter ISO 639-1 / BCP-47 tags ("en", "en-US"),
+# while Tesseract looks for 3-letter files ("eng.traineddata"). One mapping
+# for both the OCR boundary and the dictionary lookup (#318).
+ISO_639_1_TO_TESSERACT = {
+    "af": "afr", "ar": "ara", "az": "aze", "be": "bel", "bg": "bul",
+    "bn": "ben", "bs": "bos", "ca": "cat", "cs": "ces", "cy": "cym",
+    "da": "dan", "de": "deu", "el": "ell", "en": "eng", "eo": "epo",
+    "es": "spa", "et": "est", "eu": "eus", "fa": "fas", "fi": "fin",
+    "fr": "fra", "ga": "gle", "gl": "glg", "he": "heb", "hi": "hin",
+    "hr": "hrv", "hu": "hun", "hy": "hye", "id": "ind", "is": "isl",
+    "it": "ita", "ja": "jpn", "ka": "kat", "kk": "kaz", "km": "khm",
+    "kn": "kan", "ko": "kor", "lt": "lit", "lv": "lav", "mk": "mkd",
+    "ml": "mal", "mn": "mon", "mr": "mar", "ms": "msa", "mt": "mlt",
+    "nb": "nob", "nl": "nld", "nn": "nno", "no": "nor", "pa": "pan",
+    "pl": "pol", "pt": "por", "ro": "ron", "ru": "rus", "si": "sin",
+    "sk": "slk", "sl": "slv", "sq": "sqi", "sr": "srp", "sv": "swe",
+    "sw": "swa", "ta": "tam", "te": "tel", "th": "tha", "tl": "tgl",
+    "tr": "tur", "uk": "ukr", "ur": "urd", "vi": "vie", "zh": "zho",
+}
+
+
+def normalize_tesseract_language(language: str | None) -> str:
+    """Map job metadata language tags to Tesseract's 3-letter lang spec.
+
+    ISO 639-1 codes and BCP-47 / POSIX locale tags map by their primary
+    subtag: 'en', 'EN', 'en-US', 'en_GB' -> 'eng'; 'de' -> 'deu';
+    'fr' -> 'fra'. '+'-joined multi-language specs are normalized part by
+    part ('en+fr' -> 'eng+fra'). Already-valid Tesseract codes ('eng',
+    'eng+fra', 'chi_sim') pass through; empty/whitespace defaults to 'eng'.
+    """
+    raw = str(language or "").strip().lower()
+    if not raw:
+        return "eng"
+    parts = []
+    for part in raw.split("+"):
+        part = part.strip()
+        if not part:
+            continue
+        base = re.split(r"[-_]", part, maxsplit=1)[0]
+        parts.append(ISO_639_1_TO_TESSERACT.get(base, part))
+    return "+".join(parts) if parts else "eng"
+
 
 def _drop_artifact_words(words: list[dict]) -> list[dict]:
     """Remove words that are only pipe characters (page scratches/tears)."""
@@ -111,7 +154,8 @@ def ocr_page(page, dpi: int = 300, language: str = "eng", clip=None) -> dict:
     Args:
         page: A PyMuPDF page object.
         dpi: Resolution for rendering the page image.
-        language: Tesseract language code (e.g., 'eng', 'deu', 'spa').
+        language: Language code (ISO 639-1/BCP-47 or Tesseract, e.g. 'en',
+            'en-US', 'eng', 'deu'); normalized before calling Tesseract.
         clip: Optional fitz.Rect to render/OCR only a sub-region (e.g. half of a 2-up spread).
 
     Returns:
@@ -136,7 +180,8 @@ def ocr_page(page, dpi: int = 300, language: str = "eng", clip=None) -> dict:
         img = Image.open(io.BytesIO(img_data))
 
         # Run Tesseract OCR with data output for confidence scores and structure
-        data = pytesseract.image_to_data(img, lang=language, output_type=pytesseract.Output.DICT)
+        tesseract_lang = normalize_tesseract_language(language)
+        data = pytesseract.image_to_data(img, lang=tesseract_lang, output_type=pytesseract.Output.DICT)
 
         # Collect words with their structural identifiers
         words = []
@@ -249,7 +294,8 @@ def ocr_pages(doc, start: int = 0, end: int | None = None, dpi: int = 300, langu
         start: Starting page index (0-based).
         end: Ending page index (exclusive), or None for all remaining pages.
         dpi: Resolution for rendering page images.
-        language: Tesseract language code.
+        language: Language code (ISO 639-1/BCP-47 or Tesseract); normalized
+            before invoking Tesseract.
 
     Returns:
         Dictionary mapping page index (0-based) to OCR result dict.
@@ -257,10 +303,11 @@ def ocr_pages(doc, start: int = 0, end: int | None = None, dpi: int = 300, langu
     if end is None:
         end = len(doc)
 
+    tesseract_lang = normalize_tesseract_language(language)
     results = {}
     for i in range(start, min(end, len(doc))):
         page = doc[i]
-        result = ocr_page(page, dpi=dpi, language=language)
+        result = ocr_page(page, dpi=dpi, language=tesseract_lang)
         if result["text"]:
             results[i] = result
             logger.info(
