@@ -1,7 +1,8 @@
 """Word lists for the three supported source languages. One measure, used for language choice and for
 the page quality check: the share of a text's words found in a language's dictionary.
-The lists are the Debian packages wamerican-large, wngerman and wspanish (see ci/install.sh), the same lists the stage 1
-measurements used (tests/stage1/dicts.py)."""
+The lists are the Debian packages wamerican-large, wngerman and wspanish, installed by
+deploy/worker-prep.Dockerfile:7-9 — the same lists the stage 1
+measurements used."""
 import os
 import re
 import unicodedata

@@ -8,6 +8,7 @@ Understanding-oriented documentation: architecture, principles, and intended des
 - [`sandbox-vms.md`](sandbox-vms.md) — dev/test VM pair architecture, shared S3 storage VM, trust boundary, network path, and lease lifecycle.
 - [`PRINCIPLES.md`](PRINCIPLES.md) — project principles.
 - [`use-cases.md`](use-cases.md) — use cases.
+- [`dictionary-process.md`](dictionary-process.md) — the shared dictionary process (source, files, uses, failure behaviour).
 - [`assets/`](assets/) — diagrams, including the OCR escalation drawing.
 
 Explanation describes intent and context; where it disagrees with code or [`../reference/`](../reference/README.md), code and tests win and the drift is filed as an issue.

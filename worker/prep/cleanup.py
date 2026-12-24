@@ -116,12 +116,6 @@ def drop_scanner_debris(text: str) -> str:
     return re.sub(r"[ \t]{2,}", " ", "\n".join(kept)).strip()
 
 
-try:
-    from spellchecker import SpellChecker
-    _dict = SpellChecker()
-except ImportError:
-    _dict = None
-
 from worker.prep import dicts
 from worker.prep import pageparts
 from worker.prep import pdftext
@@ -133,22 +127,18 @@ _language = {"code": "eng"}      # the book being cleaned; set by run()
 
 
 def set_language(code):
-    """English keeps the stage 1 dictionary (pyspellchecker). German and Spanish use their word lists (dicts.py)."""
+    """All languages use the dicts.py word lists (Debian wamerican-large/wngerman/wspanish)."""
     _language["code"] = code or "eng"
 
 
 def known(word):
+    """True iff the word is in the book's language dictionary (dicts.py).
+
+    An absent or unreadable dictionary raises DictionaryUnavailableError naming
+    the missing list — never a silent 'assume known'.
+    """
     lang = _language["code"]
     try:
-        if lang == "eng":
-            try:
-                return word.lower() in dicts.words("eng")
-            except FileNotFoundError:
-                # English has a bundled spellchecker corpus when the distro
-                # list is not provisioned; unreadable lists still fail named.
-                if _dict is None:
-                    return True  # Can't check without spellchecker; assume known
-                return bool(_dict.known([word.lower()]))
         return word.lower() in dicts.words(lang)
     except (OSError, ValueError) as exc:
         message = f"dictionary unavailable for language {lang!r}: word {word!r} lookup failed: {exc}"
