@@ -34,6 +34,7 @@ from common import mp4  # noqa: E402
 from coordinator.config import Settings  # noqa: E402
 from coordinator.main import create_app  # noqa: E402
 from package_contract import MANIFEST_VERSION, build_manifest, validate_package_dir  # noqa: E402
+from worker.prep.epub_builder import build_epub  # noqa: E402
 from tests.db_url import require_test_database_url
 from worker.prep.worker import PrepWorker  # noqa: E402
 
@@ -341,12 +342,16 @@ def test_e2e_convert_job_with_stub_runner(e2e_app, clean_e2e, tmp_path):
         "source_file": "test.pdf",
         "total_pages": 1,
         "pages": [{"page": 1, "action": "kept", "reason": "body text", "section": "ch1"}],
-        "structure": [{"section": "ch1", "pages": [1]}],
+        "structure": [{"section": "ch1", "title": "Chapter One", "pages": [1]}],
         "created_at": "2026-12-06T00:00:00Z",
         "summary": {"total": 1, "kept": 1, "skipped": 0, "skipped_breakdown": {}},
     }
     files = {
-        "book.epub": b"PK\x03\x04 fake-epub",
+        "book.epub": build_epub(
+            "Test", "Test", "en",
+            [{"page": 1, "text": "Body text."}],
+            [{"number": 1, "title": "Chapter One", "section": "ch1", "pages": [1]}],
+        ),
         "script.json": json.dumps(script),
         "page-ledger.json": json.dumps(ledger),
         "cover.jpg": b"\xff\xd8\xff\xe0fake-jpeg",

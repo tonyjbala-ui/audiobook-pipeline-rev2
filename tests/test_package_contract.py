@@ -24,11 +24,13 @@ from package_contract import (
     SUPPORTED_MANIFEST_VERSIONS,
     Violation,
     build_manifest,
+    chapter_consistency_errors,
     cross_reference_errors,
     pronunciation_errors,
     validate_package_dir,
     validate_package_files,
 )
+from worker.prep.epub_builder import build_epub
 
 
 def _sha(content) -> str:
@@ -44,6 +46,27 @@ def _codes(violations):
 # ---------------------------------------------------------------------------
 # Fixtures: minimal valid artifacts
 # ---------------------------------------------------------------------------
+
+def make_ebook_epub(chapters=None, pages=None, fm_sections=None):
+    """A real EPUB built by the prep builder, so chapter checks parse it."""
+    chapters = chapters if chapters is not None else [
+        {
+            "number": 1,
+            "title": "Chapter One",
+            "section": "ch1",
+            "start_page": 1,
+            "end_page": 1,
+            "pages": [1],
+        }
+    ]
+    pages = pages if pages is not None else [
+        {"page": 1, "text": "This is body text from page one.", "action": "kept"}
+    ]
+    return build_epub(
+        "Test Book", "Test Author", "en", pages, chapters,
+        fm_sections=fm_sections,
+    )
+
 
 def make_script(page_ref="page 1", chapter_ref="pages 1-1"):
     return {
@@ -122,7 +145,13 @@ def make_ledger(fmt="pdf", total_pages=1, kept_actions=None):
             "source_file": "test.pdf",
             "total_pages": total_pages,
             "pages": entries,
-            "structure": [{"section": "ch1", "pages": list(range(1, total_pages + 1))}],
+            "structure": [
+                {
+                    "section": "ch1",
+                    "title": "Chapter One",
+                    "pages": list(range(1, total_pages + 1)),
+                }
+            ],
             "created_at": "2026-12-06T00:00:00Z",
             "summary": {
                 "total": total_pages,
@@ -145,7 +174,13 @@ def make_ledger(fmt="pdf", total_pages=1, kept_actions=None):
         "source_file": "test.epub",
         "total_items": total_pages,
         "items": entries,
-        "structure": [{"section": "ch1", "items": [e["item"] for e in entries]}],
+        "structure": [
+            {
+                "section": "ch1",
+                "title": "Chapter One",
+                "items": [e["item"] for e in entries],
+            }
+        ],
         "created_at": "2026-12-06T00:00:00Z",
         "summary": {
             "total": total_pages,
@@ -174,12 +209,12 @@ def make_pronunciations(segment_ids=("seg-002",)):
     }
 
 
-def make_package_files(fmt="pdf", script=None, ledger=None, pronunciations=None):
+def make_package_files(fmt="pdf", script=None, ledger=None, pronunciations=None, epub=None):
     """In-memory package files (as prep assembles them), minus manifest.json."""
     script = script if script is not None else make_script()
     ledger = ledger if ledger is not None else make_ledger(fmt=fmt)
     files = {
-        "book.epub": b"PK\x03\x04fake-epub-bytes",
+        "book.epub": epub if epub is not None else make_ebook_epub(),
         "script.json": json.dumps(script),
         "page-ledger.json": json.dumps(ledger),
         "metadata.json": json.dumps({"title": "Test Book", "author": "Test Author"}),
@@ -515,6 +550,225 @@ class TestValidatePackageCrossReferences:
         })
         script = make_script(page_ref="page 2", chapter_ref="pages 2-2")
         assert cross_reference_errors(script, ledger) == []
+
+
+class TestChapterConsistency:
+    """Issue #259: narrated chapter count/order/titles agree across
+    book.epub, script.json, and page-ledger.json."""
+
+    @staticmethod
+    def _artifacts():
+        pages = [
+            {"page": 1, "text": "THE TEST BOOK\n\nby\n\nTEST AUTHOR", "action": "kept"},
+            {"page": 2, "text": "Chapter One\n\nThe first chapter body.", "action": "kept"},
+            {"page": 3, "text": "More of the first chapter.", "action": "kept"},
+            {"page": 4, "text": "Chapter Two\n\nThe second chapter body.", "action": "kept"},
+            {"page": 5, "text": "INDEX\n\nArrival ........ 2", "action": "kept"},
+        ]
+        fm_sections = {1: "frontmatter-title", 5: "backmatter-index"}
+        chapters = [
+            {
+                "number": 1,
+                "title": "The Arrival",
+                "section": "chapter-1",
+                "start_page": 2,
+                "end_page": 3,
+                "pages": [2, 3],
+            },
+            {
+                "number": 2,
+                "title": "The Gate",
+                "section": "chapter-2",
+                "start_page": 4,
+                "end_page": 4,
+                "pages": [4],
+            },
+        ]
+        ledger = {
+            "source_format": "pdf",
+            "source_file": "test.pdf",
+            "total_pages": 5,
+            "pages": [
+                {"page": 1, "action": "kept", "reason": "title page",
+                 "section": "frontmatter-title", "narrated": False},
+                {"page": 2, "action": "kept", "reason": "body text",
+                 "section": "chapter-1", "narrated": True},
+                {"page": 3, "action": "kept", "reason": "body text",
+                 "section": "chapter-1", "narrated": True},
+                {"page": 4, "action": "kept", "reason": "body text",
+                 "section": "chapter-2", "narrated": True},
+                {"page": 5, "action": "kept", "reason": "index",
+                 "section": "backmatter-index", "narrated": False},
+            ],
+            "structure": [
+                {"section": "frontmatter-title", "title": "Title Page", "pages": [1]},
+                {"section": "chapter-1", "number": 1, "title": "The Arrival",
+                 "pages": [2, 3]},
+                {"section": "chapter-2", "number": 2, "title": "The Gate",
+                 "pages": [4]},
+                {"section": "backmatter-index", "title": "Index", "pages": [5]},
+            ],
+            "summary": {
+                "total": 5,
+                "kept": 5,
+                "skipped": 0,
+                "skipped_breakdown": {},
+            },
+            "created_at": "2026-12-06T00:00:00Z",
+        }
+        script = {
+            "book_id": "job-1",
+            "job_id": "job-1",
+            "title": "Test Book",
+            "author": "Test Author",
+            "source_format": "pdf",
+            "source_file": "test.pdf",
+            "language": "en",
+            "chapters": [
+                {
+                    "chapter": 1,
+                    "title": "The Arrival",
+                    "section": "chapter-1",
+                    "source_ref": "pages 2-3",
+                    "segments": [
+                        {"id": "seg-001", "text": "The Arrival.",
+                         "source_ref": "page 2", "section": "chapter-1",
+                         "content_type": "header"},
+                    ],
+                },
+                {
+                    "chapter": 2,
+                    "title": "The Gate",
+                    "section": "chapter-2",
+                    "source_ref": "pages 4-4",
+                    "segments": [
+                        {"id": "seg-002", "text": "The Gate.",
+                         "source_ref": "page 4", "section": "chapter-2",
+                         "content_type": "header"},
+                    ],
+                },
+            ],
+            "opening_credits": [],
+            "closing_credits": [],
+            "metadata": {"total_segments": 2, "total_chapters": 2},
+        }
+        epub = make_ebook_epub(chapters=chapters, pages=pages, fm_sections=fm_sections)
+        return epub, script, ledger, pages, chapters, fm_sections
+
+    @staticmethod
+    def _codes_for(epub, script, ledger):
+        files = make_package_files(script=script, ledger=ledger, epub=epub)
+        manifest = make_manifest(files)
+        return _codes(validate_package_files({**files, "manifest.json": json.dumps(manifest)}))
+
+    def test_valid_package_with_non_narrated_front_back_matter_passes(self):
+        epub, script, ledger, *_ = self._artifacts()
+        assert chapter_consistency_errors(epub, script, ledger) == []
+        files = make_package_files(script=script, ledger=ledger, epub=epub)
+        manifest = make_manifest(files)
+        assert validate_package_files(
+            {**files, "manifest.json": json.dumps(manifest)}
+        ) == []
+
+    def test_tampered_epub_chapter_count_fails(self):
+        epub, script, ledger, pages, chapters, fm_sections = self._artifacts()
+        tampered_epub = make_ebook_epub(
+            chapters=chapters[:1], pages=pages, fm_sections=fm_sections
+        )
+        errors = chapter_consistency_errors(tampered_epub, script, ledger)
+        assert errors and "chapter count mismatch" in errors[0]
+        assert "package_invalid" in self._codes_for(tampered_epub, script, ledger)
+
+    def test_tampered_script_chapter_count_fails(self):
+        epub, script, ledger, *_ = self._artifacts()
+        script["chapters"].append(
+            {
+                "chapter": 3,
+                "title": "Extra Chapter",
+                "section": "chapter-3",
+                "source_ref": "pages 4-4",
+                "segments": [],
+            }
+        )
+        errors = chapter_consistency_errors(epub, script, ledger)
+        assert errors and "chapter count mismatch" in errors[0]
+        assert "package_invalid" in self._codes_for(epub, script, ledger)
+
+    def test_tampered_ledger_chapter_count_fails(self):
+        epub, script, ledger, *_ = self._artifacts()
+        ledger["structure"] = [
+            item for item in ledger["structure"] if item["section"] != "chapter-2"
+        ]
+        errors = chapter_consistency_errors(epub, script, ledger)
+        assert errors and "chapter count mismatch" in errors[0]
+        assert "package_invalid" in self._codes_for(epub, script, ledger)
+
+    def test_tampered_epub_chapter_order_fails(self):
+        epub, script, ledger, pages, chapters, fm_sections = self._artifacts()
+        reordered = [
+            {**chapters[1], "pages": [2, 3], "start_page": 2, "end_page": 3},
+            {**chapters[0], "pages": [4], "start_page": 4, "end_page": 4},
+        ]
+        tampered_epub = make_ebook_epub(
+            chapters=reordered, pages=pages, fm_sections=fm_sections
+        )
+        errors = chapter_consistency_errors(tampered_epub, script, ledger)
+        assert errors and "chapter order mismatch" in errors[0]
+        assert "package_invalid" in self._codes_for(tampered_epub, script, ledger)
+
+    def test_tampered_script_chapter_order_fails(self):
+        epub, script, ledger, *_ = self._artifacts()
+        script["chapters"] = list(reversed(script["chapters"]))
+        errors = chapter_consistency_errors(epub, script, ledger)
+        assert errors and "chapter order mismatch" in errors[0]
+        assert "package_invalid" in self._codes_for(epub, script, ledger)
+
+    def test_tampered_ledger_chapter_order_fails(self):
+        epub, script, ledger, *_ = self._artifacts()
+        chapter_indexes = [
+            i for i, item in enumerate(ledger["structure"])
+            if item["section"].startswith("chapter-")
+        ]
+        first, second = chapter_indexes
+        ledger["structure"][first], ledger["structure"][second] = (
+            ledger["structure"][second],
+            ledger["structure"][first],
+        )
+        errors = chapter_consistency_errors(epub, script, ledger)
+        assert errors and "chapter order mismatch" in errors[0]
+        assert "package_invalid" in self._codes_for(epub, script, ledger)
+
+    def test_tampered_epub_chapter_title_fails(self):
+        epub, script, ledger, pages, chapters, fm_sections = self._artifacts()
+        renamed = [dict(chapters[0], title="Wrong Title"), chapters[1]]
+        tampered_epub = make_ebook_epub(
+            chapters=renamed, pages=pages, fm_sections=fm_sections
+        )
+        errors = chapter_consistency_errors(tampered_epub, script, ledger)
+        assert errors and "chapter title mismatch" in errors[0]
+        assert "package_invalid" in self._codes_for(tampered_epub, script, ledger)
+
+    def test_tampered_script_chapter_title_fails(self):
+        epub, script, ledger, *_ = self._artifacts()
+        script["chapters"][0]["title"] = "Wrong Title"
+        errors = chapter_consistency_errors(epub, script, ledger)
+        assert errors and "chapter title mismatch" in errors[0]
+        assert "package_invalid" in self._codes_for(epub, script, ledger)
+
+    def test_tampered_ledger_chapter_title_fails(self):
+        epub, script, ledger, *_ = self._artifacts()
+        ledger["structure"][1]["title"] = "Wrong Title"
+        errors = chapter_consistency_errors(epub, script, ledger)
+        assert errors and "chapter title mismatch" in errors[0]
+        assert "package_invalid" in self._codes_for(epub, script, ledger)
+
+    def test_unreadable_epub_fails_chapter_consistency(self):
+        epub, script, ledger, *_ = self._artifacts()
+        errors = chapter_consistency_errors(b"PK\x03\x04not-a-real-epub", script, ledger)
+        assert errors and "could not be read" in errors[0]
+        assert "package_invalid" in self._codes_for(
+            b"PK\x03\x04not-a-real-epub", script, ledger
+        )
 
 
 class TestValidatePackagePronunciations:

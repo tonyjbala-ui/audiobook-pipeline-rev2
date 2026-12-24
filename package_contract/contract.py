@@ -16,6 +16,10 @@ Public API (re-exported from package_contract/__init__.py):
   page/item must be referenced (docs/reference/book-package.md, Validation).
   Non-narrated kept pages stay in the EPUB/page ledger and need not appear in
   script.json (issue #257).
+- ``chapter_consistency_errors(epub, script, ledger)`` — narrated chapter
+  structure (count, order, and titles) must agree across book.epub,
+  script.json, and page-ledger.json, ignoring non-narrated EPUB/ledger
+  frontmatter/backmatter sections (issue #259).
 - ``pronunciation_errors(script, pronunciations)`` — pronunciation-inventory
   occurrences (issue #75 schema v0.1, ``entries[].segment_ids``) must resolve
   to narrator-script segment ids. The inventory producer stays with #75; this
@@ -25,8 +29,12 @@ Public API (re-exported from package_contract/__init__.py):
 from __future__ import annotations
 
 import hashlib
+import io
 import json
+import posixpath
 import re
+import zipfile
+import xml.etree.ElementTree as ET
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -349,6 +357,223 @@ def cross_reference_errors(script: dict, ledger: dict) -> list[str]:
 
 
 # --------------------------------------------------------------------------
+# Cross-artifact chapter consistency (issue #259)
+# --------------------------------------------------------------------------
+
+_XHTML_NS = "http://www.w3.org/1999/xhtml"
+_CONTAINER_NS = "urn:oasis:names:tc:opendocument:xmlns:container"
+_OPF_NS = "http://www.idpf.org/2007/opf"
+_EPUB_NS = "http://www.idpf.org/2007/ops"
+
+# Mirrors worker/prep/epub_builder._SECTION_EPUB_TYPES for non-spoken
+# frontmatter/backmatter. Spoken frontmatter (dedication, epigraph) is not
+# listed: it is narrated and must match script.json chapter parity.
+_NON_NARRATED_EPUB_TYPES = frozenset({
+    "titlepage",
+    "copyright-page",
+    "toc",
+    "index",
+    "bibliography",
+    "glossary",
+    "acknowledgments",
+    "contributors",
+    "colophon",
+    "advertisement",
+})
+
+
+def _read_epub_sections(epub: bytes) -> list[dict]:
+    """Read ordered XHTML section records from an EPUB package.
+
+    Returns dicts with section (filename stem), title (h1 text), kind (class
+    attribute), and epub_type. Raises ValueError on unreadable structure.
+    """
+    try:
+        with zipfile.ZipFile(io.BytesIO(epub)) as zf:
+            names = set(zf.namelist())
+            if "META-INF/container.xml" not in names:
+                raise ValueError("missing META-INF/container.xml")
+            container = ET.fromstring(zf.read("META-INF/container.xml"))
+            rootfile = container.find(f".//{{{_CONTAINER_NS}}}rootfile")
+            if rootfile is None:
+                raise ValueError("container.xml has no rootfile")
+            opf_path = rootfile.get("full-path")
+            if not opf_path or opf_path not in names:
+                raise ValueError("container.xml rootfile is missing from the EPUB")
+            opf = ET.fromstring(zf.read(opf_path))
+            manifest_el = opf.find(f"{{{_OPF_NS}}}manifest")
+            spine_el = opf.find(f"{{{_OPF_NS}}}spine")
+            if manifest_el is None or spine_el is None:
+                raise ValueError("OPF has no manifest or spine")
+            manifest = {
+                item.get("id"): item.get("href")
+                for item in manifest_el.findall(f"{{{_OPF_NS}}}item")
+                if item.get("id") and item.get("href")
+            }
+            opf_dir = posixpath.dirname(opf_path)
+            sections: list[dict] = []
+            for itemref in spine_el.findall(f"{{{_OPF_NS}}}itemref"):
+                idref = itemref.get("idref")
+                href = manifest.get(idref)
+                if not href:
+                    raise ValueError(f"spine itemref {idref!r} has no manifest href")
+                if not href.lower().endswith((".xhtml", ".html", ".htm")):
+                    continue
+                doc_path = posixpath.normpath(
+                    posixpath.join(opf_dir, href) if opf_dir else href
+                )
+                if doc_path not in names:
+                    raise ValueError(f"spine document {doc_path!r} is missing from the EPUB")
+                root = ET.fromstring(zf.read(doc_path))
+                section_id = posixpath.splitext(posixpath.basename(href))[0]
+                for node in root.findall(f".//{{{_XHTML_NS}}}section"):
+                    h1 = node.find(f"{{{_XHTML_NS}}}h1")
+                    title = "".join(h1.itertext()).strip() if h1 is not None else ""
+                    sections.append(
+                        {
+                            "section": section_id,
+                            "title": title,
+                            "kind": node.get("class") or "",
+                            "epub_type": node.get(f"{{{_EPUB_NS}}}type") or "",
+                            "has_heading": h1 is not None,
+                        }
+                    )
+            return sections
+    except (zipfile.BadZipFile, KeyError, ET.ParseError, ValueError) as exc:
+        raise ValueError(str(exc) or exc.__class__.__name__) from exc
+
+
+def _epub_narrated_chapters(sections: list[dict]) -> list[tuple[str, str]]:
+    result: list[tuple[str, str]] = []
+    for entry in sections:
+        section = entry["section"]
+        if section in NON_NARRATED_SECTIONS or section == "unassigned":
+            continue
+        if entry["epub_type"] in _NON_NARRATED_EPUB_TYPES:
+            continue
+        if not entry["has_heading"]:
+            raise ValueError(f"EPUB section {section!r} has no h1 title")
+        result.append((section, entry["title"]))
+    return result
+
+
+def _script_narrated_chapters(script: dict) -> list[tuple[str, str]]:
+    chapters = script.get("chapters")
+    if not isinstance(chapters, list):
+        raise ValueError("narrator script has no chapters array")
+    result: list[tuple[str, str]] = []
+    for index, chapter in enumerate(chapters):
+        if not isinstance(chapter, dict):
+            raise ValueError(f"narrator script chapters[{index}] is not an object")
+        section = chapter.get("section")
+        title = chapter.get("title")
+        if not section or title is None:
+            raise ValueError(
+                f"narrator script chapters[{index}] is missing section or title"
+            )
+        result.append((str(section), str(title)))
+    return result
+
+
+def _ledger_narrated_chapters(ledger: dict) -> list[tuple[str, str]]:
+    structure = ledger.get("structure")
+    if not isinstance(structure, list):
+        raise ValueError("page ledger has no structure array")
+    entries = (
+        ledger.get("pages")
+        if ledger.get("source_format") == "pdf"
+        else ledger.get("items")
+    )
+    entries_by_section: dict[str, list[dict]] = {}
+    if isinstance(entries, list):
+        for entry in entries:
+            if isinstance(entry, dict) and entry.get("section") is not None:
+                entries_by_section.setdefault(str(entry["section"]), []).append(entry)
+    result: list[tuple[str, str]] = []
+    for index, item in enumerate(structure):
+        if not isinstance(item, dict):
+            raise ValueError(f"page ledger structure[{index}] is not an object")
+        section = item.get("section")
+        if not section:
+            raise ValueError(f"page ledger structure[{index}] is missing section")
+        section = str(section)
+        if section in NON_NARRATED_SECTIONS or section == "unassigned":
+            continue
+        section_entries = entries_by_section.get(section) or []
+        if section_entries and not any(
+            _entry_is_narrated(entry) for entry in section_entries
+        ):
+            continue
+        title = item.get("title")
+        result.append((section, "" if title is None else str(title)))
+    return result
+
+
+def chapter_consistency_errors(epub: bytes, script: dict, ledger: dict) -> list[str]:
+    """Narrated chapter count, order, and titles must agree across all three
+    artifacts: book.epub, script.json, and page-ledger.json.
+
+    Non-narrated frontmatter/backmatter sections kept in the EPUB and ledger
+    (issue #257) are excluded from comparison with script.json.
+    """
+    try:
+        epub_chapters = _epub_narrated_chapters(_read_epub_sections(epub))
+    except ValueError as exc:
+        return [f"book.epub chapter structure could not be read: {exc}"]
+    try:
+        script_chapters = _script_narrated_chapters(script)
+    except ValueError as exc:
+        return [f"script.json chapter structure is invalid: {exc}"]
+    try:
+        ledger_chapters = _ledger_narrated_chapters(ledger)
+    except ValueError as exc:
+        return [f"page-ledger.json chapter structure is invalid: {exc}"]
+
+    error_list: list[str] = []
+    counts = {
+        "book.epub": len(epub_chapters),
+        "script.json": len(script_chapters),
+        "page-ledger.json": len(ledger_chapters),
+    }
+    if len(set(counts.values())) > 1:
+        detail = ", ".join(f"{name} has {count}" for name, count in counts.items())
+        error_list.append(
+            f"chapter count mismatch across book.epub, script.json, and page-ledger.json: {detail}"
+        )
+        return error_list
+
+    for index in range(len(epub_chapters)):
+        section_by_artifact = {
+            "book.epub": epub_chapters[index][0],
+            "script.json": script_chapters[index][0],
+            "page-ledger.json": ledger_chapters[index][0],
+        }
+        title_by_artifact = {
+            "book.epub": epub_chapters[index][1],
+            "script.json": script_chapters[index][1],
+            "page-ledger.json": ledger_chapters[index][1],
+        }
+        if len(set(section_by_artifact.values())) > 1:
+            detail = ", ".join(
+                f"{name} has section {value!r}"
+                for name, value in section_by_artifact.items()
+            )
+            error_list.append(
+                f"chapter order mismatch at position {index + 1} across book.epub, script.json, and page-ledger.json: {detail}"
+            )
+        elif len(set(title_by_artifact.values())) > 1:
+            detail = ", ".join(
+                f"{name} has title {value!r}"
+                for name, value in title_by_artifact.items()
+            )
+            error_list.append(
+                f"chapter title mismatch at position {index + 1} "
+                f"(section {section_by_artifact['book.epub']!r}) across book.epub, script.json, and page-ledger.json: {detail}"
+            )
+    return error_list
+
+
+# --------------------------------------------------------------------------
 # Pronunciation resolution (deliverable 4; producer stays with issue #75)
 # --------------------------------------------------------------------------
 
@@ -505,6 +730,14 @@ def validate_package_files(files: Mapping[str, str | bytes]) -> list[Violation]:
     if isinstance(script, dict) and isinstance(ledger, dict):
         for message in cross_reference_errors(script, ledger):
             violations.append(Violation(PACKAGE_INVALID, message))
+        epub = files.get("book.epub")
+        if isinstance(epub, bytearray):
+            epub = bytes(epub)
+        if isinstance(epub, str):
+            epub = epub.encode("utf-8")
+        if isinstance(epub, bytes):
+            for message in chapter_consistency_errors(epub, script, ledger):
+                violations.append(Violation(PACKAGE_INVALID, message))
 
     pronunciations = parsed.get("pronunciations.json")
     if pronunciations is not None and isinstance(script, dict):

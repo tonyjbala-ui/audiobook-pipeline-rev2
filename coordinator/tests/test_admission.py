@@ -17,6 +17,7 @@ from coordinator.services.jobs import CONVERT_QUEUE
 OP = {"Authorization": "Bearer " + "operator-secret"}
 
 from package_contract import MANIFEST_VERSION, build_manifest
+from worker.prep.epub_builder import build_epub
 
 
 def _script():
@@ -58,7 +59,7 @@ def _ledger(total_pages=1):
         "source_file": "test.pdf",
         "total_pages": total_pages,
         "pages": entries,
-        "structure": [{"section": "ch1", "pages": list(range(1, total_pages + 1))}],
+        "structure": [{"section": "ch1", "title": "Chapter One", "pages": list(range(1, total_pages + 1))}],
         "created_at": "2026-12-06T00:00:00Z",
         "summary": {
             "total": total_pages,
@@ -72,7 +73,11 @@ def _ledger(total_pages=1):
 def write_package(pkg_dir, *, version=MANIFEST_VERSION, missing=(), tamper=None):
     """Write a valid high-profile package; the knobs create the failure modes."""
     files = {
-        "book.epub": b"PK\x03\x04 fake-epub",
+        "book.epub": build_epub(
+            "Test", "Test Author", "en",
+            [{"page": 1, "text": "This is the body text."}],
+            [{"number": 1, "title": "Chapter One", "section": "ch1", "pages": [1]}],
+        ),
         "script.json": json.dumps(_script()),
         "page-ledger.json": json.dumps(_ledger()),
         "cover.jpg": b"\xff\xd8\xff\xe0 fake-jpeg",
