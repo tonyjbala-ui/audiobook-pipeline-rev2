@@ -106,5 +106,27 @@ CREATE TABLE IF NOT EXISTS job_claims (
 
 CREATE INDEX IF NOT EXISTS job_claims_lease_idx ON job_claims (lease_expires_at);
 
+-- #180: append-only attempt history for worker attribution. One row per claim;
+-- rows survive claim rotation, retries, and completion. Durations are integer
+-- milliseconds (NULL until the worker reports them).
+-- outcome: claimed | in_progress | completed | failed | cancelled | abandoned
+CREATE TABLE IF NOT EXISTS job_attempts (
+    job_id uuid NOT NULL REFERENCES jobs (job_id) ON DELETE CASCADE,
+    attempt integer NOT NULL,
+    node_id text NOT NULL,
+    worker_id uuid NOT NULL,
+    worker_type text NOT NULL,
+    claimed_at timestamptz NOT NULL DEFAULT now(),
+    ended_at timestamptz,
+    outcome text NOT NULL DEFAULT 'claimed',
+    parse_ms integer CHECK (parse_ms IS NULL OR parse_ms >= 0),
+    analyze_ms integer CHECK (analyze_ms IS NULL OR analyze_ms >= 0),
+    convert_ms integer CHECK (convert_ms IS NULL OR convert_ms >= 0),
+    PRIMARY KEY (job_id, attempt)
+);
+
+CREATE INDEX IF NOT EXISTS job_attempts_worker_idx ON job_attempts (worker_id);
+
 INSERT INTO schema_version (version) VALUES (1) ON CONFLICT DO NOTHING;
 INSERT INTO schema_version (version) VALUES (2) ON CONFLICT DO NOTHING;
+INSERT INTO schema_version (version) VALUES (3) ON CONFLICT DO NOTHING;

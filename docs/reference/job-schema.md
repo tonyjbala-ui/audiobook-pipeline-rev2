@@ -207,9 +207,34 @@ On failure before max retries, the job returns to `submitted` and is requeued.
 
 For a convert job, `type` is `convert`, `status` is `complete`, `output_url` is set, and the `convert` object contains `worker_id`, `started_at`, `completed_at`, `voice_recipe`, and `performance_style`.
 
+## Attempt history (job_attempts)
+
+`job_claims` is mutable: it holds only the active lease and is overwritten or
+deleted. Worker history lives in the append-only `job_attempts` table
+(#180). One row is inserted per claim; rows are never deleted on claim
+rotation, retry, cancellation, or completion.
+
+| Column | Type | Description |
+|--------|------|-------------|
+| `job_id` | uuid | Job the attempt belongs to (FK to `jobs`, cascade on job delete) |
+| `attempt` | integer | 1-based attempt number for this job; with `job_id` forms the primary key |
+| `node_id` | text | Node that ran the worker |
+| `worker_id` | uuid | Worker container that claimed the attempt |
+| `worker_type` | text | `prep` or `tts` |
+| `claimed_at` | timestamptz | When the claim was granted |
+| `ended_at` | timestamptz | When the attempt reached a terminal outcome (`null` while open) |
+| `outcome` | text | `claimed`, `in_progress`, `completed`, `failed`, `cancelled`, or `abandoned` |
+| `parse_ms` | integer | Source parse + classify/normalize stage duration in milliseconds (prep) |
+| `analyze_ms` | integer | LLM analyze stage duration in milliseconds (prep) |
+| `convert_ms` | integer | Convert stage duration in milliseconds (tts) |
+
+Timing columns are nullable until the worker reports them via `/progress`,
+`/complete`, or `/fail` (see [Coordinator API](coordinator-api.md)). Read a
+job's full attempt history with `GET /jobs/{job_id}/attempts`.
+
 ## Progress reporting
 
-Workers report progress via `POST /jobs/{job_id}/progress`. Only valid when the job is `in_progress` (prep) or `converting` (convert).
+Workers report progress via `POST /jobs/{job_id}/progress`. Only valid when the job is `in_progress` (prep) or `converting` (convert). Workers may include `parse_ms`, `analyze_ms`, and `convert_ms` (integer milliseconds) to update the current attempt's stage timings; the coordinator stores them on `job_attempts` and excludes them from `jobs.progress`.
 
 ### Prep progress
 
@@ -219,7 +244,8 @@ Workers report progress via `POST /jobs/{job_id}/progress`. Only valid when the 
   "percent": 45,
   "current_page": 154,
   "total_pages": 342,
-  "message": "Processing chapter 5"
+  "message": "Processing chapter 5",
+  "parse_ms": 12000
 }
 ```
 

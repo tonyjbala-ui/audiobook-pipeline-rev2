@@ -41,6 +41,7 @@ from coordinator.services.jobs import (
     PREP_PROCESSING,
     PREP_QUEUE,
     clear_claim_artifacts,
+    close_open_attempts,
 )
 
 logger = logging.getLogger(__name__)
@@ -140,15 +141,40 @@ def _resolve(conn, redis_client, *, row, message, error, max_retries: int, stats
     job_id = row["job_id"]
     retry_count = (row["retry_count"] or 0) + 1
     is_convert = row["type"] == "convert" or row["status"] == "converting"
+    # #180: the abandoned attempt is closed, never deleted, so its worker stays
+    # attributed in the job's attempt history.
+    closed = close_open_attempts(conn, job_id, "abandoned")
+    identity = (
+        "node_id=%s worker_id=%s worker_type=%s attempt=%s"
+        % (
+            closed[-1]["node_id"],
+            closed[-1]["worker_id"],
+            closed[-1]["worker_type"],
+            closed[-1]["attempt"],
+        )
+        if closed
+        else "node_id=None worker_id=None worker_type=None attempt=None"
+    )
     if retry_count >= max_retries:
-        logger.warning("Job %s exceeded max retries (%d), dead-lettering", job_id, max_retries)
+        logger.warning(
+            "Job %s exceeded max retries (%d), dead-lettering %s",
+            job_id,
+            max_retries,
+            identity,
+        )
         _fail_row(conn, redis_client, row, retry_count, error, is_convert)
         stats["dead_lettered"] += 1
     else:
         message["retry_count"] = retry_count
         redis_client.rpush(CONVERT_QUEUE if is_convert else PREP_QUEUE, json.dumps(message))
         _reset_row(conn, job_id, retry_count, error)
-        logger.info("Job %s requeued after %s (attempt %d)", job_id, error, retry_count)
+        logger.info(
+            "Job %s requeued after %s (attempt %d) %s",
+            job_id,
+            error,
+            retry_count,
+            identity,
+        )
         stats["requeued"] += 1
 
 
@@ -253,6 +279,8 @@ def _claim_scan(conn, redis_client, max_retries: int, stats: dict, settings=None
         row = _load_row(conn, job_id)
         if row is None or row["status"] in TERMINAL:
             # Finished (or vanished) without cleaning up: just drop the claim.
+            # #180: close any open attempt row but never delete attempt history.
+            close_open_attempts(conn, job_id, "abandoned")
             conn.execute("DELETE FROM job_claims WHERE job_id = %s", (job_id,))
             stats["claims_rotated"] += 1
             continue
@@ -260,11 +288,20 @@ def _claim_scan(conn, redis_client, max_retries: int, stats: dict, settings=None
             # Already requeued by the Redis scan (or never started): the claim
             # is stale but the job is back in the pool. Drop the claim and
             # invalidate the worker without requeueing twice.
+            close_open_attempts(conn, job_id, "abandoned")
             conn.execute(
                 "UPDATE workers SET status = 'offline', current_job = NULL WHERE worker_id = %s",
                 (claim["worker_id"],),
             )
             conn.execute("DELETE FROM job_claims WHERE job_id = %s", (job_id,))
+            logger.info(
+                "Job %s stale claim dropped: node_id=%s worker_id=%s worker_type=%s attempt=%s",
+                job_id,
+                claim["node_id"],
+                claim["worker_id"],
+                claim["worker_type"],
+                claim["attempt"],
+            )
             stats["claims_rotated"] += 1
             continue
         # In flight: clean the Redis processing queue so the Redis scan does
@@ -277,7 +314,15 @@ def _claim_scan(conn, redis_client, max_retries: int, stats: dict, settings=None
             "UPDATE workers SET status = 'offline', current_job = NULL WHERE worker_id = %s",
             (claim["worker_id"],),
         )
-        logger.warning("Job %s claim lease expired, rotating claim and requeueing", job_id)
+        logger.warning(
+            "Job %s claim lease expired, rotating claim and requeueing: "
+            "node_id=%s worker_id=%s worker_type=%s attempt=%s",
+            job_id,
+            claim["node_id"],
+            claim["worker_id"],
+            claim["worker_type"],
+            claim["attempt"],
+        )
         _resolve(
             conn, redis_client,
             row=row, message=_message_from_row(row, settings),

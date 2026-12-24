@@ -102,6 +102,16 @@ def get_job(
     return job_service.get_job(conn, job_id)
 
 
+@router.get("/{job_id}/attempts")
+def list_job_attempts(
+    job_id: UUID,
+    _: Principal = Depends(require_scope(JOBS_READ)),
+    conn: Connection = Depends(get_conn),
+):
+    """#180: append-only per-job attempt history with worker attribution and stage timings."""
+    return job_service.list_job_attempts(conn, job_id)
+
+
 @router.post("/{job_id}/claim")
 def claim_job(
     job_id: UUID,

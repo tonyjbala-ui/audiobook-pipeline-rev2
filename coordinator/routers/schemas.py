@@ -90,6 +90,9 @@ class JobProgressIn(BaseModel):
     total_segments: int | None = None
     estimated_minutes_remaining: int | None = None
     message: str | None = None
+    parse_ms: int | None = Field(default=None, ge=0, description="#180: source parse stage duration in integer milliseconds for this attempt")
+    analyze_ms: int | None = Field(default=None, ge=0, description="#180: LLM analyze stage duration in integer milliseconds for this attempt")
+    convert_ms: int | None = Field(default=None, ge=0, description="#180: convert stage duration in integer milliseconds for this attempt")
     claim_token: str | None = None
 
 
@@ -112,6 +115,9 @@ class JobCompleteIn(BaseModel):
     voice_recipe: dict | None = None
     performance_style: str | None = None
     error: str | None = None
+    parse_ms: int | None = Field(default=None, ge=0, description="#180: source parse stage duration in integer milliseconds for this attempt")
+    analyze_ms: int | None = Field(default=None, ge=0, description="#180: LLM analyze stage duration in integer milliseconds for this attempt")
+    convert_ms: int | None = Field(default=None, ge=0, description="#180: convert stage duration in integer milliseconds for this attempt")
     claim_token: str | None = None
 
 

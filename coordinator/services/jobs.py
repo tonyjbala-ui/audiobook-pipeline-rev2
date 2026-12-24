@@ -238,6 +238,109 @@ def _load_job(conn: Connection, job_id) -> dict:
     return row
 
 
+_TIMING_COLUMNS = ("parse_ms", "analyze_ms", "convert_ms")
+
+
+def _timing_values(body: dict) -> dict:
+    """Stage durations present on a worker request (integer milliseconds)."""
+    return {col: int(body[col]) for col in _TIMING_COLUMNS if body.get(col) is not None}
+
+
+def _attempt_number(conn, job_id, claim: dict | None) -> int | None:
+    if claim is not None and claim.get("attempt") is not None:
+        return int(claim["attempt"])
+    result = conn.execute(
+        "SELECT attempt FROM job_attempts WHERE job_id = %s AND ended_at IS NULL "
+        "ORDER BY attempt DESC LIMIT 1",
+        (job_id,),
+    )
+    row = result.fetchone() if result is not None and hasattr(result, "fetchone") else None
+    return int(row["attempt"]) if row else None
+
+
+def _record_attempt_timings(conn, job_id, claim, body: dict) -> None:
+    timings = _timing_values(body)
+    if not timings:
+        return
+    attempt = _attempt_number(conn, job_id, claim)
+    if attempt is None:
+        return
+    assignments = ", ".join(f"{col} = COALESCE(%s, {col})" for col in timings)
+    conn.execute(
+        f"UPDATE job_attempts SET {assignments} "
+        "WHERE job_id = %s AND attempt = %s AND ended_at IS NULL",
+        [*timings.values(), job_id, attempt],
+    )
+
+
+def _finish_attempt(conn, job_id, claim, outcome: str, ended_at=None, body: dict | None = None) -> None:
+    attempt = _attempt_number(conn, job_id, claim)
+    if attempt is None:
+        return
+    timings = _timing_values(body or {})
+    assignments = ["ended_at = %s", "outcome = %s"]
+    args: list = [ended_at or utcnow(), outcome]
+    for col in _TIMING_COLUMNS:
+        if col in timings:
+            assignments.append(f"{col} = COALESCE(%s, {col})")
+            args.append(timings[col])
+    args.extend([job_id, attempt])
+    conn.execute(
+        f"UPDATE job_attempts SET {', '.join(assignments)} "
+        "WHERE job_id = %s AND attempt = %s AND ended_at IS NULL",
+        args,
+    )
+
+
+def close_open_attempts(conn, job_id, outcome: str, ended_at=None) -> list[dict]:
+    """Close still-open attempt rows for a job without deleting history (#180)."""
+    return conn.execute(
+        """
+        UPDATE job_attempts
+        SET ended_at = %s, outcome = %s
+        WHERE job_id = %s AND ended_at IS NULL
+        RETURNING attempt, node_id, worker_id, worker_type, outcome
+        """,
+        (ended_at or utcnow(), outcome, job_id),
+    ).fetchall()
+
+
+def _claim_identity(claim: dict | None) -> dict:
+    if claim is None:
+        return {"node_id": None, "worker_id": None, "worker_type": None, "attempt": None}
+    return {
+        "node_id": claim.get("node_id"),
+        "worker_id": str(claim["worker_id"]) if claim.get("worker_id") is not None else None,
+        "worker_type": claim.get("worker_type"),
+        "attempt": int(claim["attempt"]) if claim.get("attempt") is not None else None,
+    }
+
+
+def list_job_attempts(conn: Connection, job_id) -> dict:
+    """#180: every worker that touched a job, one entry per claim attempt."""
+    _load_job(conn, job_id)
+    rows = conn.execute(
+        "SELECT * FROM job_attempts WHERE job_id = %s ORDER BY attempt", (job_id,)
+    ).fetchall()
+    attempts = [
+        {
+            "job_id": str(row["job_id"]),
+            "attempt": row["attempt"],
+            "node_id": row["node_id"],
+            "worker_id": str(row["worker_id"]),
+            "worker_type": row["worker_type"],
+            "claimed_at": iso(row["claimed_at"]),
+            "ended_at": iso(row["ended_at"]) if row["ended_at"] is not None else None,
+            "outcome": row["outcome"],
+            "parse_ms": row["parse_ms"],
+            "analyze_ms": row["analyze_ms"],
+            "convert_ms": row["convert_ms"],
+        }
+        for row in rows
+    ]
+    return {"job_id": str(job_id), "attempts": attempts, "total": len(attempts)}
+
+
 def _require_artifact_owner(row: dict, principal: Principal) -> None:
     """Artifact reads are owner-scoped for agents; operators may read any job.
 
@@ -565,7 +668,17 @@ def claim_job(
     token = secrets.token_hex(32)
     now = utcnow()
     lease = now + timedelta(seconds=settings.claim_lease_seconds)
-    attempt = int(row["retry_count"] or 0) + 1
+    # #180: append-only attempt numbering. retry_count+1 keeps the historical
+    # meaning; max(job_attempts)+1 guarantees a fresh row when an expired
+    # claim is re-claimed without a retry bump.
+    latest = conn.execute(
+        "SELECT COALESCE(MAX(attempt), 0) AS n FROM job_attempts WHERE job_id = %s",
+        (job_id,),
+    ).fetchone()
+    attempt = max(int(row["retry_count"] or 0) + 1, int(latest["n"]) + 1)
+    # A re-claim after lease expiry (without a reaper pass) closes any still-open
+    # previous attempt as abandoned; the row itself is never deleted.
+    close_open_attempts(conn, job_id, "abandoned", now)
     conn.execute(
         """
         INSERT INTO job_claims (
@@ -594,6 +707,25 @@ def claim_job(
             now,
         ),
     )
+    # #180: one append-only row per claim, surviving retries and completion.
+    conn.execute(
+        """
+        INSERT INTO job_attempts (
+            job_id, attempt, node_id, worker_id, worker_type, claimed_at, outcome
+        )
+        VALUES (%s, %s, %s, %s, %s, %s, 'claimed')
+        """,
+        (job_id, attempt, node_id, worker["worker_id"], worker["worker_type"], now),
+    )
+    logger.info(
+        "Job %s claimed: attempt=%d node_id=%s worker_id=%s worker_type=%s lease_expires_at=%s",
+        job_id,
+        attempt,
+        node_id,
+        worker["worker_id"],
+        worker["worker_type"],
+        iso(lease),
+    )
     job = _public(row)
     if resolved is not None:
         # Authenticated node handoff: the only place endpoint credentials ride.
@@ -607,13 +739,37 @@ def claim_job(
 
 
 def report_progress(conn: Connection, job_id, body: dict, principal: Principal) -> dict:
-    _require_claim(conn, job_id, body, principal)
+    claim = _require_claim(conn, job_id, body, principal)
     row = _load_job(conn, job_id)
     if row["status"] not in ("in_progress", "converting"):
         raise ApiError(409, "invalid_state", "job is not in progress", {"status": row["status"]})
     now = utcnow()
-    # Never persist the claim token into the job row.
-    progress_data = {k: v for k, v in body.items() if k != "claim_token"}
+    # Never persist the claim token or stage-timing fields into the job row.
+    progress_data = {
+        k: v for k, v in body.items() if k != "claim_token" and k not in _TIMING_COLUMNS
+    }
+    previous_stage = (row["progress"] or {}).get("stage")
+    new_stage = progress_data.get("stage")
+    if new_stage and new_stage != previous_stage:
+        identity = _claim_identity(claim)
+        if identity["worker_id"] is None:
+            identity = {
+                "node_id": principal.node_id,
+                "worker_id": body.get("worker_id") or "operator",
+                "worker_type": row["type"] if row["type"] != "convert" else "tts",
+                "attempt": None,
+            }
+        logger.info(
+            "Job %s stage transition: stage=%s -> %s node_id=%s worker_id=%s worker_type=%s attempt=%s",
+            job_id,
+            previous_stage,
+            new_stage,
+            identity["node_id"],
+            identity["worker_id"],
+            identity["worker_type"],
+            identity["attempt"],
+        )
+    _record_attempt_timings(conn, job_id, claim, body)
     conn.execute(
         "UPDATE jobs SET progress = %s, updated_at = %s WHERE job_id = %s",
         (Json(progress_data), now, job_id),
@@ -650,6 +806,30 @@ def mark_in_progress(conn: Connection, job_id, body: dict, principal: Principal)
     conn.execute(
         f"UPDATE jobs SET status = %s, {phase} = %s, updated_at = %s WHERE job_id = %s",
         (new_status, Json(phase_data), now, job_id),
+    )
+    if claim is not None and claim.get("attempt") is not None:
+        conn.execute(
+            "UPDATE job_attempts SET outcome = 'in_progress' "
+            "WHERE job_id = %s AND attempt = %s AND ended_at IS NULL",
+            (job_id, int(claim["attempt"])),
+        )
+    identity = _claim_identity(claim)
+    if identity["worker_id"] is None:
+        identity = {
+            "node_id": principal.node_id,
+            "worker_id": worker_id,
+            "worker_type": row["type"] if row["type"] != "convert" else "tts",
+            "attempt": None,
+        }
+    logger.info(
+        "Job %s stage transition: stage=%s status=%s node_id=%s worker_id=%s worker_type=%s attempt=%s",
+        job_id,
+        stage,
+        new_status,
+        identity["node_id"],
+        identity["worker_id"],
+        identity["worker_type"],
+        identity["attempt"],
     )
     return {"status": "ok"}
 
@@ -861,6 +1041,25 @@ def complete_job(
                 result["convert_submit_error"] = error_info
     else:
         raise ApiError(409, "invalid_state", "job is not in progress", {"status": row["status"]})
+    _finish_attempt(conn, job_id, claim, "completed", now, body)
+    identity = _claim_identity(claim)
+    if identity["worker_id"] is None:
+        identity = {
+            "node_id": None,
+            "worker_id": worker_id,
+            "worker_type": row["type"] if row["type"] != "convert" else "tts",
+            "attempt": None,
+        }
+    logger.info(
+        "Job %s completed: status=%s node_id=%s worker_id=%s worker_type=%s attempt=%s timings=%s",
+        job_id,
+        result.get("status"),
+        identity["node_id"],
+        identity["worker_id"],
+        identity["worker_type"],
+        identity["attempt"],
+        _timing_values(body),
+    )
     return result
 
 
@@ -963,9 +1162,32 @@ def fail_job(
             "UPDATE jobs SET status = %s, error = %s, retry_count = %s, convert = %s, updated_at = %s WHERE job_id = %s",
             (new_status, error, retry_count, Json(phase_data), now, job_id),
         )
+    _finish_attempt(conn, job_id, claim, "failed", now, body)
+    identity = _claim_identity(claim)
+    if identity["worker_id"] is None:
+        identity = {
+            "node_id": None,
+            "worker_id": worker_id,
+            "worker_type": "tts" if is_convert else "prep",
+            "attempt": None,
+        }
+    log = logger.warning if new_status in ("failed", "convert_failed") else logger.info
+    log(
+        "Job %s failed: status=%s retry_count=%d error=%r node_id=%s worker_id=%s worker_type=%s attempt=%s timings=%s",
+        job_id,
+        new_status,
+        retry_count,
+        error,
+        identity["node_id"],
+        identity["worker_id"],
+        identity["worker_type"],
+        identity["attempt"],
+        _timing_values(body),
+    )
     # #145: the requeue above is the only one. Drop the worker's processing
     # entry, Redis claim hash and durable claim row so the reaper cannot see
     # this job as a stale claim and requeue it again (burning a second retry).
+    # #180: job_attempts rows are append-only and are NOT cleared here.
     clear_claim_artifacts(conn, redis_client, job_id)
     return {"job_id": str(job_id), "status": new_status, "retry_count": retry_count}
 
@@ -977,6 +1199,9 @@ def cancel_job(conn: Connection, job_id, redis_client: redis.Redis | None = None
         raise ApiError(409, "invalid_state", "job cannot be cancelled", {"status": row["status"]})
     now = utcnow()
     conn.execute("UPDATE jobs SET status = 'cancelled', updated_at = %s WHERE job_id = %s", (now, job_id))
+    # #180: close any open attempt but keep its history row.
+    close_open_attempts(conn, job_id, "cancelled", now)
+    logger.info("Job %s cancelled", job_id)
     # Set cancel flag so any worker processing this job stops promptly
     if redis_client is not None:
         redis_client.set(f"job:cancel:{job_id}", "1", ex=3600)

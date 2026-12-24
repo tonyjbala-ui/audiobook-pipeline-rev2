@@ -254,9 +254,36 @@ class PrepWorker:
         # #125 P5: the coordinator-issued claim token for the job currently
         # being processed; /start and /progress carry it.
         self._active_claim_token: str | None = None
+        # #180: per-attempt stage timings (integer milliseconds) reported to
+        # the coordinator and included in completion/failure logs.
+        self._active_attempt: int | None = None
+        self._attempt_timings: dict[str, int] = {}
+        self._stage_started: dict[str, float] = {}
+        self._last_reported_stage: str | None = None
 
     def _headers(self) -> dict:
         return {"Authorization": f"Bearer {self.api_key}"}
+
+    def _begin_stage(self, stage: str) -> None:
+        self._stage_started[stage] = time.monotonic()
+
+    def _end_stage(self, stage: str) -> int | None:
+        started = self._stage_started.pop(stage, None)
+        if started is None:
+            return None
+        elapsed_ms = max(0, int(round((time.monotonic() - started) * 1000)))
+        self._attempt_timings[stage] = elapsed_ms
+        return elapsed_ms
+
+    def _finish_open_stages(self) -> None:
+        for stage in list(self._stage_started):
+            self._end_stage(stage)
+
+    def _worker_identity_fields(self) -> str:
+        return (
+            f"node_id={self.node_id} worker_id={self.worker_id} "
+            f"worker_type=prep attempt={self._active_attempt}"
+        )
 
     def _fetch_recipe_catalog(self):
         """Fetch the coordinator-served voice manifest (#273/#303).
@@ -416,6 +443,11 @@ class PrepWorker:
         response.raise_for_status()
 
     def mark_in_progress(self, job_id: str) -> None:
+        logger.info(
+            "Job %s stage transition: stage=prep %s",
+            job_id,
+            self._worker_identity_fields(),
+        )
         response = self.http.post(
             f"{self.coordinator_url}/jobs/{job_id}/start",
             headers=self._headers(),
@@ -428,12 +460,26 @@ class PrepWorker:
         response.raise_for_status()
 
     def report_progress(self, job_id: str, progress: dict) -> None:
+        stage = progress.get("stage")
+        if stage and stage != self._last_reported_stage:
+            logger.info(
+                "Job %s stage transition: stage=%s %s",
+                job_id,
+                stage,
+                self._worker_identity_fields(),
+            )
+            self._last_reported_stage = stage
         try:
             response = self.http.post(
                 f"{self.coordinator_url}/jobs/{job_id}/progress",
                 headers=self._headers(),
                 # #125 P5: carry the coordinator-issued claim token.
-                json={**progress, "claim_token": self._active_claim_token},
+                # #180: include any stage timings recorded so far.
+                json={
+                    **progress,
+                    **self._attempt_timings,
+                    "claim_token": self._active_claim_token,
+                },
             )
             response.raise_for_status()
         except Exception as e:
@@ -484,7 +530,15 @@ class PrepWorker:
         job.update(claimed.get("job") or {})
         claim_token = claimed["claim_token"]
         job["_claim_token"] = claim_token
+        job["_attempt"] = claimed.get("attempt")
         self.redis.hset("job:claims", job_id, f"{time.time()}:{claim_token}")
+        logger.info(
+            "Job %s claimed: attempt=%s node_id=%s worker_id=%s worker_type=prep",
+            job_id,
+            claimed.get("attempt"),
+            self.node_id,
+            self.worker_id,
+        )
         return job
 
     def ack_job(self, job: dict) -> None:
@@ -506,7 +560,17 @@ class PrepWorker:
         input_format = job.get("input_format")
         input_url = job["input_url"]
 
-        logger.info("Processing job %s (%s)", job_id, input_format)
+        # #180: reset per-attempt timing state for this job.
+        self._active_attempt = job.get("_attempt")
+        self._attempt_timings = {}
+        self._stage_started = {}
+        self._last_reported_stage = None
+        logger.info(
+            "Processing job %s (%s) %s",
+            job_id,
+            input_format,
+            self._worker_identity_fields(),
+        )
         self._start_job_heartbeat(job_id)
         # #125 P5: /start and /progress carry the coordinator-issued claim
         # token obtained in claim_job.
@@ -514,6 +578,7 @@ class PrepWorker:
         try:
             return self._process_job_inner(job, job_id, input_format, input_url)
         finally:
+            self._finish_open_stages()
             self._stop_job_heartbeat()
             self._active_claim_token = None
 
@@ -535,6 +600,8 @@ class PrepWorker:
         logger.info("Downloaded %d bytes", len(data))
         self.check_cancelled(job_id)
         self.report_progress(job_id, {"stage": "parsing", "percent": 5})
+        # #180: parse stage = source parsing + classification/normalization.
+        self._begin_stage("parse_ms")
 
         cleanup_records: list[dict] = []
         declared_sites: list[dict] = []
@@ -819,6 +886,7 @@ class PrepWorker:
             raise ValueError(
                 f"Unsupported input_format: {input_format!r} (expected 'pdf', 'epub', or 'docx')"
             )
+        self._end_stage("parse_ms")
 
         self.check_cancelled(job_id)
         # classify_frontmatter + detect_chapters ran on raw line structure in
@@ -886,6 +954,8 @@ class PrepWorker:
 
         logger.info("Analyzing book...")
         self.report_progress(job_id, {"stage": "analysis", "percent": 80})
+        # #180: analyze stage = LLM analysis + optional chapter analysis.
+        self._begin_stage("analyze_ms")
         # #303: recommendations must come only from the coordinator-served
         # manifest; a broken/unavailable manifest fails the job by name.
         self._ensure_recipe_catalog()
@@ -911,6 +981,7 @@ class PrepWorker:
             except Exception as e:
                 logger.warning("Chapter analysis failed: %s", e)
         llm_analysis["chapters"] = chapter_analysis
+        self._end_stage("analyze_ms")
 
         logger.info("Building EPUB...")
         self.check_cancelled(job_id)
@@ -1063,7 +1134,7 @@ class PrepWorker:
         else:
             package_url = upload_package_dir(output_prefix, package_files)
 
-        self.http.post(
+        complete_response = self.http.post(
             f"{self.coordinator_url}/jobs/{job_id}/complete",
             headers=self._headers(),
             json={
@@ -1071,9 +1142,25 @@ class PrepWorker:
                 "total_pages": doc["total_pages"],
                 "kept_pages": ledger["summary"]["kept"],
                 "skipped_pages": ledger["summary"]["skipped"],
+                **self._attempt_timings,
                 "claim_token": job.get("_claim_token"),
             },
         )
+        complete_status = getattr(complete_response, "status_code", 200)
+        if complete_status >= 400:
+            logger.warning(
+                "Job %s completion rejected: HTTP %s %s",
+                job_id,
+                complete_status,
+                self._worker_identity_fields(),
+            )
+        else:
+            logger.info(
+                "Job %s completed: %s timings=%s",
+                job_id,
+                self._worker_identity_fields(),
+                dict(self._attempt_timings),
+            )
         # #196: OCR page checkpoints are resume state, not payload — the
         # package is published, so drop them. A failed attempt keeps them
         # for the retry.
@@ -1105,15 +1192,33 @@ class PrepWorker:
                 self.process_job(job)
                 self.ack_job(job)
             except JobCancelled as exc:
-                logger.info("Job %s cancelled, stopping", exc.job_id)
+                logger.info(
+                    "Job %s cancelled, stopping node_id=%s worker_id=%s worker_type=prep attempt=%s",
+                    exc.job_id,
+                    self.node_id,
+                    self.worker_id,
+                    job.get("_attempt"),
+                )
                 self.nack_job(job, "cancelled")
             except Exception as exc:
-                logger.error("Job %s failed: %s", job.get("job_id"), exc)
+                logger.error(
+                    "Job %s failed: node_id=%s worker_id=%s worker_type=prep attempt=%s error=%s timings=%s",
+                    job.get("job_id"),
+                    self.node_id,
+                    self.worker_id,
+                    job.get("_attempt"),
+                    exc,
+                    self._attempt_timings,
+                )
                 try:
                     self.http.post(
                         f"{self.coordinator_url}/jobs/{job['job_id']}/fail",
                         headers=self._headers(),
-                        json={"error": str(exc), "claim_token": job.get("_claim_token")},
+                        json={
+                            "error": str(exc),
+                            **self._attempt_timings,
+                            "claim_token": job.get("_claim_token"),
+                        },
                     )
                 except Exception:
                     pass

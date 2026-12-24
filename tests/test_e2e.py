@@ -263,6 +263,17 @@ def test_e2e_prep_job(e2e_app, clean_e2e, tmp_path):
     assert body["package_url"] is not None
     assert body["prep"]["total_pages"] == 2
 
+    # #180: the prep attempt is retained with worker attribution and timings.
+    attempts = e2e_app.get(f"/api/v1/jobs/{job_id}/attempts", headers=OP)
+    assert attempts.status_code == 200
+    history = attempts.json()["attempts"]
+    assert len(history) == 1
+    assert history[0]["worker_id"] == worker.worker_id
+    assert history[0]["worker_type"] == "prep"
+    assert history[0]["outcome"] == "completed"
+    assert history[0]["parse_ms"] is not None
+    assert history[0]["analyze_ms"] is not None
+
     # #126 D1: the manifest on disk is the contract manifest
     manifest = json.loads((package_dir / "manifest.json").read_text())
     assert manifest["version"] == MANIFEST_VERSION
@@ -444,3 +455,13 @@ def test_e2e_convert_job_with_stub_runner(e2e_app, clean_e2e, tmp_path):
     body = final.json()
     assert body["status"] == "complete"
     assert body["output_url"] is not None
+
+    # #180: the convert attempt is retained with worker attribution and timing.
+    attempts = e2e_app.get(f"/api/v1/jobs/{job_id}/attempts", headers=OP)
+    assert attempts.status_code == 200
+    history = attempts.json()["attempts"]
+    assert len(history) == 1
+    assert history[0]["worker_id"] == worker.worker_id
+    assert history[0]["worker_type"] == "tts"
+    assert history[0]["outcome"] == "completed"
+    assert history[0]["convert_ms"] is not None

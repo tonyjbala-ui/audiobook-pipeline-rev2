@@ -143,6 +143,8 @@ Redis lists are used as job queues:
 
 **Dead letter queue:** Jobs that fail 3+ times are moved to the `failed` queue with error details.
 
+**Attempt history:** Each claim inserts an append-only row in `job_attempts` (`job_id, attempt, node_id, worker_id, worker_type, claimed_at, ended_at, outcome`) with optional `parse_ms`, `analyze_ms`, and `convert_ms` stage timings. Rows survive retries, claim rotation, and completion. Operators and agents can read the history with `GET /jobs/{job_id}/attempts`, and claim/stage/retry/complete/fail logs carry `node_id`, `worker_id`, `worker_type`, and `attempt` (#180).
+
 ## Worker Registration
 
 A machine joins the fleet as a **node** before any container starts. The supervisor heartbeats the node. Containers still register as workers when they start. Node invite, probe, drain, and decommission are specified in [Commissioning](commissioning.md) and [ADR-005](../decisions/005-node-commissioning.md).

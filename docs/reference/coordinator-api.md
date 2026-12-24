@@ -266,6 +266,60 @@ Requires an **operator** key.
 
 For a convert job, `status` is `complete` and `output_url` is set when finished.
 
+### Get job attempt history
+
+```
+GET /jobs/{job_id}/attempts
+```
+
+Requires the `jobs:read` scope (operator or agent key). Returns every claim
+attempt for the job in ascending `attempt` order. Rows come from the
+append-only `job_attempts` table and are never deleted when `job_claims`
+rotates, retries, or completes the job (#180).
+
+**Response `200`:**
+
+```json
+{
+  "job_id": "uuid",
+  "attempts": [
+    {
+      "job_id": "uuid",
+      "attempt": 1,
+      "node_id": "prep-1",
+      "worker_id": "uuid-a",
+      "worker_type": "prep",
+      "claimed_at": "2026-11-17T10:00:00Z",
+      "ended_at": "2026-11-17T10:02:00Z",
+      "outcome": "failed",
+      "parse_ms": 12000,
+      "analyze_ms": 8000,
+      "convert_ms": null
+    },
+    {
+      "job_id": "uuid",
+      "attempt": 2,
+      "node_id": "prep-1",
+      "worker_id": "uuid-b",
+      "worker_type": "prep",
+      "claimed_at": "2026-11-17T10:02:05Z",
+      "ended_at": "2026-11-17T10:08:00Z",
+      "outcome": "completed",
+      "parse_ms": 11000,
+      "analyze_ms": 7500,
+      "convert_ms": null
+    }
+  ],
+  "total": 2
+}
+```
+
+`outcome` is one of `claimed`, `in_progress`, `completed`, `failed`,
+`cancelled`, or `abandoned` (claim lease expired/rotated). `parse_ms`,
+`analyze_ms`, and `convert_ms` are integer milliseconds and stay `null`
+until the worker reports them on `/progress`, `/complete`, or `/fail`. An
+unknown job returns `404 job_not_found`.
+
 ### List jobs
 
 ```
@@ -700,9 +754,14 @@ Requires a **node** key. Only valid when the job is `in_progress` (prep) or `con
   "percent": 45,
   "current_page": 154,
   "total_pages": 342,
-  "message": "Processing chapter 5"
+  "message": "Processing chapter 5",
+  "parse_ms": 12000
 }
 ```
+
+The optional `parse_ms`, `analyze_ms`, and `convert_ms` fields (non-negative
+integers, milliseconds) update the current attempt's stage timings (#180).
+They are stripped from the job's `progress` object.
 
 **Response (200):**
 
@@ -718,7 +777,7 @@ Requires a **node** key. Only valid when the job is `in_progress` (prep) or `con
 POST /jobs/{job_id}/complete
 ```
 
-Requires a **node** key (or operator). Prep jobs send `package_url` and page counts. Convert jobs send `output_url`.
+Requires a **node** key (or operator). Prep jobs send `package_url` and page counts. Convert jobs send `output_url`. Both may include optional `parse_ms`, `analyze_ms`, and `convert_ms` integer-millisecond stage timings for this attempt (#180).
 
 **Prep request:**
 
@@ -727,7 +786,9 @@ Requires a **node** key (or operator). Prep jobs send `package_url` and page cou
   "package_url": "file:///var/lib/audiobook/packages/{job_id}/",
   "total_pages": 342,
   "kept_pages": 318,
-  "skipped_pages": 24
+  "skipped_pages": 24,
+  "parse_ms": 11000,
+  "analyze_ms": 7500
 }
 ```
 
@@ -735,7 +796,8 @@ Requires a **node** key (or operator). Prep jobs send `package_url` and page cou
 
 ```json
 {
-  "output_url": "file:///var/lib/audiobook/audio/{job_id}/"
+  "output_url": "file:///var/lib/audiobook/audio/{job_id}/",
+  "convert_ms": 600000
 }
 ```
 
@@ -760,9 +822,13 @@ Requires a **node** key (or operator). The coordinator retries up to `job.max_re
 
 ```json
 {
-  "error": "PDF parsing failed: invalid file"
+  "error": "PDF parsing failed: invalid file",
+  "parse_ms": 2000
 }
 ```
+
+Optional `parse_ms`, `analyze_ms`, and `convert_ms` timings are recorded on
+the failed attempt before it is closed (#180). The attempt row is retained.
 
 **Response (200):**
 

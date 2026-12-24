@@ -212,9 +212,31 @@ class TTSWorker:
         self._heartbeat_interval = int(settings.get("heartbeat_interval_seconds", 30))
         self._raw_queue_payloads: dict[str, str] = {}
         self._foreign_pin_logged_job_id: str | None = None
+        # #180: per-attempt stage timing (integer milliseconds) and identity.
+        self._active_claim_token: str | None = None
+        self._active_attempt: int | None = None
+        self._attempt_timings: dict[str, int] = {}
+        self._convert_started: float | None = None
 
     def _headers(self) -> dict:
         return {"Authorization": f"Bearer {self.api_key}"}
+
+    def _worker_identity_fields(self) -> str:
+        return (
+            f"node_id={self.node_id} worker_id={self.worker_id} "
+            f"worker_type=tts attempt={self._active_attempt}"
+        )
+
+    def _begin_convert_stage(self) -> None:
+        self._convert_started = time.monotonic()
+
+    def _end_convert_stage(self) -> int | None:
+        if self._convert_started is None:
+            return self._attempt_timings.get("convert_ms")
+        elapsed_ms = max(0, int(round((time.monotonic() - self._convert_started) * 1000)))
+        self._attempt_timings["convert_ms"] = elapsed_ms
+        self._convert_started = None
+        return elapsed_ms
 
     def _presign(self, job: dict, objects: list[dict]) -> dict[str, str]:
         """Runtime-only per-object URLs from the claim-bound coordinator endpoint."""
@@ -399,6 +421,23 @@ class TTSWorker:
         )
         response.raise_for_status()
 
+    def mark_in_progress(self, job_id: str, claim_token: str | None = None) -> None:
+        logger.info(
+            "Job %s stage transition: stage=convert %s",
+            job_id,
+            self._worker_identity_fields(),
+        )
+        response = self.http.post(
+            f"{self.coordinator_url}/jobs/{job_id}/start",
+            headers=self._headers(),
+            json={
+                "worker_id": self.worker_id,
+                "stage": "convert",
+                "claim_token": claim_token or self._active_claim_token,
+            },
+        )
+        response.raise_for_status()
+
     def claim_job(self, timeout: int = 30) -> dict | None:
         result = self.redis.blmove(
             "convert:pending", "convert:processing",
@@ -464,7 +503,15 @@ class TTSWorker:
         job.update(claimed.get("job") or {})
         claim_token = claimed["claim_token"]
         job["_claim_token"] = claim_token
+        job["_attempt"] = claimed.get("attempt")
         self.redis.hset("job:claims", job_id, f"{time.time()}:{claim_token}")
+        logger.info(
+            "Job %s claimed: attempt=%s node_id=%s worker_id=%s worker_type=tts",
+            job_id,
+            claimed.get("attempt"),
+            self.node_id,
+            self.worker_id,
+        )
         return job
 
     def ack_job(self, job: dict) -> None:
@@ -483,11 +530,23 @@ class TTSWorker:
 
     def process_job(self, job: dict) -> dict:
         job_id = job["job_id"]
+        # #180: reset per-attempt timing state for this job.
+        self._active_attempt = job.get("_attempt")
+        self._active_claim_token = job.get("_claim_token")
+        self._attempt_timings = {}
+        logger.info(
+            "Processing job %s (%s)",
+            job_id,
+            self._worker_identity_fields(),
+        )
+        self._begin_convert_stage()
         self._start_job_heartbeat(job_id)
         try:
             return self._process_job_inner(job, job_id)
         finally:
+            self._end_convert_stage()
             self._stop_job_heartbeat()
+            self._active_claim_token = None
 
     def _process_job_inner(self, job: dict, job_id: str) -> dict:
         # #303: the coordinator resolved the recipe and endpoint at claim
@@ -508,6 +567,7 @@ class TTSWorker:
             raise RuntimeError(
                 f"resolved api recipe '{resolved.get('name')}' has no endpoint details"
             )
+        self.mark_in_progress(job_id, job.get("_claim_token"))
 
         import pathlib
         import shutil
@@ -640,11 +700,31 @@ class TTSWorker:
             # <storage_root>/tmp/, never a broken bind path.
             shutil.rmtree(job_root, ignore_errors=True)
 
-        self.http.post(
+        self._end_convert_stage()
+        complete_response = self.http.post(
             f"{self.coordinator_url}/jobs/{job_id}/complete",
             headers=self._headers(),
-            json={"output_url": output_url, "claim_token": job.get("_claim_token")},
+            json={
+                "output_url": output_url,
+                **self._attempt_timings,
+                "claim_token": job.get("_claim_token"),
+            },
         )
+        complete_status = getattr(complete_response, "status_code", 200)
+        if complete_status >= 400:
+            logger.warning(
+                "Job %s completion rejected: HTTP %s %s",
+                job_id,
+                complete_status,
+                self._worker_identity_fields(),
+            )
+        else:
+            logger.info(
+                "Job %s completed: %s timings=%s",
+                job_id,
+                self._worker_identity_fields(),
+                dict(self._attempt_timings),
+            )
         # #196: the job is complete, so its resume state is spent. The local
         # copy is removed here; the s3:// copy is pruned coordinator-side
         # when it records the completion (workers hold no delete rights).
@@ -677,15 +757,34 @@ class TTSWorker:
             except JobCancelled as exc:
                 # Cancelled job: drop the claim, do not post /fail — the
                 # coordinator already flipped the row to cancelled (#102).
-                logger.info("Job %s cancelled; stopping the worker on this job", exc.job_id)
+                logger.info(
+                    "Job %s cancelled; stopping the worker on this job "
+                    "node_id=%s worker_id=%s worker_type=tts attempt=%s",
+                    exc.job_id,
+                    self.node_id,
+                    self.worker_id,
+                    job.get("_attempt"),
+                )
                 self.nack_job(job, "cancelled")
             except Exception as exc:
-                logger.error("Job %s failed: %s", job.get("job_id"), exc)
+                logger.error(
+                    "Job %s failed: node_id=%s worker_id=%s worker_type=tts attempt=%s error=%s timings=%s",
+                    job.get("job_id"),
+                    self.node_id,
+                    self.worker_id,
+                    job.get("_attempt"),
+                    exc,
+                    self._attempt_timings,
+                )
                 try:
                     self.http.post(
                         f"{self.coordinator_url}/jobs/{job['job_id']}/fail",
                         headers=self._headers(),
-                        json={"error": str(exc), "claim_token": job.get("_claim_token")},
+                        json={
+                            "error": str(exc),
+                            **self._attempt_timings,
+                            "claim_token": job.get("_claim_token"),
+                        },
                     )
                 except Exception:
                     pass

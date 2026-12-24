@@ -831,6 +831,45 @@
         }
       }
     },
+    "/api/v1/jobs/{job_id}/attempts": {
+      "get": {
+        "summary": "List Job Attempts",
+        "description": "#180: append-only per-job attempt history with worker attribution and stage timings.",
+        "operationId": "list_job_attempts_api_v1_jobs__job_id__attempts_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/jobs/{job_id}/claim": {
       "post": {
         "summary": "Claim Job",
@@ -1632,6 +1671,45 @@
             ],
             "title": "Error"
           },
+          "parse_ms": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parse Ms",
+            "description": "#180: source parse stage duration in integer milliseconds for this attempt"
+          },
+          "analyze_ms": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Analyze Ms",
+            "description": "#180: LLM analyze stage duration in integer milliseconds for this attempt"
+          },
+          "convert_ms": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Convert Ms",
+            "description": "#180: convert stage duration in integer milliseconds for this attempt"
+          },
           "claim_token": {
             "anyOf": [
               {
@@ -1751,6 +1829,45 @@
               }
             ],
             "title": "Message"
+          },
+          "parse_ms": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parse Ms",
+            "description": "#180: source parse stage duration in integer milliseconds for this attempt"
+          },
+          "analyze_ms": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Analyze Ms",
+            "description": "#180: LLM analyze stage duration in integer milliseconds for this attempt"
+          },
+          "convert_ms": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Convert Ms",
+            "description": "#180: convert stage duration in integer milliseconds for this attempt"
           },
           "claim_token": {
             "anyOf": [
