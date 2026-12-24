@@ -22,63 +22,96 @@ The page ledger is the **page parity guarantee**. It accounts for every page in 
       "page": 1,
       "action": "kept",
       "reason": "title page",
-      "section": "frontmatter"
+      "section": "frontmatter-title",
+      "narrated": false
     },
     {
       "page": 2,
       "action": "kept",
       "reason": "copyright",
-      "section": "frontmatter"
+      "section": "frontmatter-copyright",
+      "narrated": false
     },
     {
       "page": 3,
       "action": "skipped",
       "reason": "blank",
-      "section": "frontmatter"
+      "section": "unassigned",
+      "narrated": false
     },
     {
       "page": 4,
       "action": "skipped",
       "reason": "illustration only",
-      "section": "frontmatter"
+      "section": "unassigned",
+      "narrated": false
     },
     {
       "page": 5,
       "action": "kept",
       "reason": "table of contents",
-      "section": "frontmatter"
+      "section": "frontmatter-toc",
+      "narrated": false
     },
     {
       "page": 6,
       "action": "kept",
-      "reason": "body text",
-      "section": "chapter-1"
+      "reason": "chapter heading",
+      "section": "chapter-1",
+      "narrated": true
     },
     {
       "page": 7,
       "action": "kept",
       "reason": "body text",
-      "section": "chapter-1"
+      "section": "chapter-1",
+      "narrated": true
     },
     {
       "page": 8,
       "action": "kept",
       "reason": "chapter heading",
-      "section": "chapter-2"
+      "section": "chapter-2",
+      "narrated": true
     },
     ...
     {
-      "page": 342,
-      "action": "skipped",
+      "page": 340,
+      "action": "kept",
+      "reason": "index",
+      "section": "backmatter-index",
+      "narrated": false
+    },
+    {
+      "page": 341,
+      "action": "kept",
       "reason": "publisher ad",
-      "section": "backmatter"
+      "section": "backmatter-publisher-ad",
+      "narrated": false
+    },
+    {
+      "page": 342,
+      "action": "kept",
+      "reason": "colophon",
+      "section": "backmatter-colophon",
+      "narrated": false
     }
   ],
   "structure": [
     {
-      "section": "frontmatter",
-      "title": "Front Matter",
-      "pages": [1, 2, 3, 4, 5]
+      "section": "frontmatter-title",
+      "title": "Title Page",
+      "pages": [1]
+    },
+    {
+      "section": "frontmatter-copyright",
+      "title": "Copyright",
+      "pages": [2]
+    },
+    {
+      "section": "frontmatter-toc",
+      "title": "Table Of Contents",
+      "pages": [5]
     },
     {
       "section": "chapter-1",
@@ -94,9 +127,24 @@ The page ledger is the **page parity guarantee**. It accounts for every page in 
     },
     ...
     {
-      "section": "backmatter",
-      "title": "Back Matter",
-      "pages": [340, 341, 342]
+      "section": "backmatter-index",
+      "title": "Index",
+      "pages": [340]
+    },
+    {
+      "section": "backmatter-publisher-ad",
+      "title": "Publisher Ad",
+      "pages": [341]
+    },
+    {
+      "section": "backmatter-colophon",
+      "title": "Colophon",
+      "pages": [342]
+    },
+    {
+      "section": "unassigned",
+      "title": "Unassigned",
+      "pages": [3, 4]
     }
   ],
   "summary": {
@@ -105,9 +153,8 @@ The page ledger is the **page parity guarantee**. It accounts for every page in 
     "skipped": 24,
     "skipped_breakdown": {
       "blank": 8,
-      "illustration": 5,
-      "frontmatter": 6,
-      "backmatter": 5
+      "illustration only": 5,
+      "scan-junk": 11
     }
   },
   "created_at": "2026-11-17T10:00:00Z"
@@ -128,45 +175,61 @@ EPUBs don't have pages, so the ledger accounts for **items** (XHTML files, image
       "item": "OEBPS/title.xhtml",
       "action": "kept",
       "reason": "title page",
-      "section": "frontmatter"
+      "section": "frontmatter-title",
+      "narrated": false
     },
     {
       "item": "OEBPS/copyright.xhtml",
       "action": "kept",
       "reason": "copyright",
-      "section": "frontmatter"
+      "section": "frontmatter-copyright",
+      "narrated": false
     },
     {
       "item": "OEBPS/toc.xhtml",
-      "action": "skipped",
-      "reason": "navigation only",
-      "section": "frontmatter"
+      "action": "kept",
+      "reason": "table of contents",
+      "section": "frontmatter-toc",
+      "narrated": false
     },
     {
       "item": "OEBPS/chapter-001.xhtml",
       "action": "kept",
       "reason": "body text",
-      "section": "chapter-1"
+      "section": "chapter-1",
+      "narrated": true
     },
     {
       "item": "OEBPS/chapter-002.xhtml",
       "action": "kept",
       "reason": "body text",
-      "section": "chapter-2"
+      "section": "chapter-2",
+      "narrated": true
     },
     {
-      "item": "OEBPS/images/castle.png",
+      "item": "OEBPS/images/castle.xhtml",
       "action": "skipped",
-      "reason": "illustration",
-      "section": "chapter-3"
+      "reason": "illustration only",
+      "section": "chapter-3",
+      "narrated": false
     },
     ...
   ],
   "structure": [
     {
-      "section": "frontmatter",
-      "title": "Front Matter",
-      "items": ["OEBPS/title.xhtml", "OEBPS/copyright.xhtml", "OEBPS/toc.xhtml"]
+      "section": "frontmatter-title",
+      "title": "Title Page",
+      "items": ["OEBPS/title.xhtml"]
+    },
+    {
+      "section": "frontmatter-copyright",
+      "title": "Copyright",
+      "items": ["OEBPS/copyright.xhtml"]
+    },
+    {
+      "section": "frontmatter-toc",
+      "title": "Table Of Contents",
+      "items": ["OEBPS/toc.xhtml"]
     },
     {
       "section": "chapter-1",
@@ -181,9 +244,8 @@ EPUBs don't have pages, so the ledger accounts for **items** (XHTML files, image
     "kept": 38,
     "skipped": 7,
     "skipped_breakdown": {
-      "navigation": 1,
-      "illustration": 3,
-      "backmatter": 3
+      "blank": 2,
+      "illustration only": 5
     }
   },
   "created_at": "2026-11-17T10:00:00Z"
@@ -199,7 +261,7 @@ EPUBs don't have pages, so the ledger accounts for **items** (XHTML files, image
 | `page` or `item` | int/string | Yes | Page number (PDF) or item path (EPUB) |
 | `action` | string | Yes | `kept` or `skipped` |
 | `reason` | string | Yes | Human-readable explanation |
-| `section` | string | Yes | Section ID (e.g., `frontmatter`, `chapter-1`, `backmatter`) |
+| `section` | string | Yes | Section ID (e.g., `frontmatter-title`, `chapter-1`, `section-preface`, `backmatter-index`) |
 | `narrated` | boolean | No | Whether the page/item is included in `script.json` (prep emits this on every entry; issue #257) |
 | `note` | string | No | Additional context (optional) |
 
@@ -216,7 +278,10 @@ bibliography, etc.) are `action: kept` with `narrated: false`: they ship as
 proper EPUB sections but are omitted from `script.json`. Spoken frontmatter
 such as dedication and epigraph is both kept and narrated.
 
-### Reason Values (Common)
+### Reason Values
+
+This is the complete set of `reason` strings emitted by prep classification
+and frontmatter labeling.
 
 | Reason | Description |
 |--------|-------------|
@@ -224,76 +289,89 @@ such as dedication and epigraph is both kept and narrated.
 | `copyright` | Legal/copyright information |
 | `dedication` | Dedication page |
 | `table of contents` | TOC |
-| `preface` | Author's preface |
-| `foreword` | Foreword by another author |
-| `introduction` | Introduction |
+| `epigraph` | Epigraph page (quote with attribution) |
 | `body text` | Main narrative content |
 | `chapter heading` | Chapter title/number |
-| `section heading` | Section title |
-| `blank` | Empty page |
-| `illustration` | Image-only page |
-| `diagram` | Technical diagram |
-| `table` | Data table |
-| `footnote` | Footnote content |
-| `endnote` | Endnote content |
-| `sidebar` | Sidebar/aside content |
+| `backmatter` | Backmatter heading detected by the page classifier |
 | `acknowledgments` | Author's acknowledgments |
 | `bibliography` | References/bibliography |
 | `index` | Index pages |
 | `glossary` | Glossary |
-| `publisher ad` | Advertising content |
+| `about the author` | About the author/narrator page |
 | `colophon` | Production information |
-| `scanner artifact` | Scanner noise/garbage |
-| `duplicate` | Duplicate of another page |
+| `publisher ad` | Advertising content |
+| `blank` | Empty page |
+| `illustration only` | Image-only page |
+| `scan-junk` | Leading scan/library utility page, skipped before frontmatter detection |
+| `frontmatter` | Fallback label for an unrecognized frontmatter/backmatter section |
 
 ### Section Values
 
+Sections use the granular frontmatter/backmatter labels emitted by
+`worker/prep/frontmatter.py`, detected chapter names from
+`worker/prep/pdf_parser.py`, and `unassigned` from `worker/prep/page_ledger.py`.
+
 | Section | Description |
 |---------|-------------|
-| `frontmatter` | Title, copyright, TOC, dedication, preface, etc. |
-| `chapter-N` | Numbered chapters (N = chapter number) |
-| `part-N` | Parts/volumes |
-| `appendix-N` | Appendices |
-| `backmatter` | Index, bibliography, glossary, ads, etc. |
-| `unassigned` | Could not be determined (flagged for review) |
+| `frontmatter-title` | Title page |
+| `frontmatter-copyright` | Copyright page |
+| `frontmatter-toc` | Table of contents |
+| `frontmatter-dedication` | Dedication (spoken frontmatter) |
+| `frontmatter-epigraph` | Epigraph (spoken frontmatter) |
+| `backmatter-index` | Index |
+| `backmatter-bibliography` | Bibliography/references |
+| `backmatter-glossary` | Glossary |
+| `backmatter-acknowledgments` | Acknowledgments |
+| `backmatter-about-author` | About the author/narrator |
+| `backmatter-colophon` | Colophon |
+| `backmatter-publisher-ad` | Publisher advertisements / also-by pages |
+| `chapter-N` | Numbered chapters (N = detected chapter number) |
+| `section-{slug}` | Unnumbered named sections from their printed label (for example `section-preface`, `section-introduction`, `section-part-ii`, `section-appendix-a`) |
+| `unassigned` | Pages outside every detected section (for example leading scan-junk pages or gaps before the first chapter) |
 
 ## Validation Rules
 
 A page ledger is valid if and only if:
 
-1. **Completeness**: `len(pages)` equals `total_pages` (PDF) or `total_items` (EPUB)
-2. **No gaps**: Pages/items are numbered/sequenced with no gaps or duplicates
+1. **Completeness**: `len(pages)` equals `total_pages` (PDF) or `len(items)` equals `total_items` (EPUB)
+2. **No gaps**: PDF pages form one contiguous run with no gaps or duplicates (a mid-book range starting after page 1 is valid)
 3. **Actions valid**: Every entry has `action` of `kept` or `skipped`
 4. **Reasons present**: Every entry has a non-empty `reason`
 5. **Sections present**: Every entry has a non-empty `section`
-6. **Structure matches**: The `structure` array's page/item lists match the individual entries
-7. **Summary accurate**: `summary.kept + summary.skipped == summary.total`
+6. **Structure matches**: The `structure` array agrees with the individual entries:
+   - every structure item's `pages` (PDF) or `items` (EPUB) list exists and every listed page/item is in the entries;
+   - each listed page/item appears under the same `section` as its entry, appears in only one structure item, and is not duplicated;
+   - every entry appears in `structure` under its entry's section (no missing section, page, or item);
+   - wrong section labels, missing sections, wrong page ranges/counts, and out-of-range pages or unknown items fail validation.
+7. **Summary accurate**: `summary.kept` and `summary.skipped` match the actual entry counts, and if `narrated` is present on an entry it is a boolean.
 
 ## Validation Code (Reference)
 
 ```python
 def validate_page_ledger(ledger, source_page_count):
     errors = []
-    
+
     if ledger["source_format"] == "pdf":
-        entries = ledger["pages"]
+        entries = ledger.get("pages", [])
         entry_key = "page"
         expected_count = source_page_count
     else:
-        entries = ledger["items"]
+        entries = ledger.get("items", [])
         entry_key = "item"
-        expected_count = ledger["total_items"]
-    
+        expected_count = ledger.get("total_items", len(entries))
+
     # 1. Completeness
     if len(entries) != expected_count:
         errors.append(f"Expected {expected_count} entries, got {len(entries)}")
-    
+
     # 2. No gaps (PDF only)
     if ledger["source_format"] == "pdf":
         page_numbers = [e["page"] for e in entries]
-        if sorted(page_numbers) != list(range(1, expected_count + 1)):
-            errors.append("Page numbers have gaps or duplicates")
-    
+        if page_numbers:
+            first = min(page_numbers)
+            if sorted(page_numbers) != list(range(first, first + expected_count)):
+                errors.append("Page numbers have gaps or duplicates")
+
     # 3-5. Field validation
     for e in entries:
         if e["action"] not in ("kept", "skipped"):
@@ -302,14 +380,20 @@ def validate_page_ledger(ledger, source_page_count):
             errors.append(f"Missing reason for {entry_key} {e[entry_key]}")
         if not e.get("section"):
             errors.append(f"Missing section for {entry_key} {e[entry_key]}")
-    
+        if "narrated" in e and not isinstance(e["narrated"], bool):
+            errors.append(f"Invalid narrated flag for {entry_key} {e[entry_key]}")
+
+    # 6. Structure matches (see _validate_structure)
+    errors.extend(_validate_structure(entries, entry_key, ledger))
+
     # 7. Summary accuracy
+    summary = ledger.get("summary", {})
     kept = sum(1 for e in entries if e["action"] == "kept")
     skipped = sum(1 for e in entries if e["action"] == "skipped")
-    if ledger["summary"]["kept"] != kept:
-        errors.append(f"Summary kept ({ledger['summary']['kept']}) != actual ({kept})")
-    if ledger["summary"]["skipped"] != skipped:
-        errors.append(f"Summary skipped ({ledger['summary']['skipped']}) != actual ({skipped})")
-    
+    if summary.get("kept") != kept:
+        errors.append(f"Summary kept ({summary.get('kept')}) != actual ({kept})")
+    if summary.get("skipped") != skipped:
+        errors.append(f"Summary skipped ({summary.get('skipped')}) != actual ({skipped})")
+
     return errors
 ```

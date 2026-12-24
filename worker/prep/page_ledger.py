@@ -111,17 +111,32 @@ def _build_structure(
     pages: list[dict],
     item_mode: bool = False,
 ) -> list[dict]:
-    """Build the structure array including frontmatter/backmatter sections."""
+    """Build the structure array including frontmatter/backmatter sections.
+
+    Every page is assigned the same section as its ledger entry: a
+    frontmatter/backmatter label takes precedence over chapter assignment,
+    and pages outside every section are grouped under ``unassigned``. This
+    keeps ``structure`` consistent with the individual entries (issue #258).
+    """
     structure = []
 
     # Chapters carry page numbers (ints), not page dicts; map page -> item
     # once so both frontmatter and chapter sections can resolve items.
     item_by_page = {p["page"]: p.get("item", f"page-{p['page']}") for p in pages}
+    section_by_page = {
+        p["page"]: (
+            fm_sections[p["page"]]
+            if p["page"] in fm_sections
+            else _find_section(chapters, p["page"])
+        )
+        for p in pages
+    }
 
     # Add frontmatter sections (in page order)
     fm_by_section: dict[str, list[int]] = {}
     for page_num, section in sorted(fm_sections.items()):
-        fm_by_section.setdefault(section, []).append(page_num)
+        if page_num in item_by_page:
+            fm_by_section.setdefault(section, []).append(page_num)
 
     for section, page_nums in fm_by_section.items():
         entry: dict = {
@@ -129,22 +144,44 @@ def _build_structure(
             "title": fm.get_frontmatter_reason(section).title(),
         }
         if item_mode:
-            entry["items"] = [item_by_page[n] for n in page_nums if n in item_by_page]
+            entry["items"] = [item_by_page[n] for n in page_nums]
         else:
             entry["pages"] = page_nums
         structure.append(entry)
 
-    # Add chapter sections
+    # Add chapter sections. A page whose entry section is frontmatter (or an
+    # earlier chapter) must not also appear under this chapter's structure
+    # item, or the structure array contradicts the individual entries.
     for ch in chapters:
-        entry: dict = {
+        page_nums = [
+            n
+            for n in dict.fromkeys(ch["pages"])
+            if section_by_page.get(n) == ch["section"]
+        ]
+        if not page_nums:
+            continue
+        entry = {
             "section": ch["section"],
             "number": ch["number"],
             "title": ch["title"],
         }
         if item_mode:
-            entry["items"] = [item_by_page[n] for n in ch["pages"] if n in item_by_page]
+            entry["items"] = [item_by_page[n] for n in page_nums]
         else:
-            entry["pages"] = ch["pages"]
+            entry["pages"] = page_nums
+        structure.append(entry)
+
+    # Pages outside every section still need a structure item so the
+    # structure array accounts for every entry (issue #258).
+    unassigned = [
+        p["page"] for p in pages if section_by_page[p["page"]] == "unassigned"
+    ]
+    if unassigned:
+        entry = {"section": "unassigned", "title": "Unassigned"}
+        if item_mode:
+            entry["items"] = [item_by_page[n] for n in unassigned]
+        else:
+            entry["pages"] = unassigned
         structure.append(entry)
 
     return structure
@@ -155,6 +192,67 @@ def _find_section(chapters: list[dict], page_num: int) -> str:
         if ch["start_page"] <= page_num <= ch["end_page"]:
             return ch["section"]
     return "unassigned"
+
+
+def _validate_structure(entries: list[dict], entry_key: str, ledger: dict) -> list[str]:
+    """Check the structure array against the individual ledger entries."""
+    errors: list[str] = []
+    structure = ledger.get("structure")
+    if not isinstance(structure, list):
+        return [f"Missing or invalid structure array for {ledger.get('source_format')} ledger"]
+
+    list_key = "pages" if ledger.get("source_format") == "pdf" else "items"
+    entries_by_key = {e.get(entry_key): e for e in entries}
+    seen: dict = {}
+
+    for index, item in enumerate(structure):
+        if not isinstance(item, dict):
+            errors.append(f"Structure item {index} is not an object")
+            continue
+        section = item.get("section")
+        if not section:
+            errors.append(f"Structure item {index} missing section")
+            section_label = f"#{index}"
+        else:
+            section_label = str(section)
+        listed = item.get(list_key)
+        if not isinstance(listed, list):
+            errors.append(f"Structure section {section_label} missing {list_key} list")
+            continue
+        if not listed:
+            errors.append(f"Structure section {section_label} has empty {list_key} list")
+        for key in listed:
+            if key in seen:
+                if seen[key] == section:
+                    errors.append(
+                        f"Structure section {section_label} lists {entry_key} {key} more than once"
+                    )
+                else:
+                    errors.append(
+                        f"Structure lists {entry_key} {key} in both {seen[key]} and {section_label}"
+                    )
+                continue
+            seen[key] = section
+            entry = entries_by_key.get(key)
+            if entry is None:
+                errors.append(
+                    f"Structure section {section_label} references unknown {entry_key} {key}"
+                )
+                continue
+            if entry.get("section") != section:
+                errors.append(
+                    f"Structure section {section_label} lists {entry_key} {key} "
+                    f"whose entry section is {entry.get('section')}"
+                )
+
+    for entry in entries:
+        key = entry.get(entry_key)
+        if key not in seen:
+            errors.append(
+                f"Entry {entry_key} {key} (section {entry.get('section')}) is missing from structure"
+            )
+
+    return errors
 
 
 def validate_page_ledger(ledger: dict, source_count: int) -> list[str]:
@@ -194,6 +292,8 @@ def validate_page_ledger(ledger: dict, source_count: int) -> list[str]:
             errors.append(f"Missing section for {entry_key} {e[entry_key]}")
         if "narrated" in e and not isinstance(e["narrated"], bool):
             errors.append(f"Invalid narrated flag for {entry_key} {e[entry_key]}")
+
+    errors.extend(_validate_structure(entries, entry_key, ledger))
 
     summary = ledger.get("summary", {})
     kept = sum(1 for e in entries if e["action"] == "kept")

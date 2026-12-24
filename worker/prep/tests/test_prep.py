@@ -219,7 +219,7 @@ def test_validate_page_ledger_catches_gaps():
             {"page": 1, "action": "kept", "reason": "body", "section": "chapter-1"},
             {"page": 3, "action": "kept", "reason": "body", "section": "chapter-1"},
         ],
-        "structure": [],
+        "structure": [{"section": "chapter-1", "pages": [1, 3]}],
         "summary": {"total": 2, "kept": 2, "skipped": 0, "skipped_breakdown": {}},
     }
     errors = validate_page_ledger(ledger, 3)
@@ -235,7 +235,7 @@ def _range_ledger(pages):
             {"page": p, "action": "kept", "reason": "body text", "section": "chapter-1"}
             for p in pages
         ],
-        "structure": [],
+        "structure": [{"section": "chapter-1", "pages": list(dict.fromkeys(pages))}],
         "summary": {"total": len(pages), "kept": len(pages), "skipped": 0, "skipped_breakdown": {}},
     }
 
