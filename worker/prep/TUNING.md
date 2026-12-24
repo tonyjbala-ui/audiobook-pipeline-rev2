@@ -42,8 +42,8 @@ Only the keys you include are overridden; the rest use the host defaults.
 | `pitch_min_pt` | float | 6.0 | Minimum line spacing (points) considered valid for paragraph geometry. Lower values catch tighter type; raise to ignore noise. |
 | `pitch_max_pt` | float | 40.0 | Maximum line spacing (points) considered valid. Raise for large type or spaced-out layouts. |
 | `mid_sentence_min_words` | int | 6 | Minimum words in a paragraph before a mid-sentence break is auto-joined to the next paragraph. Shorter fragments are treated as headings/labels. Raise to be more conservative about joins. |
-| `running_min_units` | int | 3 | Minimum number of pages a line must appear on (in the same position) to be classified as a running header. Raise to avoid false positives on short books. |
-| `running_max_words` | int | 12 | Maximum words in a line to be considered a running header candidate. Raise for longer book titles in headers. |
+| `running_header_min_pages` | int | 3 | Minimum number of pages a line must appear on (in the same position) to be classified as a running header. Raise to avoid false positives on short books. |
+| `running_header_max_words` | int | 12 | Maximum words in a line to be considered a running header candidate. Raise for longer book titles in headers. |
 | `header_title_similarity` | float | 0.9 | Minimum similarity (0-1) between a header line and the book title for it to be recognized as a running header. Lower to catch headers with extra text (e.g., "BOOK TITLE — Chapter 3"); raise to avoid false matches. |
 
 ## Host-level config
@@ -57,12 +57,15 @@ normalization:
   pitch_min_pt: 6.0
   pitch_max_pt: 40.0
   mid_sentence_min_words: 6
-  running_min_units: 3
-  running_max_words: 12
+  running_header_min_pages: 3
+  running_header_max_words: 12
   header_title_similarity: 0.9
 ```
 
 After editing, restart the prep worker container for changes to take effect.
+
+Only keys already known to the settings dataclass are applied; unknown keys
+are silently ignored (`worker/prep/normalization_settings.py:84-87`).
 
 ## Tuning workflow
 

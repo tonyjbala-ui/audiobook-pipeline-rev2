@@ -4,7 +4,7 @@ How a coordinator host and a worker node are installed, checked, and removed.
 
 This follows [ADR-003](../decisions/003-jit-workers.md) and [ADR-005](../decisions/005-node-commissioning.md). The supervisor is the process that stays up. Worker containers come and go. Commissioning enrolls the machine, not a container.
 
-`audiobookctl` in `cli/` installs the coordinator and the supervisor. Prep and TTS workers are not implemented yet.
+`audiobookctl` in `cli/` installs the coordinator and the supervisor. The prep and TTS workers are implemented in `worker/prep/` and `worker/tts/`; the supervisor JIT-starts their containers when a queue has depth.
 
 ## Two hosts
 
@@ -243,8 +243,8 @@ Change the password, restart Redis, update the coordinator env, restart the coor
 ## Decommission a node
 
 1. `POST /nodes/{node_id}/drain` with the operator key.
-2. Supervisor heartbeats start returning `drain`. It stops launching containers. Containers already in a job finish that job. They do not `BRPOP` another one.
-3. Wait until `GET /workers?node_id={node_id}` shows no online workers, or until the operator decides the grace period is over. Default grace is 60 minutes from the drain call. Past that, the supervisor sends `SIGTERM` to its worker containers, waits 60 seconds, then `SIGKILL`.
+2. Supervisor heartbeats start returning `drain`. It stops launching containers. Containers already in a job finish that job. They do not claim another one.
+3. Wait until `GET /workers?node_id={node_id}` shows no online workers, or until the operator decides the grace period is over. Default grace is 60 minutes from the drain call (coordinator `drain_grace_seconds`). A container the supervisor stops goes `SIGTERM` then `SIGKILL` after 30 seconds (`supervisor/docker_manager.py:106-110`).
 4. `DELETE /nodes/{node_id}`. State becomes `decommissioned`. Key hashes are cleared. Later heartbeats return 401. A `pending` invite that never started can be deleted without a drain. A `commissioned` node cannot. Drain it, or wait until a missed heartbeat moves it to `offline`.
 5. On the machine: `systemctl disable --now audiobook-supervisor`, delete `/etc/audiobook/node.env` and `/etc/audiobook/node_id`, and remove the node's address from the Redis firewall.
 6. Remove Docker images and the model directory only if the machine is leaving for good. A later recommission is a new invite with the same or a new `node_id`. `decommissioned` ids can be invited again. The new invite mints a new key and sets state back to `pending`.

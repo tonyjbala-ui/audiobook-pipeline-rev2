@@ -27,20 +27,20 @@ Voice recipes live in this repo under `recipe/`, one directory per recipe, each 
 
 ### Prep Worker (CPU)
 
-- Ingests PDF or EPUB files
+- Ingests PDF, EPUB, or DOCX files
 - Produces a "book package": clean EPUB + narrator script + page ledger + cover art + metadata + LLM analysis
 - Validates page parity before completing
 - Uploads book package to S3 storage
 
 **Cover art handling:**
 1. Extract from source (PDF/EPUB)
-2. Search the internet (by title + author)
-3. Flag for generation (if not found)
+2. Search the internet (Open Library, by title + author)
+3. Generate a placeholder and record `cover.source="placeholder"` if nothing is found
 
 **Metadata extraction:**
-1. Extract from PDF/EPUB metadata (PyMuPDF `doc.metadata`, XMP stream)
+1. Extract from PDF/EPUB metadata (PyMuPDF `doc.metadata`)
 2. Extract ISBN from first 10-15 pages, look up metadata via isbnlib (Google Books, Open Library)
-3. First-page layout analysis (largest font = title, subsequent text = author)
+3. First-page layout analysis (title from the largest line height when ABBYY word boxes exist; otherwise a lines-around-"BY" heuristic)
 4. Internet search by title + author (if extraction fails)
 
 **LLM analysis:**
@@ -49,10 +49,10 @@ Voice recipes live in this repo under `recipe/`, one directory per recipe, each 
 - At least three narration style recommendations
 - Suggested voice recipes matching the book's content
 
-**Tech stack:** Python, PyMuPDF (PDF parsing), Calibre (EPUB manipulation), isbnlib, LLM, Redis client
+**Tech stack:** Python, PyMuPDF (PDF parsing), built-in stdlib EPUB/DOCX parsing, isbnlib, LLM, Redis client
 
-**Input formats:** PDF, EPUB
-**Output:** Book package (EPUB + script.json + page-ledger.json + cover.jpg + metadata.json + llm-analysis.json + cleanup-log.json + fidelity-report.json + ocr-quality.json)
+**Input formats:** PDF, EPUB, DOCX
+**Output:** Book package (EPUB + script.json + page-ledger.json + cover.jpg + metadata.json + llm-analysis.json + cleanup-log.json + fidelity-report.json + ocr-quality.json + abbyy-quality.json when ABBYY OCR is used + manifest.json)
 
 ### TTS Worker (GPU)
 
@@ -98,13 +98,13 @@ Voice recipes live in this repo under `recipe/`, one directory per recipe, each 
 ```
 Phase 1: Prep
 1. User submits job
-   POST /jobs {input_pdf: "s3://...", type: "prep"}
+   POST /jobs {type: "prep", input_url: "s3://...", metadata: {...}}
    
-2. Coordinator creates job record, enqueues to "prep"
+2. Coordinator creates job record, enqueues to "prep:pending"
    
-3. Prep worker claims job from "prep" queue
+3. Prep worker claims job from "prep:pending" queue
    - Downloads input from S3
-   - Processes (PDF/EPUB → book package)
+   - Processes (PDF/EPUB/DOCX → book package)
    - Extracts cover art, metadata, LLM analysis
    - Validates page parity
    - Uploads book package to S3
@@ -112,11 +112,11 @@ Phase 1: Prep
 
 Phase 2: Audio
 4. User submits Phase 2 job
-   POST /jobs {book_package_id: "uuid", voice_recipe: {...}, performance_style: "noir-mystery", type: "convert"}
+   POST /jobs {type: "convert", prep_job_id: "...", voice_recipe: {...}, performance_style: "noir-mystery"}
    
-5. Coordinator validates performance style against recipe, enqueues to "convert"
+5. Coordinator validates performance style against recipe, enqueues to "convert:pending"
    
-6. TTS worker claims job from "convert" queue
+6. TTS worker claims job from "convert:pending" queue
    - Downloads book package from S3
    - Pulls voice recipe Docker image
    - Runs: LLM annotation → TTS generation → mastering → packaging
@@ -133,13 +133,13 @@ Redis lists are used as job queues:
 
 | Queue | Purpose | Consumers |
 |-------|---------|-----------|
-| `prep` | PDF/EPUB ingestion jobs | CPU prep workers |
-| `convert` | TTS conversion jobs | GPU TTS workers |
+| `prep:pending` | PDF/EPUB/DOCX ingestion jobs | CPU prep workers |
+| `convert:pending` | TTS conversion jobs | GPU TTS workers (or GPU-less API nodes) |
 | `failed` | Jobs that exceeded retry limit | Manual inspection |
 
-**Job claiming:** Workers use `BRPOP` (blocking pop) with a 30-second timeout. This provides near-real-time job dispatch without polling overhead.
+**Job claiming:** Workers use `BLMOVE` (blocking pop from `<type>:pending` into `<type>:processing`) with a 10-second run-loop timeout. This provides near-real-time job dispatch without polling overhead.
 
-**Visibility timeout:** When a worker claims a job, it's moved to a `processing:{worker_id}` list. If the worker doesn't acknowledge completion within the timeout (configurable, default 1 hour), the job is returned to the main queue.
+**Visibility timeout:** When a worker claims a job, it's moved to the shared `prep:processing` (or `convert:processing`) list under a claim lease renewed by worker heartbeats. If the lease expires (default visibility timeout 2700 seconds, 45 minutes; `coordinator/main.py:72`), the reaper returns the job to the pending queue.
 
 **Dead letter queue:** Jobs that fail 3+ times are moved to the `failed` queue with error details.
 
@@ -197,7 +197,7 @@ POST /workers/register
 }
 ```
 
-The supervisor sends those `working_hours`, and the node row keeps them. A worker registration may repeat the block, but the coordinator does not let the container change the node's hours or queues.
+The supervisor sends those `working_hours`, and the node row keeps them. A worker registration may repeat the block, but the coordinator does not let the container change the node's hours or queues. Capabilities are a free-form dict the coordinator accepts but does not store (`coordinator/services/workers.py:27-70`); the prep worker registers only `llm_slots`.
 
 Workers send heartbeats every 30 seconds. The supervisor does the same for the node. If the coordinator receives no worker heartbeat for 2 minutes, that container is marked offline and its in-progress jobs are returned to the queue. A missed supervisor heartbeat marks the node offline and leaves the node record in place.
 
@@ -205,9 +205,9 @@ Workers send heartbeats every 30 seconds. The supervisor does the same for the n
 
 ```
 s3://audiobook-pipeline/
-├── inputs/
+├── submissions/
 │   └── {job_id}/
-│       └── source.pdf (or source.epub)
+│       └── (the submitted source object, named by its input_url)
 ├── packages/
 │   └── {job_id}/
 │       ├── book.epub
@@ -219,6 +219,7 @@ s3://audiobook-pipeline/
 │       ├── cleanup-log.json
 │       ├── fidelity-report.json
 │       ├── ocr-quality.json
+│       ├── abbyy-quality.json (when ABBYY OCR is used)
 │       └── manifest.json
 ├── audio/
 │   └── {job_id}/
@@ -233,15 +234,16 @@ s3://audiobook-pipeline/
 │       │   └── retail-sample.mp3
 │       ├── metadata.json
 │       └── qc-report.json
-└── logs/
-    └── {job_id}/
-        └── worker.log
 ```
+
+Presign containment allows only these three trees
+(`coordinator/services/storage.py:29-38`); there is no `inputs/` or `logs/`
+tree, and a presign for one is rejected 403.
 
 ## Scaling
 
 - **Add a prep node:** Commission a CPU machine with the supervisor. The node record is durable. Containers register only while they run. Steps are in [Commissioning](commissioning.md).
-- **Add a TTS node:** Same procedure on a GPU machine. `convert` stays off `effective_queues` unless the hardware report includes a GPU.
+- **Add a TTS node:** Same procedure on a GPU machine, or on a GPU-less node when the coordinator has a live TTS endpoint for the API recipes (#303). `convert` stays off `effective_queues` unless the hardware report includes a GPU or an endpoint model is available.
 - **Scale the coordinator:** The coordinator is stateless (state is in PostgreSQL + Redis). Run multiple instances behind a load balancer if needed.
 
 ## Failure Modes
@@ -258,5 +260,5 @@ s3://audiobook-pipeline/
 
 - Coordinator and supervisor traffic uses HTTPS. HTTP is only for a single-host dev stand bound to localhost.
 - Two API key classes, operator and per-node. See [ADR-005](../decisions/005-node-commissioning.md). Signed tokens are not part of v1.
-- Redis requires a password, and the port accepts connections only from the coordinator host and commissioned nodes. A node API key does not gate `BRPOP`.
-- S3 credentials are injected by the supervisor when it starts a container. They are not baked into the worker image.
+- Redis requires a password, and the port accepts connections only from the coordinator host and commissioned nodes. A node API key does not gate queue pops (`BLMOVE`).
+- Workers never hold S3 credentials: every transfer uses a claim-bound presigned URL minted by the coordinator. No `S3_*` variables are injected into worker containers, and credentials are not baked into the worker image.
