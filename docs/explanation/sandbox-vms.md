@@ -45,6 +45,18 @@ role, expiry, and later any role-specific settings. Repo code and secrets are
 not baked into the image; agents clone or copy code and install task
 dependencies inside the VM.
 
+Docker builds on lease VMs need the golden image's IPv6 bridge setting (#300).
+`sandbox-net` gives lease VMs an IPv6 route to the internet but no IPv4 route,
+and Docker's default bridge is IPv4-only, so `RUN pip install` inside
+`docker build` could not reach PyPI and `install.sh` image builds failed. The
+base golden image therefore writes `/etc/docker/daemon.json` with IPv6 enabled
+on the default bridge (`fixed-cidr-v6: fd00:dead:beef::/64`, `ip6tables: true`),
+and Docker NAT66s container traffic to the VM's IPv6 address. The golden image smoke check
+confirms the bridge has an IPv6 subnet, that a default-bridge container reaches
+PyPI, and that a default
+`docker build` with a `pip install` step exits 0; see the smoke check in
+[`sandbox/README.md`](../../sandbox/README.md).
+
 ## Shared S3 storage
 
 A separate persistent VM, `sandbox-storage`, provides a MinIO-backed S3

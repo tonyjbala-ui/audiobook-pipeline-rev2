@@ -73,9 +73,44 @@ recipes from the served manifest.
 GET /recipes
 ```
 
-Readable by operator, agent, or node keys. Returns the enabled recipes and
-their supported voices/styles; endpoint-backed recipes appear only while their
-model is live.
+Readable by any authenticated key: operator, agent, or node. The coordinator
+owns the recipe catalog, loaded from the human-authored `recipe/` directory;
+workers fetch this manifest and never bake their own copy (#273).
+
+**Response `200`:**
+
+```json
+{
+  "recipes": [
+    {
+      "name": "openai-tts",
+      "version": "…",
+      "image": "…",
+      "narrator": "…",
+      "voice": "alloy",
+      "voices": ["alloy"],
+      "styles": [{"name": "neutral", "description": "…"}],
+      "model": "…",
+      "engine": "api",
+      "min_hardware": {"gpu": false, "vram_gb": 0, "ram_gb": 0, "disk_gb": 0}
+    }
+  ]
+}
+```
+
+| Field | Description |
+| --- | --- |
+| `name`, `version`, `image` | Recipe identity and the recipe container image the worker runs. |
+| `narrator`, `voice`, `voices` | Default narrator and voice, and the supported voice list. Endpoint-backed recipes add the voices reported by their live endpoint. |
+| `styles` | Supported performance styles, each with a `name` and `description`. |
+| `model`, `engine` | Model the recipe targets and its engine; endpoint-backed recipes report `engine: "api"`. |
+| `min_hardware` | Hardware floor (`gpu`, `vram_gb`, `ram_gb`, `disk_gb`) used by the claim-time GPU/VRAM gate (#305). |
+
+Only enabled recipes are returned: an endpoint-backed recipe appears only
+while its endpoint model is available, and a failed endpoint refresh removes
+its recipes from the manifest. Endpoint credentials never appear in the
+response. The payload is built by
+`package_contract.recipe_catalog.manifest_from_catalog`.
 
 ## Jobs
 

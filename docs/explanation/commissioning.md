@@ -103,7 +103,7 @@ Supervisor heartbeat response:
 1. Install Docker Engine. `audiobookctl` installs `docker-ce`. Do not install database packages or a certificate client on the host.
 2. Run coordinator install. It writes `/etc/audiobook/coordinator.env` and copies the compose project to `/opt/audiobook/coordinator`. The unit runs `docker compose -f /opt/audiobook/coordinator/docker-compose.dev.yml up -d`.
 3. That compose project runs Redis, PostgreSQL, and the coordinator. The coordinator creates tables on startup, including `nodes`. The database user and database name come from the compose file.
-4. Create bucket `audiobook-pipeline` on the configured S3 endpoint. MinIO is fine for the dev stand.
+4. Create bucket `audiobook-pipeline` on the operator-provided external S3 endpoint. The product stack does not deploy storage; provision the store out of band (see [S3 provisioning](../how-to/s3-provisioning.md)).
 5. Open the coordinator port to operators. The dev stand publishes Redis on `127.0.0.1` only. Public TLS is an operator proxy in front of port 8000.
 
 `config/coordinator.yaml` today lists `${API_KEY_1}` and `${API_KEY_2}` as if every key were static config. Implementation replaces that list with operator keys only. Node keys go in the `nodes` table, per ADR-005.
@@ -217,7 +217,7 @@ Use one machine when developing the coordinator and one prep worker.
 2. HTTP coordinator URL `http://127.0.0.1:8000/api/v1` is allowed in this layout only.
 3. Invite a node `dev-prep` with queue `prep` and `working_hours.enabled: false`.
 4. Run the supervisor on the same host. Point Redis at `127.0.0.1`.
-5. Accept with a prep probe, then one real prep job using a local MinIO bucket.
+5. Accept with a prep probe, then one real prep job using the configured external S3 bucket.
 
 TTS on the dev stand is the same pattern plus the GPU check. Skip it when the machine has no GPU. Do not pretend `effective_queues` contains `convert`.
 

@@ -37,7 +37,7 @@ that matter to provisioning:
 | Provider | S3-API compatible | Endpoint style | Notes for the pipeline |
 | --- | --- | --- | --- |
 | AWS S3 | Yes (native) | Virtual-hosted (`<bucket>.s3.<region>.amazonaws.com`) | Set the real bucket region; the config literal `us-east-1` (`config/coordinator.yaml:28`) is wrong for any other region. |
-| MinIO | Yes (self-hosted S3-compatible) | Path-style typical (`http://<host>:9000/<bucket>`) | Reference implementation in the code comments (`worker/common/storage_backend.py:5`). Must be provisioned by the operator — the product stack's bundled `minio`/`minio-init` services are slated for removal (#177 requirement 2) and are a known contradiction while present (`deploy/docker-compose.dev.yml:24-48`). |
+| MinIO | Yes (self-hosted S3-compatible) | Path-style typical (`http://<host>:9000/<bucket>`) | Reference implementation in the code comments (`worker/common/storage_backend.py:5`). Must be provisioned by the operator — the product stack ships no bundled `minio`/`minio-init` services; they were removed with #236 (#177 requirement 2). |
 | Cloudflare R2 | Yes (S3-compatible API) | Provider-issued endpoint (`https://<account_id>.r2.cloudflarestorage.com`) | R2 has no region concept in the S3 sense; supply the provider's endpoint and a region value the client accepts. No egress fees — good for artifact download. |
 | Backblaze B2 | Yes (S3-compatible API) | Provider-issued endpoint (`https://s3.<region>.backblazeb2.com`) | B2 buckets are region-scoped at creation; use the B2 S3-compatible endpoint, not the native B2 API. |
 
@@ -275,9 +275,9 @@ so these manual checks are the only proof the dependency works:
    anything else needs the YAML edit and a worker-side check.
 6. **Letting the product create the bucket.** Asking the pipeline (or its
    compose stack) to stand up MinIO inlines the backend the #177 contract
-   says stays external. Provision the store out of band; the bundled
-   `minio`/`minio-init` services are a known defect to be removed, not a
-   pattern to copy.
+   says stays external. Provision the store out of band; the product stack
+   no longer ships bundled `minio`/`minio-init` services (removed with
+   #236), and standing one up is not a pattern to copy.
 7. **Static S3 configuration on workers.** Any `S3_*` value in `node.env` —
    endpoint, bucket, or keys — is dead configuration that no worker code
    path consumes (`worker/common/storage.py:36-39`,
