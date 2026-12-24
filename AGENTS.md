@@ -26,6 +26,8 @@ Full suite:
 
 Coordinator tests use a real Postgres and Redis; `clean_db` truncates tables and flushes Redis. Point them only at isolated test services, never a live deployment. Run the tests relevant to the change and report the command and result.
 
+Prep tests (`worker/prep/tests`) depend on `tesseract-ocr`, `poppler-utils`, the word-list dictionaries (`wamerican-large`, `wngerman`, `wspanish`), and `worker/prep/requirements.txt`, which live in `deploy/worker-prep.Dockerfile` rather than on the bare host OS. Run them inside the `audiobook-worker-prep:local` container (see `.opencode/skills/audiobook-sandbox/SKILL.md`), not by installing prep packages onto the VM host.
+
 ## Hard rails
 
 - Worktree-only: `git worktree add .worktrees/<topic> -b <topic> origin/main`; never edit the shared primary checkout. After PRs merge, sync it with `git merge --ff-only origin/main` before new sessions; agents and skills load from the session directory, so a stale checkout hides `vm-manager` and sandbox skills. Commit on the branch, push the branch, open a PR against `main`.

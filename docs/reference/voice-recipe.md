@@ -166,8 +166,6 @@ packaging:
 # Quality control
 qc:
   reference_hash: "sha256:abc123..."
-  test_sentence: "The quick brown fox jumps over the lazy dog."
-  max_distortion: 0.05
   acx_compliant: true       # Run full ACX spec check before accepting
 
 # Docker image (pre-built, versioned)

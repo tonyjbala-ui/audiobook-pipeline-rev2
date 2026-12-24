@@ -60,6 +60,21 @@ Inside a VM:
 Run tests inside the VM, not on the shared host. Use isolated test Postgres and
 Redis services inside the VM, never a live deployment.
 
+### Running `worker/prep/tests` (containerized dependencies)
+
+`worker/prep` dependencies (`tesseract-ocr`, `poppler-utils`, the word-list
+dictionaries `wamerican-large`, `wngerman`, `wspanish`, and
+`worker/prep/requirements.txt`) belong inside `deploy/worker-prep.Dockerfile`,
+not on the bare VM host. Do not `apt install` or `pip install` prep runtime
+dependencies onto the host OS; run `worker/prep/tests` inside the
+`audiobook-worker-prep:local` container instead:
+
+```bash
+docker build -t audiobook-worker-prep:local -f deploy/worker-prep.Dockerfile .
+docker run --rm -v "$PWD:/opt/audiobook" audiobook-worker-prep:local \
+  sh -c 'pip install -q pytest && python3 -m pytest worker/prep/tests -q'
+```
+
 ## Official install path
 
 Most issue work verifies with pytest inside the pair, as above. A change that
