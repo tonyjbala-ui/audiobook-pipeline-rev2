@@ -383,4 +383,12 @@ def validate_script(script: dict, ledger: dict) -> list[str]:
             f"metadata.total_segments ({script.get('metadata', {}).get('total_segments')}) != actual ({total})"
         )
 
+    # Issue #316: the package contract's cross-reference invariant — every
+    # kept narrated page referenced by a segment or chapter range, and every
+    # ref resolving to the ledger — enforced here so a coverage gap fails
+    # the job before the LLM analysis and EPUB generation run.
+    from package_contract.contract import cross_reference_errors
+
+    errors.extend(cross_reference_errors(script, ledger))
+
     return errors

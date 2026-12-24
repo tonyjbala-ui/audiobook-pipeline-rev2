@@ -303,6 +303,7 @@ and frontmatter labeling.
 | `blank` | Empty page |
 | `illustration only` | Image-only page |
 | `scan-junk` | Leading scan/library utility page, skipped before frontmatter detection |
+| `unclassified-frontmatter` | Short pre-TOC leaf that both the deterministic frontmatter rules and the optional LLM fallback left unclassified; skipped instead of left as an orphaned kept page (issue #316) |
 | `frontmatter` | Fallback label for an unrecognized frontmatter/backmatter section |
 
 ### Section Values
@@ -344,6 +345,32 @@ A page ledger is valid if and only if:
    - every entry appears in `structure` under its entry's section (no missing section, page, or item);
    - wrong section labels, missing sections, wrong page ranges/counts, and out-of-range pages or unknown items fail validation.
 7. **Summary accurate**: `summary.kept` and `summary.skipped` match the actual entry counts, and if `narrated` is present on an entry it is a boolean.
+
+## Frontmatter Fallback Record (PDF)
+
+For PDF sources, an optional top-level `frontmatter_fallback` object appears
+on the ledger when the pre-TOC fallback (issue #316) classified or skipped
+any page. It records the decisions that deterministic rules alone did not
+make, so missed classifications stay visible:
+
+```json
+{
+  "frontmatter_fallback": {
+    "llm_reclassified": {"3": "frontmatter-epigraph"},
+    "skipped_unclassified": [4]
+  }
+}
+```
+
+- `llm_reclassified`: pages (between the title page and the first contents
+  page) that an optional LLM call classified into a frontmatter section; for
+  spoken sections (`dedication`, `epigraph`) the page text is the LLM's clean
+  reading.
+- `skipped_unclassified`: short pre-TOC leaves still unclassified after both
+  passes, recorded as `action: skipped` with `reason:
+  unclassified-frontmatter` instead of being left as orphaned kept pages.
+  The key is absent when the fallback decided nothing. The same record is
+  carried in `manifest.statistics.frontmatter_fallback`.
 
 ## Validation Code (Reference)
 

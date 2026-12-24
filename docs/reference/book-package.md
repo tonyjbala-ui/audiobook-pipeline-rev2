@@ -77,6 +77,10 @@ top-level `cover.jpg`.
     "total_segments": 1250,
     "total_chapters": 12,
     "word_count": 85000,
+    "frontmatter_fallback": {
+      "llm_reclassified": {},
+      "skipped_unclassified": [3]
+    },
     "cleanup_fidelity": {
       "changes_kept": 14,
       "changes_reverted": 3,
@@ -108,6 +112,9 @@ top-level `cover.jpg`.
   `manifest.json`. `abbyy_quality` / `abbyy-quality.json` appears only when
   ABBYY quality data or an ABBYY run was present.
 - `statistics` carries the fields above plus `cleanup_fidelity` counters.
+  `frontmatter_fallback` records the pre-TOC fallback decisions of the prep
+  run (`llm_reclassified`, `skipped_unclassified`; empty when nothing fired —
+  see [Page Ledger](page-ledger.md)).
   The estimated duration is not in the manifest; read
   `metadata.estimated_duration_minutes` from `script.json`.
 - `validation` records the prep-side flags actually computed before

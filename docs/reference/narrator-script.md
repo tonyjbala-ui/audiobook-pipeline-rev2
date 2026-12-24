@@ -216,4 +216,7 @@ These are added by the **voice recipe** at the TTS stage. The script is the raw 
 6. Segment IDs are sequential (`seg-001`, `seg-002`, ...)
 7. Every kept **narrated** page in the page ledger is referenced by a script
    segment or chapter range; kept non-narrated pages are verified in the page
-   ledger and EPUB and are not required in `script.json`
+   ledger and EPUB and are not required in `script.json`. The same package
+   contract check runs inside `validate_script()` before the LLM analysis
+   stage, so a coverage gap fails the job without burning analysis calls
+   (issue #316).

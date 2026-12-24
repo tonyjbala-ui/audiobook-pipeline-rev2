@@ -263,6 +263,19 @@ class PrepWorker:
         self._stage_started: dict[str, float] = {}
         self._last_reported_stage: str | None = None
 
+    def _frontmatter_llm_fallback(self, llm_client):
+        """Ask-callback for the pre-TOC frontmatter fallback (#316), or
+        None when no LLM is configured — the fallback then fails open to
+        the guarded skip. Errors and timeouts surface as exceptions the
+        fallback catches (fail-open), never as job failures."""
+        if llm_client is None:
+            return None
+
+        def ask(system: str, user: str):
+            return llm_client.chat_json(system=system, user=user)
+
+        return ask
+
     def _headers(self) -> dict:
         return {"Authorization": f"Bearer {self.api_key}"}
 
@@ -614,6 +627,9 @@ class PrepWorker:
         engine_flagged_sites: list[dict] = []
         abbyy_summaries: list[dict] = []
         checkpoint_dir: str | None = None
+        # #316: diagnostics of the pre-TOC frontmatter fallback (PDF only;
+        # born-digital sources keep their reliable deterministic text).
+        fm_fallback: dict = {}
         # Package-contract declaration flags (#126): what the prep actually did.
         # Both stay False for born-digital sources — that is the honest record,
         # not a gap.
@@ -750,7 +766,7 @@ class PrepWorker:
             # Detect the heading blocks on RAW line structure, then remove
             # them before normalization so no part of a multi-line heading
             # survives into the EPUB body or script (#218 reopened).
-            from worker.prep.frontmatter import classify_frontmatter
+            from worker.prep.frontmatter import classify_frontmatter, classify_frontmatter_fallback
             from worker.prep.cleanup import strip_heading_lines
 
             fm_sections = classify_frontmatter(raw_pages)
@@ -763,6 +779,32 @@ class PrepWorker:
             raw_pages, heading_notes = strip_heading_lines(raw_pages, chapters)
             if heading_notes:
                 logger.info("Chapter heading blocks removed from source: %d", len(heading_notes))
+
+            # #316: pages the deterministic frontmatter rules missed, before
+            # normalization so an LLM clean reading flows through the same
+            # text pipeline. One optional LLM attempt (fail-open) on short
+            # pre-TOC leaves, then a guarded skip — no orphaned kept page
+            # reaches LLM analysis and EPUB generation.
+            fm_fallback = classify_frontmatter_fallback(
+                raw_pages,
+                fm_sections,
+                chapters,
+                llm_fallback=self._frontmatter_llm_fallback(llm_client),
+                year=metadata.get("year") or job.get("metadata", {}).get("year"),
+            )
+            if fm_fallback["skipped_unclassified"]:
+                logger.warning(
+                    "Job %s frontmatter fallback: skipped unclassified pre-TOC page(s) %s "
+                    "(deterministic rules and LLM fallback both missed; package proceeds)",
+                    job_id,
+                    fm_fallback["skipped_unclassified"],
+                )
+            if fm_fallback["llm_reclassified"]:
+                logger.info(
+                    "Job %s frontmatter fallback: LLM classified pre-TOC page(s) %s",
+                    job_id,
+                    fm_fallback["llm_reclassified"],
+                )
 
             self.report_progress(job_id, {"stage": "normalizing", "percent": 45})
             # Normalize text: strip headers/footers, repair hyphenations, reconstruct paragraphs
@@ -966,6 +1008,9 @@ class PrepWorker:
                 f"Page ledger validation failed: {ledger_errors}",
                 error_code="ledger_invalid",
             )
+        # Guardrail B (#316): ship the fallback decisions with the package.
+        if fm_fallback.get("skipped_unclassified") or fm_fallback.get("llm_reclassified"):
+            ledger["frontmatter_fallback"] = fm_fallback
 
         logger.info("Building narrator script...")
         self.report_progress(job_id, {"stage": "script", "percent": 70})
@@ -1142,6 +1187,7 @@ class PrepWorker:
                 "total_segments": script["metadata"]["total_segments"],
                 "total_chapters": script["metadata"]["total_chapters"],
                 "word_count": script["metadata"]["estimated_word_count"],
+                "frontmatter_fallback": fm_fallback,
                 "cleanup_fidelity": {
                     "changes_kept": fidelity["changes_kept"],
                     "changes_reverted": fidelity["changes_reverted"],
