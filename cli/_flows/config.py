@@ -169,6 +169,47 @@ def apply_endpoints_to_config_yaml(text: str, coordinator_url: str, redis_host: 
     return yaml.safe_dump(data, default_flow_style=False, sort_keys=False)
 
 
+#: The working-hours block for a state file that omits `working_hours` or
+#: sets `enabled: false` (#319): a full day, never the repo template's
+#: 22:00-08:00 America/New_York window.
+WORKING_HOURS_OFF = {
+    "enabled": False,
+    "start": "00:00",
+    "end": "23:59",
+    "timezone": "UTC",
+}
+
+
+def working_hours_from_state(state: dict | None) -> dict:
+    """The `working_hours` block a rendered supervisor.yaml must carry (#319).
+
+    Install state is the source of truth: ``install.sh`` writes
+    ``enabled: false`` with a full-day schedule, and a state file without the
+    block means "no window" too. Only an explicit ``enabled: true``
+    re-enables gating, keeping the schedule state declares.
+    """
+    raw = (state or {}).get("working_hours")
+    hours = raw if isinstance(raw, dict) else {}
+    return {
+        "enabled": bool(hours.get("enabled", False)),
+        "start": str(hours.get("start") or WORKING_HOURS_OFF["start"]),
+        "end": str(hours.get("end") or WORKING_HOURS_OFF["end"]),
+        "timezone": str(hours.get("timezone") or WORKING_HOURS_OFF["timezone"]),
+    }
+
+
+def apply_working_hours_to_config_yaml(text: str, state: dict | None) -> str:
+    """Replace the top-level `working_hours:` mapping with install state (#319).
+
+    The repo template ships ``enabled: true`` (22:00-08:00 America/New_York);
+    copying it verbatim makes the supervisor refuse daytime jobs on a node
+    whose install state says working hours are off.
+    """
+    data = yaml.safe_load(text) or {}
+    data["working_hours"] = working_hours_from_state(state)
+    return yaml.safe_dump(data, default_flow_style=False, sort_keys=False)
+
+
 def render_node_env(state: dict, llm: dict | None = None) -> dict:
     hours = state.get("working_hours") or {}
     redis_cfg = state.get("redis") or {}

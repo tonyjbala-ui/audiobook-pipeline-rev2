@@ -5,6 +5,8 @@ from the pure config helpers in :mod:`cli._flows.config`.
 """
 from __future__ import annotations
 
+import yaml
+
 from cli._flows.base import (
     RECORD_HARDWARE,
     SUPERVISOR_IMAGE,
@@ -16,7 +18,9 @@ from cli._flows.config import (
     _existing_llm_block,
     apply_endpoints_to_config_yaml,
     apply_llm_to_config_yaml,
+    apply_working_hours_to_config_yaml,
     resolve_llm_config,
+    working_hours_from_state,
 )
 
 
@@ -73,12 +77,41 @@ def _install_supervisor_files(host, prefix: str, state: dict | None = None) -> N
     supervisor_yaml = apply_endpoints_to_config_yaml(supervisor_yaml, coordinator_url, redis_host)
     prep_yaml = apply_endpoints_to_config_yaml(prep_yaml, coordinator_url, redis_host)
     tts_yaml = apply_endpoints_to_config_yaml(tts_yaml, coordinator_url, redis_host)
-    host.write(prefix + "/config/supervisor.yaml", apply_llm_to_config_yaml(supervisor_yaml, llm))
+    # #319: state's working_hours must reach the rendered file — the repo
+    # template ships enabled: true (22:00-08:00 America/New_York) while
+    # install state says disabled. Audit of the other state fields this file
+    # reads: queues, node.mode, coordinator_ca_file and redis.port are still
+    # not rendered (dispatch is gated by the coordinator's allowed_queues;
+    # the rest are reported for follow-up), so working_hours is the only
+    # block applied here.
+    host.write(
+        prefix + "/config/supervisor.yaml",
+        apply_working_hours_to_config_yaml(apply_llm_to_config_yaml(supervisor_yaml, llm), state),
+    )
     # #97: workers inherit the LLM config from the supervisor via LLM_* env;
     # the worker YAML copies carry no `llm:` block.
     host.write(prefix + "/config/worker-prep.yaml", prep_yaml)
     host.write(prefix + "/config/worker-tts.yaml", tts_yaml)
     _copy_tree(host, root / "recipe", prefix + "/recipe")
+
+
+def _supervisor_hours_stale(host, prefix: str, state: dict | None) -> bool:
+    """True when the installed supervisor.yaml disagrees with state's window (#319).
+
+    node.env already carries HOURS_*, but env alone cannot see an install
+    rendered before #319 — or one hand-edited back to the template window —
+    so install/apply compare the rendered block itself instead of trusting
+    the env diff. State wins: it is the source of truth for working hours.
+    """
+    text = host.read(prefix + "/config/supervisor.yaml")
+    if not isinstance(text, str):
+        return True
+    try:
+        data = yaml.safe_load(text) or {}
+    except yaml.YAMLError:
+        return True
+    current = data.get("working_hours") if isinstance(data, dict) else None
+    return current != working_hours_from_state(state)
 
 
 def _coordinator_unit(prefix: str) -> str:

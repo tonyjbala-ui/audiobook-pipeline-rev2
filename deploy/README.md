@@ -170,6 +170,9 @@ sudo cp deploy/examples/node.example.yaml /etc/audiobook/node.yaml
    - `redis.host` to the coordinator's private IP
    - `redis.password` to `REDIS_PASSWORD`
    - optional `llm:` block to seed `config/supervisor.yaml` and `config/worker-*.yaml`
+   - optional `working_hours` block, seeded into `config/supervisor.yaml`
+     (the file the supervisor reads); omitted or `enabled: false` installs
+     no working-hours gate (#319)
 
 5. Install as root.
 

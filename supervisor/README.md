@@ -12,7 +12,7 @@ Implemented. Runs as a Docker container managed by `audiobook-supervisor.service
 
 ## How it runs
 
-The supervisor reads `config/supervisor.yaml` (path overridable via `SUPERVISOR_CONFIG` env). The CLI copies this file to the node prefix at install.
+The supervisor reads `config/supervisor.yaml` (path overridable via `SUPERVISOR_CONFIG` env). The CLI copies this file to the node prefix at install and renders the install state into it: coordinator/Redis endpoints, the `llm:` block, and `working_hours` (#319). The installed copy is what the running supervisor reads.
 
 ```bash
 # Inside the container
@@ -27,7 +27,7 @@ Key config values:
 - `redis.*`: Redis connection for queue depth checks
 - `llm.*`: OpenAI-compatible LLM settings injected into worker containers
 - `docker.images.*`: image tags for prep, tts, recipe, and probe containers
-- `working_hours.*`: when the node is allowed to run jobs
+- `working_hours.*`: when the node is allowed to run jobs; seeded from the install state's `working_hours` block at install, so a state with `enabled: false` installs a supervisor that runs any time (#319)
 - `idle.timeout_minutes`: how long a worker container stays up after its last job
 - `resilience.*` (#192): `startup_retry_seconds` bounds startup registration
   retries (default 180s, exponential backoff from 2s to 30s); a failed

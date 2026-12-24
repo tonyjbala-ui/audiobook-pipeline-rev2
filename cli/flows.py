@@ -40,11 +40,13 @@ from cli._flows.config import (
     _guard_urls,
     apply_endpoints_to_config_yaml,
     apply_llm_to_config_yaml,
+    apply_working_hours_to_config_yaml,
     coordinator_packages,
     node_packages,
     render_coordinator_env,
     render_node_env,
     resolve_llm_config,
+    working_hours_from_state,
 )
 from cli._flows.environment import (
     apply_environment,
@@ -84,7 +86,8 @@ __all__ = [
     "_repo_root", "_copy_tree", "_write_node_build_files",
     "coordinator_packages", "node_packages", "render_coordinator_env",
     "resolve_llm_config", "_existing_llm_block", "apply_llm_to_config_yaml",
-    "apply_endpoints_to_config_yaml", "probe_llm_endpoint", "render_node_env",
+    "apply_endpoints_to_config_yaml", "apply_working_hours_to_config_yaml",
+    "working_hours_from_state", "probe_llm_endpoint", "render_node_env",
     "_distro_unsupported", "_check_linux_coordinator", "_guard_urls",
     "install_coordinator", "apply_coordinator", "install_node", "apply_node",
     "update_role", "_update_coordinator", "_update_node",

@@ -34,7 +34,9 @@ coordinator_ca_file: ""
 queues:
   - convert
 
-# When the node is allowed to run jobs.
+# When the node is allowed to run jobs. The install renders this block into
+# the installed config/supervisor.yaml, which is where the supervisor reads
+# it; enabled: false means no working-hours gate (#319).
 working_hours:
   enabled: true
   start: "22:00"

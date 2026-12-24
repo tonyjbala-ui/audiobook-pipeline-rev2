@@ -17,6 +17,7 @@ from cli._flows.base import (
     _wait_for_coordinator,
 )
 from cli._flows.config import (
+    WORKING_HOURS_OFF,
     _check_linux_coordinator,
     _distro_unsupported,
     _existing_llm_block,
@@ -33,6 +34,7 @@ from cli._flows.units import (
     _install_supervisor_files,
     _node_task,
     _node_unit,
+    _supervisor_hours_stale,
 )
 from cli.hosts import linux_paths, windows_paths
 from cli.policy import PolicyError, validate_api_url
@@ -113,8 +115,18 @@ def install_node(host, state: dict, api, messages: list[str], force: bool = Fals
     env_path = paths["node_env"]
     text = dump_env(render_node_env(state, llm))
     unit_name = paths.get("node_task") if windows else paths["node_unit"]
-    same = host.read(env_path) == text and (
-        (windows and unit_name in host.tasks) or (not windows and unit_name in host.units)
+    # #319: an unchanged node.env can still hide a supervisor.yaml rendered
+    # before state's working_hours reached it (an install from before the
+    # fix, or one hand-edited back to the template window), so the hours
+    # block is compared directly and a rerun heals the installed file
+    # instead of reporting "node unchanged".
+    stale_hours = (not windows) and _supervisor_hours_stale(host, paths["node_prefix"], state)
+    same = (
+        host.read(env_path) == text
+        and (
+            (windows and unit_name in host.tasks) or (not windows and unit_name in host.units)
+        )
+        and not stale_hours
     )
     if same and not force:
         messages.append("node unchanged")
@@ -141,16 +153,25 @@ def install_node(host, state: dict, api, messages: list[str], force: bool = Fals
 
 
 def apply_node(host, state: dict, api, messages: list[str], force: bool = False) -> dict:
-    paths = windows_paths() if host.os_name == "windows" else linux_paths()
+    windows = host.os_name == "windows"
+    paths = windows_paths() if windows else linux_paths()
     before = host.read(paths["node_env"])
+    # #319: working_hours lives in supervisor.yaml as well as node.env, so a
+    # rerun that only fixes the YAML must restart the unit too — and a rerun
+    # that changed nothing must not.
+    yaml_path = None if windows else paths["node_prefix"] + "/config/supervisor.yaml"
+    yaml_before = None if windows else host.read(yaml_path)
     restarts_before = len(host.restarts)
     result = install_node(host, state, api, messages, force=force)
     if result["code"] != EXIT_OK:
         return result
     after = host.read(paths["node_env"])
-    if before is not None and before != after:
+    yaml_after = None if windows else host.read(yaml_path)
+    env_changed = before is not None and before != after
+    hours_changed = (not windows) and before is not None and yaml_before != yaml_after
+    if env_changed or hours_changed:
         name = paths.get("node_task", paths["node_unit"])
-        if host.os_name == "windows":
+        if windows:
             host.install_task(name, host.tasks.get(name, ""))
         host.restart(name)
         result["changed"] = True
@@ -185,7 +206,7 @@ def install_standalone(host, state: dict, api, messages: list[str], force: bool 
         "node_api_key": "",
         "operator_api_key": env["API_KEY_OPERATOR"],
         "queues": list(state.get("queues") or ["prep"]),
-        "working_hours": state.get("working_hours") or {"enabled": False, "start": "00:00", "end": "23:59", "timezone": "UTC"},
+        "working_hours": state.get("working_hours") or dict(WORKING_HOURS_OFF),
         # #107: node state carries prototype/production so registration can
         # declare which routing policy this node participates in.
         "mode": state.get("mode") or "production",
@@ -243,7 +264,7 @@ def invite_node(api, coordinator_url: str, operator_key: str, node_id: str, queu
     created = api.invite(
         coordinator_url,
         operator_key,
-        {"node_id": node_id, "allowed_queues": queues, "working_hours": {"enabled": False, "start": "00:00", "end": "23:59", "timezone": "UTC"}},
+        {"node_id": node_id, "allowed_queues": queues, "working_hours": dict(WORKING_HOURS_OFF)},
     )
     return {
         "node_api_key": created["node_api_key"],
