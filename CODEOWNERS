@@ -13,6 +13,8 @@
 # Agent operating instructions.
 /AGENTS.md           @TyTech99
 /.hermes/            @TyTech99
+/.opencode/          @TyTech99
+/CODEOWNERS          @TyTech99
 
 # Installed compose definitions.
 /docker-compose*.yml @TyTech99

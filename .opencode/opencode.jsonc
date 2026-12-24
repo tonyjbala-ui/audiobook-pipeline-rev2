@@ -1,13 +1,22 @@
 {
   "$schema": "https://opencode.ai/config.json",
   "permissions": [
+    // Ask by default; allow routine read-only inspection.
     { "action": "shell", "resource": "*", "effect": "ask" },
     { "action": "shell", "resource": "python3 -m cli env *", "effect": "allow" },
     { "action": "shell", "resource": "git status *", "effect": "allow" },
     { "action": "shell", "resource": "git rev-parse *", "effect": "allow" },
-    { "action": "shell", "resource": "gh issue *", "effect": "allow" }
+    // GitHub issue board: read-only allowed, writes require approval under the SOP.
+    { "action": "shell", "resource": "gh issue list *", "effect": "allow" },
+    { "action": "shell", "resource": "gh issue view *", "effect": "allow" },
+    { "action": "shell", "resource": "gh issue create *", "effect": "ask" },
+    { "action": "shell", "resource": "gh issue comment *", "effect": "ask" },
+    { "action": "shell", "resource": "gh issue edit *", "effect": "ask" },
+    { "action": "shell", "resource": "gh issue close *", "effect": "ask" },
+    { "action": "shell", "resource": "gh issue reopen *", "effect": "ask" }
   ],
   "policies": [
+    // Hard read denies (tool.use policies, not permissions).
     { "action": "tool.use", "resource": "read:*/.hermes/*", "effect": "deny" },
     { "action": "tool.use", "resource": "read:.hermes/*", "effect": "deny" },
     { "action": "tool.use", "resource": "read:*/.env", "effect": "deny" },
@@ -17,6 +26,30 @@
     { "action": "tool.use", "resource": "read:*/.env.example", "effect": "allow" },
     { "action": "tool.use", "resource": "read:.env.example", "effect": "allow" },
     { "action": "tool.use", "resource": "read:*/.ssh/id_audiobook_storage_maint*", "effect": "deny" },
-    { "action": "tool.use", "resource": "read:.ssh/id_audiobook_storage_maint*", "effect": "deny" }
+    { "action": "tool.use", "resource": "read:.ssh/id_audiobook_storage_maint*", "effect": "deny" },
+    // Hard shell denies: protected branches, force-push, merges, labels, host access.
+    { "action": "tool.use", "resource": "shell:git push * main*", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:git push * HEAD:main*", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:git push *--force*", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:git push -f*", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:git push * -f*", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:gh pr merge *", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:gh pr edit *accepted*", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:gh issue edit *accepted*", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:incus *", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:sudo incus *", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:ssh *5060*", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:*ProxyCommand*", "effect": "deny" },
+    // Hard edit denies: Ty-only frozen paths, including worktree-relative forms.
+    { "action": "tool.use", "resource": "edit:.github/*", "effect": "deny" },
+    { "action": "tool.use", "resource": "edit:.worktrees/*/.github/*", "effect": "deny" },
+    { "action": "tool.use", "resource": "edit:AGENTS.md", "effect": "deny" },
+    { "action": "tool.use", "resource": "edit:.worktrees/*/AGENTS.md", "effect": "deny" },
+    { "action": "tool.use", "resource": "edit:CODEOWNERS", "effect": "deny" },
+    { "action": "tool.use", "resource": "edit:.worktrees/*/CODEOWNERS", "effect": "deny" },
+    { "action": "tool.use", "resource": "edit:.opencode/*", "effect": "deny" },
+    { "action": "tool.use", "resource": "edit:.worktrees/*/.opencode/*", "effect": "deny" },
+    { "action": "tool.use", "resource": "edit:docker-compose*.yml", "effect": "deny" },
+    { "action": "tool.use", "resource": "edit:.worktrees/*/docker-compose*.yml", "effect": "deny" }
   ]
 }

@@ -9,17 +9,17 @@ Read `AGENTS.md` before starting.
 
 ## Window
 
+- Follow `AGENTS.md` for the worktree, push, merge/close, frozen-path, sandbox, issue-SOP, and secret rules.
 - Work in a git worktree on a new branch from `origin/main`:
   `git fetch origin && git worktree add .worktrees/<topic> -b <topic> origin/main`.
-- Do not edit the shared primary checkout. Do not push to `main`.
-- Do not merge a PR or close an issue. Use `Closes #N` only when Ty approved it.
 
 ## Understand and change
 
-1. Read the issue and the relevant tests and code.
+1. Read the issue and the relevant tests and code. Identify the target: Phase 1 (`worker/prep/`), Phase 2 (`worker/tts/`, `recipe/`), or Substrate (`coordinator/`, `supervisor/`, `cli/`, `deploy/`), and state how the change is verified against real behavior. CPU-only sandbox VMs can exercise Phase 2 API-TTS endpoints.
 2. Follow `docs/explanation/PRINCIPLES.md` and the architecture doc for the area.
 3. Make the smallest change that fixes the issue. Keep behavior in one place.
 4. Add or update tests for the changed behavior.
+5. Same-PR doc-sync gate: update any doc whose as-built behavior changed in the same PR, or state "Doc impact: none (<reason>)" in the PR body.
 
 ## Test
 
@@ -62,11 +62,11 @@ install or update flows, `deploy/` Dockerfiles/compose/units, or `supervisor/`
 container lifecycle) are not proven by pytest alone. For those, follow the
 `audiobook-sandbox` skill's "Official install path" section and run the real
 install inside the VM pair, checking the installed build. A failing install
-step is a product issue to file, never something to work around by hand.
+step is drafted for approval under `docs/process/issue-sop.md`, never something
+to work around by hand.
 
 ## Finish
 
 - Commit on the branch, push it, and open a PR against `main`.
-- Report the branch, commit, test command, and result.
-- If the task asks to deploy, load the `audiobook-deploy` skill after the
-  commit is pushed.
+- PR/handoff report: branch, commit, sandbox lease ID, exact test command and
+  output, and the doc-sync note.
