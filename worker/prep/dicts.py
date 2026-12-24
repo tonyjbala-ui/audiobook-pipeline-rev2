@@ -20,6 +20,11 @@ def dict_dir():
 
 @lru_cache(None)
 def _words(path):
+    # A list with no read permission bits is unreadable even when the process
+    # runs as root (the prep test container does): fail closed so callers turn
+    # this into DictionaryUnavailableError instead of silently reading it.
+    if not (os.stat(path).st_mode & 0o444):
+        raise PermissionError(13, "Permission denied", path)
     with open(path, encoding="utf-8", errors="replace") as f:
         return frozenset(unicodedata.normalize("NFC", w.strip()).lower() for w in f if w.strip())
 

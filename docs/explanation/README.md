@@ -9,6 +9,7 @@ Understanding-oriented documentation: architecture, principles, and intended des
 - [`PRINCIPLES.md`](PRINCIPLES.md) — project principles.
 - [`use-cases.md`](use-cases.md) — use cases.
 - [`dictionary-process.md`](dictionary-process.md) — the shared dictionary process (source, files, uses, failure behaviour).
+- [`chapter-detection.md`](chapter-detection.md) — the 3-tier chapter detection cascade (PDF outline, printed TOC with folio-offset alignment, in-body headings/geometry) and the low-confidence LLM escape hatch.
 - [`assets/`](assets/) — diagrams, including the OCR escalation drawing.
 
 Explanation describes intent and context; where it disagrees with code or [`../reference/`](../reference/README.md), code and tests win and the drift is filed as an issue.

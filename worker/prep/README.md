@@ -28,13 +28,14 @@ The worker reads `config/worker-prep.yaml` (path overridable via `PREP_WORKER_CO
 ## Processing stages
 
 1. **Ingestion**: reads the source document from the job's `input_url` — a `file://` URL, absolute path, or `s3://` URI fetched via claim-bound presigned GETs
-2. **Parsing**: PyMuPDF for PDF, built-in parser for EPUB and DOCX
-3. **Normalization**: strips running headers/footers, repairs hyphenations, reconstructs paragraphs (PDF only). Tunable via `normalization:` config or per-job `metadata.normalization` overrides — see [TUNING.md](TUNING.md).
-4. **Classification**: classifies each page (body text, TOC, front matter, etc.)
-5. **Cover art**: extracts from source, searches Open Library, or generates a placeholder
-6. **Metadata**: extracts from source, scans for ISBN, enriches via Open Library
-7. **LLM analysis**: subject summary, tone analysis, style recommendations (required by default: `llm_required` defaults to true, so an unconfigured LLM fails the job; configure via the supervisor's `llm:` block / `LLM_*` env vars)
-8. **Package assembly**: builds EPUB, script, ledger, and writes all files to `packages/{job_id}/`
+2. **Parsing**: PyMuPDF for PDF (including PDF outline/bookmarks mapped to logical pages), built-in parser for EPUB and DOCX
+3. **Chapter structure**: 3-tier detection cascade — PDF outline, then printed TOC reconciled by folio-to-PDF-page offset alignment, then in-body headings plus layout-geometry cues; see [chapter-detection.md](../../docs/explanation/chapter-detection.md)
+4. **Normalization**: strips running headers/footers, repairs hyphenations, reconstructs paragraphs (PDF only). Tunable via `normalization:` config or per-job `metadata.normalization` overrides — see [TUNING.md](TUNING.md).
+5. **Classification**: classifies each page (body text, TOC, front matter, etc.)
+6. **Cover art**: extracts from source, searches Open Library, or generates a placeholder
+7. **Metadata**: extracts from source, scans for ISBN, enriches via Open Library
+8. **LLM analysis**: subject summary, tone analysis, style recommendations (required by default: `llm_required` defaults to true, so an unconfigured LLM fails the job; configure via the supervisor's `llm:` block / `LLM_*` env vars)
+9. **Package assembly**: builds EPUB, script, ledger, and writes all files to `packages/{job_id}/`
 
 ## File layout
 

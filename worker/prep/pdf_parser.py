@@ -9,6 +9,7 @@ can work without modification.
 
 from __future__ import annotations
 
+import difflib
 import json as _json
 import logging
 import os as _os
@@ -207,6 +208,61 @@ def _page_line_geom(page, clip=None) -> list[dict] | None:
         return None
     lines.sort(key=lambda ln: (ln["y"], ln["x"]))
     return lines
+
+
+def _outline_title_score(title: str, text: str) -> float:
+    """How well an outline title matches a logical page's text (#39, 2-up mapping)."""
+    norm_title = re.sub(r"[^a-z0-9 ]+", "", title.lower()).strip()
+    norm_text = re.sub(r"[^a-z0-9 ]+", "", (text or "").lower()).strip()
+    if not norm_title or not norm_text:
+        return 0.0
+    if norm_title in norm_text:
+        return 1.0 + min(len(norm_title) / max(len(norm_text), 1), 0.5)
+    head = norm_text[: max(60, len(norm_title) + 80)]
+    return difflib.SequenceMatcher(None, norm_title, head).ratio()
+
+
+def _extract_logical_outline(doc, slices, pages: list[dict]) -> list[dict]:
+    """Read PyMuPDF bookmarks (doc.get_toc) and map physical PDF pages to logical pages.
+
+    On 2-up spreads one physical page becomes two logical pages; the outline
+    title is matched against both halves' text so the chapter lands on the
+    side that actually carries its heading (falling back to the left half).
+    """
+    try:
+        raw = doc.get_toc(simple=True) or []
+    except Exception:  # noqa: BLE001 - bookmark extraction is best-effort
+        return []
+    by_phys: dict[int, list[tuple[int, str]]] = {}
+    for logical_idx, (pdf_idx, _side, _clip) in enumerate(slices):
+        if logical_idx >= len(pages):
+            continue
+        logical_page = pages[logical_idx].get("page")
+        if not isinstance(logical_page, int):
+            continue
+        by_phys.setdefault(pdf_idx + 1, []).append((logical_page, pages[logical_idx].get("text") or ""))
+    outline: list[dict] = []
+    for row in raw:
+        if not isinstance(row, (list, tuple)) or len(row) < 3:
+            continue
+        level_raw, title_raw, page_raw = row[0], row[1], row[2]
+        title = str(title_raw or "").strip()
+        try:
+            physical_page = int(page_raw)
+            level = int(level_raw)
+        except (TypeError, ValueError):
+            continue
+        if not title or physical_page < 1:
+            continue
+        candidates = by_phys.get(physical_page) or []
+        if not candidates:
+            continue
+        if len(candidates) == 1:
+            logical_page = candidates[0][0]
+        else:
+            logical_page = max(candidates, key=lambda c: _outline_title_score(title, c[1]))[0]
+        outline.append({"level": level, "title": title, "page": logical_page})
+    return outline
 
 
 def parse_pdf(data: bytes, use_ocr: bool = True, ocr_dpi: int = 300, progress_callback=None, llm_client=None, language: str = "eng", ocr_settings=None, checkpoint_dir: str | None = None, start_page: int | None = None, end_page: int | None = None) -> dict:
@@ -423,6 +479,7 @@ def parse_pdf(data: bytes, use_ocr: bool = True, ocr_dpi: int = 300, progress_ca
             progress_callback(logical_idx + 1, logical_count)
 
     metadata = doc.metadata or {}
+    outline = _extract_logical_outline(doc, slices, pages)
     doc.close()
 
     if ocr_count > 0:
@@ -447,6 +504,8 @@ def parse_pdf(data: bytes, use_ocr: bool = True, ocr_dpi: int = 300, progress_ca
         "format": "pdf",
         "pages": pages,
         "total_pages": len(pages),
+        # PDF outline/bookmarks (doc.get_toc) mapped to logical page numbers.
+        "outline": outline,
         # Pages whose text came from OCR rather than an embedded text layer.
         # Drives the package contract's validation.ocr_used flag (#126).
         "ocr_count": ocr_count,
@@ -497,8 +556,20 @@ def classify_page(page: dict) -> tuple[str, str]:
     return classify_text_page(page["text"], page.get("images", 0))
 
 
-def detect_chapters(pages: list[dict], fm_sections: dict[int, str] | None = None) -> list[dict]:
-    """Detect chapter boundaries using the old pipeline's structure detection.
+def detect_chapters(
+    pages: list[dict],
+    fm_sections: dict[int, str] | None = None,
+    outline: list[dict] | None = None,
+    llm_client=None,
+) -> list[dict]:
+    """Detect chapter boundaries using the 3-tier cascade in structure.find_headings.
+
+    Tier 1 accepts the PDF outline/bookmarks extracted by parse_pdf (mapped to
+    logical pages, including 2-up splits). Tier 2 always reconciles printed TOC
+    entries against body headings using folio-offset alignment. Tier 3 uses
+    in-body headings plus layout geometry. A printed TOC of 3+ entries that
+    deterministic alignment cannot reconcile gets one targeted LLM call when
+    llm_client is supplied.
 
     Pages classified as a printed table of contents are excluded from the
     scan: their 'CHAPTER N' entry lines would otherwise be read as real
@@ -532,7 +603,9 @@ def detect_chapters(pages: list[dict], fm_sections: dict[int, str] | None = None
 
     units = pages_to_units(scan_pages)
     try:
-        heads = structure.find_headings(units, toc_entries=toc_entries)
+        heads = structure.find_headings(
+            units, toc_entries=toc_entries, outline=outline, llm_client=llm_client
+        )
         if heads:
             chapters = []
             for k, h in enumerate(heads):

@@ -738,7 +738,12 @@ class PrepWorker:
             from worker.prep.cleanup import strip_heading_lines
 
             fm_sections = classify_frontmatter(raw_pages)
-            chapters = detect_chapters(raw_pages, fm_sections)
+            chapters = detect_chapters(
+                raw_pages,
+                fm_sections,
+                outline=doc.get("outline"),
+                llm_client=llm_client,
+            )
             raw_pages, heading_notes = strip_heading_lines(raw_pages, chapters)
             if heading_notes:
                 logger.info("Chapter heading blocks removed from source: %d", len(heading_notes))
