@@ -21,9 +21,10 @@ Public API (re-exported from ``package_contract/__init__.py``):
 from __future__ import annotations
 
 import logging
+import math
 import os
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -45,6 +46,80 @@ class StyleSpec:
     description: str
 
 
+def _json_number(value: float) -> int | float:
+    return int(value) if float(value).is_integer() else float(value)
+
+
+def _hardware_number(value: Any, field_name: str) -> float:
+    if isinstance(value, bool) or value is None:
+        raise ValueError(f"min_hardware.{field_name} must be a number")
+    try:
+        number = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"min_hardware.{field_name} must be a number") from exc
+    if not math.isfinite(number) or number < 0:
+        raise ValueError(f"min_hardware.{field_name} must be a non-negative number")
+    return number
+
+
+@dataclass(frozen=True, eq=False)
+class MinHardware:
+    gpu: bool = False
+    vram_gb: float = 0.0
+    ram_gb: float = 0.0
+    disk_gb: float = 0.0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "gpu": self.gpu,
+            "vram_gb": _json_number(self.vram_gb),
+            "ram_gb": _json_number(self.ram_gb),
+            "disk_gb": _json_number(self.disk_gb),
+        }
+
+    def __eq__(self, other: Any) -> bool:
+        if isinstance(other, MinHardware):
+            return (
+                self.gpu,
+                self.vram_gb,
+                self.ram_gb,
+                self.disk_gb,
+            ) == (
+                other.gpu,
+                other.vram_gb,
+                other.ram_gb,
+                other.disk_gb,
+            )
+        if isinstance(other, dict):
+            return self.to_dict() == other
+        return NotImplemented
+
+    def __hash__(self) -> int:
+        return hash((self.gpu, self.vram_gb, self.ram_gb, self.disk_gb))
+
+    def __getitem__(self, key: str) -> Any:
+        return self.to_dict()[key]
+
+    def get(self, key: str, default: Any = None) -> Any:
+        return self.to_dict().get(key, default)
+
+    @classmethod
+    def from_dict(cls, data: Any) -> "MinHardware":
+        if data is None:
+            return cls()
+        if not isinstance(data, dict):
+            raise ValueError("min_hardware must be an object")
+        gpu = data.get("gpu", False)
+        if not isinstance(gpu, bool):
+            raise ValueError("min_hardware.gpu must be a boolean")
+        return cls(
+            gpu=gpu,
+            vram_gb=_hardware_number(data.get("vram_gb", 0), "vram_gb"),
+            ram_gb=_hardware_number(data.get("ram_gb", 0), "ram_gb"),
+            disk_gb=_hardware_number(data.get("disk_gb", 0), "disk_gb"),
+        )
+
+
 @dataclass(frozen=True)
 class RecipeSpec:
     name: str
@@ -57,6 +132,7 @@ class RecipeSpec:
     model: str = ""
     model_source: str = "local"
     engine: str = ""
+    min_hardware: MinHardware = field(default_factory=MinHardware)
 
 
 @dataclass(frozen=True)
@@ -231,6 +307,10 @@ def _extract_model(manifest: dict[str, Any]) -> tuple[str, str]:
     return model_id, source
 
 
+def _extract_min_hardware(manifest: dict[str, Any]) -> MinHardware:
+    return MinHardware.from_dict(manifest.get("min_hardware"))
+
+
 def _parse_recipe_manifest(manifest_path: Path) -> RecipeSpec | None:
     try:
         data = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
@@ -246,6 +326,11 @@ def _parse_recipe_manifest(manifest_path: Path) -> RecipeSpec | None:
     voice, voices, narrator = _extract_voices_and_narrator(data)
     styles = _extract_styles(data)
     model, model_source = _extract_model(data)
+    try:
+        min_hardware = _extract_min_hardware(data)
+    except ValueError as exc:
+        logger.warning("Recipe manifest %s has malformed min_hardware: %s", manifest_path, exc)
+        return None
     return RecipeSpec(
         name=name,
         image=image,
@@ -257,6 +342,7 @@ def _parse_recipe_manifest(manifest_path: Path) -> RecipeSpec | None:
         model=model,
         model_source=model_source,
         engine=str(data.get("stack") or "").strip(),
+        min_hardware=min_hardware,
     )
 
 
@@ -297,6 +383,7 @@ def manifest_from_catalog(catalog: RecipeCatalog) -> dict[str, Any]:
                 ],
                 "model": spec.model,
                 "engine": spec.engine,
+                "min_hardware": spec.min_hardware.to_dict(),
             }
         )
     return {"recipes": recipes}
@@ -340,6 +427,12 @@ def catalog_from_manifest(data: Any) -> RecipeCatalog:
                     description=str(style.get("description") or "").strip(),
                 )
             )
+        try:
+            min_hardware = MinHardware.from_dict(item.get("min_hardware"))
+        except ValueError as exc:
+            raise RecipeManifestError(
+                f"recipe '{name}' has malformed min_hardware: {exc}"
+            ) from exc
         specs.append(
             RecipeSpec(
                 name=name,
@@ -352,6 +445,7 @@ def catalog_from_manifest(data: Any) -> RecipeCatalog:
                 model=str(item.get("model") or "").strip(),
                 model_source=str(item.get("model_source") or "local").strip() or "local",
                 engine=str(item.get("engine") or "").strip(),
+                min_hardware=min_hardware,
             )
         )
     specs.sort(key=lambda r: r.name)

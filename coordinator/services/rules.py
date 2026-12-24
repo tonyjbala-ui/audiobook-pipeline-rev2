@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import math
 import re
 from datetime import datetime, timedelta
+
+from package_contract.recipe_catalog import MinHardware
 
 NODE_ID_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 QUEUES = ("prep", "convert")
@@ -53,6 +56,75 @@ def effective_queues(
     if not gpu and not endpoint_models_available:
         chosen = [queue for queue in chosen if queue != "convert"]
     return chosen
+
+
+def _reported_number(value) -> float | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(number) or number < 0:
+        return None
+    return number
+
+
+def recipe_hardware_failure(
+    hardware: dict | None,
+    min_hardware: MinHardware | dict,
+) -> tuple[str, list[str]] | None:
+    """Return (error_code, reasons) when node hardware cannot run a recipe.
+
+    Fail closed: a GPU recipe requires a reported GPU with a parseable VRAM
+    figure at or above the recipe floor. RAM is enforced when the node
+    reports it. A GPU-less recipe (``min_hardware.gpu: false``) remains
+    claimable by a GPU-less node.
+    """
+    if isinstance(min_hardware, MinHardware):
+        required = min_hardware
+    else:
+        required = MinHardware.from_dict(min_hardware)
+    hw = hardware if isinstance(hardware, dict) else {}
+    reasons: list[str] = []
+    codes: list[str] = []
+
+    if required.gpu:
+        gpu = hw.get("gpu")
+        if not isinstance(gpu, dict) or not gpu:
+            reasons.append("gpu is required but not reported")
+            codes.append("hardware_gpu_missing")
+        else:
+            raw_vram = gpu.get("vram_gb")
+            if raw_vram is None:
+                reasons.append("gpu.vram_gb is required but not reported")
+                codes.append("hardware_gpu_vram_missing")
+            else:
+                vram = _reported_number(raw_vram)
+                if vram is None:
+                    reasons.append(f"gpu.vram_gb is not a valid number: {raw_vram!r}")
+                    codes.append("hardware_gpu_vram_invalid")
+                elif vram < required.vram_gb:
+                    reasons.append(
+                        f"gpu.vram_gb {vram:g} is below recipe minimum {required.vram_gb:g}"
+                    )
+                    codes.append("hardware_gpu_vram_insufficient")
+
+    if required.ram_gb > 0 and hw.get("ram_gb") is not None:
+        raw_ram = hw.get("ram_gb")
+        ram = _reported_number(raw_ram)
+        if ram is None:
+            reasons.append(f"ram_gb is not a valid number: {raw_ram!r}")
+            codes.append("hardware_ram_invalid")
+        elif ram < required.ram_gb:
+            reasons.append(
+                f"ram_gb {ram:g} is below recipe minimum {required.ram_gb:g}"
+            )
+            codes.append("hardware_ram_insufficient")
+
+    if not reasons:
+        return None
+    return codes[0], reasons
 
 
 def stale(last_heartbeat: datetime | None, now: datetime, timeout_seconds: int) -> bool:

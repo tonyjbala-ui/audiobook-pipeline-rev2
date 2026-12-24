@@ -97,6 +97,7 @@ def test_manifest_round_trips_the_real_catalog():
         assert rebuilt.narrator == original.narrator
         assert rebuilt.voice == original.voice
         assert rebuilt.voices == original.voices
+        assert rebuilt.min_hardware == original.min_hardware
         assert [(s.name, s.description) for s in rebuilt.styles] == [
             (s.name, s.description) for s in original.styles
         ]
@@ -112,6 +113,18 @@ def test_manifest_round_trips_the_real_catalog():
         {"recipes": [{"name": "r", "voices": "nope"}]},
         {"recipes": [{"name": "r", "voices": [], "styles": "nope"}]},
         {"recipes": [{"name": "r", "voices": [], "styles": [{"description": "no name"}]}]},
+        {"recipes": [{"name": "r", "voices": [], "styles": [], "min_hardware": "nope"}]},
+        {"recipes": [{"name": "r", "voices": [], "styles": [], "min_hardware": {"gpu": "yes"}}]},
+        {
+            "recipes": [
+                {
+                    "name": "r",
+                    "voices": [],
+                    "styles": [],
+                    "min_hardware": {"gpu": True, "vram_gb": "lots"},
+                }
+            ]
+        },
     ],
 )
 def test_malformed_manifests_raise_by_name(payload):

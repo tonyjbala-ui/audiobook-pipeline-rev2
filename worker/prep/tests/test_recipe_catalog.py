@@ -82,6 +82,50 @@ def test_catalog_aggregates_both_shipped_recipes(monkeypatch):
     assert "quickened pace" in index_styles["childrens-story"]
 
 
+def test_catalog_parses_recipe_min_hardware():
+    catalog = load_recipe_catalog()
+
+    cosy = catalog.by_name("michael-cosyvoice")
+    assert cosy is not None
+    assert cosy.min_hardware.gpu is True
+    assert cosy.min_hardware.vram_gb == 8
+    assert cosy.min_hardware.ram_gb == 16
+    assert cosy.min_hardware.disk_gb == 25
+
+    indextts = catalog.by_name("ggardner-indextts")
+    assert indextts is not None
+    assert indextts.min_hardware.gpu is True
+    assert indextts.min_hardware.vram_gb == 10
+    assert indextts.min_hardware.ram_gb == 16
+    assert indextts.min_hardware.disk_gb == 20
+
+    openai = catalog.by_name("openai-tts")
+    assert openai is not None
+    assert openai.min_hardware.gpu is False
+    assert openai.min_hardware.vram_gb == 0
+    assert openai.min_hardware.ram_gb == 4
+    assert openai.min_hardware.disk_gb == 10
+
+
+def test_manifest_serializes_recipe_min_hardware():
+    from package_contract.recipe_catalog import manifest_from_catalog
+
+    payload = manifest_from_catalog(load_recipe_catalog())
+    by_name = {recipe["name"]: recipe for recipe in payload["recipes"]}
+    assert by_name["michael-cosyvoice"]["min_hardware"] == {
+        "gpu": True,
+        "vram_gb": 8,
+        "ram_gb": 16,
+        "disk_gb": 25,
+    }
+    assert by_name["openai-tts"]["min_hardware"] == {
+        "gpu": False,
+        "vram_gb": 0,
+        "ram_gb": 4,
+        "disk_gb": 10,
+    }
+
+
 def test_prompt_uses_declared_catalog_and_drops_hardcoded_ids(monkeypatch):
     monkeypatch.delenv(RECIPE_DIR_ENV, raising=False)
     prompt = build_user_prompt(

@@ -135,6 +135,9 @@ def resolve_convert(
         "performance_style": style,
         "voice": voice,
         "endpoint": endpoint_detail,
+        # #305: snapshot the recipe hardware floor so claim-time dispatch can
+        # gate the node without re-reading the catalog.
+        "min_hardware": spec.min_hardware.to_dict(),
     }
     public = {
         "name": spec.name,

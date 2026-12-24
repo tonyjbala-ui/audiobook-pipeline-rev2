@@ -115,7 +115,12 @@ def claim_job(
     if not node_id:
         raise ApiError(401, "unauthorized", "node key required")
     return job_service.claim_job(
-        conn, job_id, body.model_dump(), node_id, request.app.state.settings
+        conn,
+        job_id,
+        body.model_dump(),
+        node_id,
+        request.app.state.settings,
+        recipe_catalog=request.app.state.recipe_catalog,
     )
 
 

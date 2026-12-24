@@ -21,9 +21,14 @@ from coordinator.config import Settings
 from coordinator.errors import ApiError
 from coordinator.services import storage as storage_service
 from coordinator.services.nodes import _load as _load_node
-from coordinator.services.rules import WORKER_FOR_QUEUE, hash_key, keys_equal
+from coordinator.services.rules import (
+    WORKER_FOR_QUEUE,
+    hash_key,
+    keys_equal,
+    recipe_hardware_failure,
+)
 from coordinator.services.voice_manifest import public_resolved, resolve_convert
-from package_contract.recipe_catalog import load_recipe_catalog
+from package_contract.recipe_catalog import MinHardware, load_recipe_catalog
 
 logger = logging.getLogger(__name__)
 
@@ -457,7 +462,42 @@ def list_jobs(conn: Connection, status: str | None, limit: int, offset: int, cus
     return {"jobs": [_public(row) for row in rows], "total": int(total_row["n"]), "limit": limit, "offset": offset}
 
 
-def claim_job(conn: Connection, job_id, body: dict, node_id: str, settings: Settings) -> dict:
+def _recipe_min_hardware(
+    resolved: dict,
+    recipe_catalog=None,
+) -> MinHardware:
+    """Resolve the recipe's hardware floor from the job snapshot or catalog."""
+    snapshot = resolved.get("min_hardware")
+    if isinstance(snapshot, dict):
+        try:
+            return MinHardware.from_dict(snapshot)
+        except ValueError as exc:
+            raise ApiError(
+                409,
+                "recipe_hardware_invalid",
+                f"recipe hardware requirements are malformed: {exc}",
+                {"recipe": resolved.get("name")},
+            ) from exc
+    catalog = recipe_catalog if recipe_catalog is not None else load_recipe_catalog()
+    spec = catalog.by_name(str(resolved.get("name") or ""))
+    if spec is None:
+        raise ApiError(
+            409,
+            "recipe_hardware_unavailable",
+            "recipe hardware requirements are unavailable for this job",
+            {"recipe": resolved.get("name")},
+        )
+    return spec.min_hardware
+
+
+def claim_job(
+    conn: Connection,
+    job_id,
+    body: dict,
+    node_id: str,
+    settings: Settings,
+    recipe_catalog=None,
+) -> dict:
     """#125 P1: bind a job to its claiming worker with a durable leased claim.
 
     Called by a worker right after its blmove. Issues a one-time claim token
@@ -501,6 +541,27 @@ def claim_job(conn: Connection, job_id, body: dict, node_id: str, settings: Sett
         raise ApiError(403, "pin_requires_prototype", "pinned jobs require a prototype node")
     if mode == "prototype" and not target:
         raise ApiError(403, "prototype_only", "prototype nodes only claim pinned jobs")
+    resolved = None
+    if queue == "convert":
+        resolved = (row["convert"] or {}).get("resolved_recipe")
+        if not resolved:
+            raise ApiError(409, "recipe_unresolved", "convert job has no resolved recipe")
+        min_hardware = _recipe_min_hardware(resolved, recipe_catalog)
+        failure = recipe_hardware_failure(node_row["hardware"], min_hardware)
+        if failure is not None:
+            code, reasons = failure
+            raise ApiError(
+                409,
+                code,
+                f"node hardware cannot run recipe '{resolved.get('name')}': "
+                + "; ".join(reasons),
+                {
+                    "recipe": resolved.get("name"),
+                    "reasons": reasons,
+                    "required": min_hardware.to_dict(),
+                    "reported": node_row["hardware"] if isinstance(node_row["hardware"], dict) else {},
+                },
+            )
     token = secrets.token_hex(32)
     now = utcnow()
     lease = now + timedelta(seconds=settings.claim_lease_seconds)
@@ -534,10 +595,7 @@ def claim_job(conn: Connection, job_id, body: dict, node_id: str, settings: Sett
         ),
     )
     job = _public(row)
-    if row["type"] == "convert":
-        resolved = (row["convert"] or {}).get("resolved_recipe")
-        if not resolved:
-            raise ApiError(409, "recipe_unresolved", "convert job has no resolved recipe")
+    if resolved is not None:
         # Authenticated node handoff: the only place endpoint credentials ride.
         job["resolved_recipe"] = resolved
     return {

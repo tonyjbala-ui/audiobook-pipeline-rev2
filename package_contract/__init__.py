@@ -17,6 +17,7 @@ from .contract import (
     validate_package_files,
 )
 from .recipe_catalog import (
+    MinHardware,
     RecipeCatalog,
     RecipeManifestError,
     RecipeSpec,
@@ -31,6 +32,7 @@ __all__ = [
     "ARTIFACT_LOGICAL_NAMES",
     "DEFAULT_QUALITY_PROFILE",
     "MANIFEST_VERSION",
+    "MinHardware",
     "QUALITY_PROFILES",
     "RecipeCatalog",
     "RecipeManifestError",

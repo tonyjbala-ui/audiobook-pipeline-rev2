@@ -249,6 +249,32 @@ def test_claim_job_returns_none_when_coordinator_rejects_claim():
     assert redis.lrems, "expected the rejected job to be acked"
 
 
+def test_claim_job_hardware_refusal_returns_job_to_pending(monkeypatch):
+    redis = RecordingRedis(_message("heavy"))
+    http = RecordingHttp({
+        "/jobs/heavy/claim": _response(
+            409,
+            {
+                "error": {
+                    "code": "hardware_gpu_vram_insufficient",
+                    "message": "node hardware cannot run recipe 'michael-cosyvoice'",
+                }
+            },
+        )
+    })
+    worker = _worker(http, redis)
+    sleeps = []
+    monkeypatch.setattr("worker.tts.worker.time.sleep", sleeps.append)
+
+    assert worker.claim_job() is None
+
+    assert redis.lpushes == [("convert:pending", _message("heavy"))]
+    assert redis.lrems[0] == ("convert:processing", 1, _message("heavy"))
+    assert redis.hsets == []
+    assert "heavy" not in worker._raw_queue_payloads
+    assert sleeps == [worker.foreign_pin_backoff]
+
+
 def test_foreign_pinned_job_rotates_to_queue_head(monkeypatch):
     foreign = _message(job_id="foreign", target_worker="other-worker")
     local = _message(job_id="local")

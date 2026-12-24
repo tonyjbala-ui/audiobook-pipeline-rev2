@@ -795,6 +795,12 @@ All errors return a consistent format:
 | `voice_unavailable` | 400 | Requested voice is not in the recipe's supported voices |
 | `invalid_state` | 409 | Operation not valid for the current job, worker, or node state |
 | `recipe_unresolved` | 409 | Convert claim has no coordinator-resolved recipe |
+| `hardware_gpu_missing` | 409 | GPU recipe claim on a node that reported no GPU |
+| `hardware_gpu_vram_missing` | 409 | GPU recipe claim on a node that reported no GPU VRAM |
+| `hardware_gpu_vram_invalid` | 409 | GPU recipe claim with unparseable GPU VRAM |
+| `hardware_gpu_vram_insufficient` | 409 | Node GPU VRAM is below the recipe `min_hardware.vram_gb` |
+| `hardware_ram_invalid` | 409 | Reported node RAM is unparseable |
+| `hardware_ram_insufficient` | 409 | Reported node RAM is below the recipe `min_hardware.ram_gb` |
 | `endpoint_probe_failed` | 502 | Announced TTS endpoint could not be interrogated |
 | `endpoint_not_found` | 404 | TTS endpoint id does not exist |
 | `internal_error` | 500 | Unexpected server error |

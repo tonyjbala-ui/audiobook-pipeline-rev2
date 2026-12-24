@@ -433,6 +433,26 @@ class TTSWorker:
             headers=self._headers(),
             json={"worker_id": self.worker_id},
         )
+        if response.status_code >= 400:
+            # #305: hardware-fit refusal must leave the job claimable by a
+            # node that fits — put the exact popped entry back in pending,
+            # like the foreign-pin path, instead of acking it away.
+            error_code = ""
+            try:
+                error_code = str(((response.json() or {}).get("error") or {}).get("code") or "")
+            except Exception:
+                pass
+            if error_code.startswith("hardware_"):
+                logger.info(
+                    "Claim refused for job %s on hardware fit (%s); returning to pending",
+                    job_id,
+                    error_code,
+                )
+                self._raw_queue_payloads.pop(str(job_id), None)
+                self.redis.lpush("convert:pending", result)
+                self.redis.lrem("convert:processing", 1, result)
+                time.sleep(self.foreign_pin_backoff)
+                return None
         if response.status_code == 409:
             # Refused (terminal job, lease held elsewhere, ...): ack the
             # popped copy so the run loop does not spin on it.
