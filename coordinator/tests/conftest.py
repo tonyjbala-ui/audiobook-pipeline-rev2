@@ -53,6 +53,9 @@ def clean_db(app):
         conn.execute("TRUNCATE jobs, nodes, workers, probes CASCADE")
         conn.commit()
     redis_client.flushdb()
+    endpoints = getattr(app.app.state, "tts_endpoints", None)
+    if endpoints is not None:
+        endpoints.clear()
     yield
 
 

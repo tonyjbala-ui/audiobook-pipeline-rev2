@@ -71,6 +71,8 @@ def _register_worker(client, node_id, key, worker_type, worker_id=None, queues=N
 
 def _submit_job(client, job_type="prep", input_url=None, prep_job_id=None):
     body = {"type": job_type, "metadata": {}}
+    if job_type == "convert":
+        body["metadata"] = {"voice_recipe": {"name": "michael-cosyvoice"}}
     if job_type == "prep":
         body["input_format"] = "pdf"
         body["input_url"] = input_url or "s3://bucket/in.pdf"

@@ -2,14 +2,14 @@
 # Used by the (optional) LLM annotation pass to know what the engine can
 # consume. This engine is a remote HTTP endpoint, not a local model: there
 # is no zero-shot cloning and no reference clip — the voice is an optional
-# named voice id supplied by config (TTS_API_VOICE); when unset the endpoint
-# serves its own default voice.
+# named voice id supplied by the coordinator claim handoff (TTS_API_VOICE);
+# when unset the endpoint serves its own default voice.
 
 engine: "openai-tts-api"
 output_rate: 24000
 
 voice:
-  method: "optional named voice id supplied by config (TTS_API_VOICE); endpoint default when unset"
+  method: "optional named voice id supplied by the coordinator claim handoff (TTS_API_VOICE); endpoint default when unset"
   transcript_required: false
   zero_shot_clone: false
   reference_clip: false

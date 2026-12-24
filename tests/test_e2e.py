@@ -140,6 +140,9 @@ def clean_e2e(e2e_app):
         conn.execute("TRUNCATE jobs, nodes, workers, probes CASCADE")
         conn.commit()
     redis_client.flushdb()
+    endpoints = getattr(e2e_app.app.state, "tts_endpoints", None)
+    if endpoints is not None:
+        endpoints.clear()
     yield
 
 
@@ -372,7 +375,10 @@ def test_e2e_convert_job_with_stub_runner(e2e_app, clean_e2e, tmp_path):
         json={
             "type": "convert",
             "prep_job_id": prep_job_id,
-            "metadata": {},
+            "metadata": {
+                "voice_recipe": {"name": "michael-cosyvoice"},
+                "performance_style": "neutral",
+            },
         },
     )
     assert response.status_code == 201, response.text
@@ -408,7 +414,6 @@ def test_e2e_convert_job_with_stub_runner(e2e_app, clean_e2e, tmp_path):
         "redis_password": os.environ.get("REDIS_PASSWORD", "audiobook-test"),
         "redis_db": 0,
         "storage_root": storage_dir,
-        "default_recipe_image": "audiobook-recipe-michael-cosyvoice:local",
     }
 
     # Real Redis: the claim flow pops through blmove like production.

@@ -3,6 +3,8 @@ WORKDIR /opt/audiobook
 COPY coordinator /opt/audiobook/coordinator
 # #126: shared package-contract module (admission gate imports it).
 COPY package_contract /opt/audiobook/package_contract
+# #303: coordinator owns the recipe/voice manifest served at /api/v1/recipes.
+COPY recipe /opt/audiobook/recipe
 COPY config/coordinator.yaml /opt/audiobook/config/coordinator.yaml
 # #146: jobs.py loads /opt/audiobook/schemas/job.json at import time.
 COPY schemas /opt/audiobook/schemas

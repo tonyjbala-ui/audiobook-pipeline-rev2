@@ -101,7 +101,7 @@ The job status moves to `prep_complete` and `package_url` is stored.
 | `input_url` | string | Yes | `package_url` from the prep job |
 | `metadata` | object | No | Optional. See below. |
 | `metadata.performance_style` | string | No | Performance style (default `neutral`) |
-| `metadata.voice_recipe` | object | No | Voice recipe override. Empty object uses the default recipe image. |
+| `metadata.voice_recipe` | object | Yes (convert) | Recipe selection from the coordinator manifest, e.g. `{"name": "openai-tts", "voice": "alloy"}`; resolved by the coordinator and handed to the worker at claim time (#303). |
 
 The coordinator copies `input_url` to `package_url` in the database and in the queue message so TTS workers can read the package without remapping.
 

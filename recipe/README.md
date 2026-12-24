@@ -67,11 +67,14 @@ The pipeline has two job types:
    job, runs the recipe's Docker image, and the recipe turns the book package
    into the finished audiobook package.
 
-The convert job names a recipe (its Docker image) and a
+The convert job names a recipe from the coordinator-served manifest and a
 **performance style**, which the coordinator validates against the recipe's
-declared styles before queueing. If the job carries no image, the worker falls
-back to `default_recipe_image` / `DEFAULT_RECIPE_IMAGE`, finally
-`audiobook-recipe-michael-cosyvoice:local`.
+declared styles before queueing. The coordinator owns the live TTS endpoint
+collection: endpoint-backed recipes declare `model: {source: endpoint, id: ...}`
+and are enabled only while that model is available (#303). Once the user picks,
+the coordinator hands the worker the resolved recipe image and endpoint details
+on the authenticated claim response. The worker performs no recipe/image
+fallback and has no silent default recipe.
 
 Contract between the TTS worker and the recipe container:
 
@@ -83,15 +86,14 @@ Contract between the TTS worker and the recipe container:
 - **GPU is mandatory — one exception.** A TTS recipe launch without a GPU device request is a
   configuration error that fails loudly (GPU-or-fail, #103) — it never
   silently renders CPU-only. The exception is the `openai-tts` recipe: its
-  `voice_recipe.engine` is `"api"` (`{"image": "audiobook-recipe-openai-tts:local", "engine": "api"}`), which is the ONE signal that a recipe needs no GPU. Everything else stays GPU-or-fail.
+  resolved `engine` is `"api"`, which is the ONE signal that a recipe needs
+  no GPU. Everything else stays GPU-or-fail.
 - Environment passed in: `RECIPE_VERSION`, `PERFORMANCE_STYLE` (defaults to
   `neutral`), `COVER_ART=/input/cover.jpg`, the `LLM_*` variables when the
   node runs an annotation LLM, and the `TTS_API_*` variables (`TTS_API_BASE_URL`,
   `TTS_API_KEY`, `TTS_API_MODEL`, `TTS_API_VOICE`, `TTS_API_RESPONSE_FORMAT`,
-  `TTS_API_TIMEOUT_SECONDS`) for the `openai-tts` API engine — the supervisor
-  owns the `tts_api:` block in `config/supervisor.yaml` (provisioned out of
-  band, like the LLM endpoint) and injects them into the TTS worker, which
-  forwards them to the recipe container with a prefix rule.
+  `TTS_API_TIMEOUT_SECONDS`) for the `openai-tts` API engine — these come from
+  the coordinator's claim-time endpoint handoff, not node config.
 
 Inside the container, `run.py` runs four stages in order:
 
@@ -179,7 +181,7 @@ recipe/<name>/
 |---|---|
 | `name` / `version` / `stack` | Recipe identity, semantic version, TTS engine identifier |
 | `min_hardware` | `gpu`, `vram_gb`, `ram_gb`, `disk_gb` the node must meet |
-| `model` | HuggingFace repo, pinned revision, exact files to download |
+| `model` | Local weights (HuggingFace repo, pinned revision, files) or, for an endpoint model, `source: endpoint` and `id` |
 | `engine` | Paths to capabilities, markup examples, annotation prompt; chunk strategy |
 | `styles` | Named performance styles (name, description, prompt template) |
 | `tts` | Sample rate, voice clip, seed, chunk size, seam overlap, pacing and emotion knobs, engine flags |

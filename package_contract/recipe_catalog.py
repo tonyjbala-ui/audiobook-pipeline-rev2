@@ -1,4 +1,22 @@
-"""Aggregated voice-recipe catalog read from recipe/*/recipe.yaml (#217)."""
+"""Aggregated voice-recipe catalog — the single recipe-availability rollup.
+
+One aggregation of ``recipe/*/recipe.yaml`` declarations, consumed by both
+sides of the pipeline: the coordinator loads it once and serves the enabled
+manifest at ``GET /api/v1/recipes``; the prep worker fetches that manifest
+and scopes its narration recommendations to it (#216/#217/#273/#303).
+
+A recipe whose ``model.source`` is ``"endpoint"`` is enabled only while its
+declared ``model.id`` is live in the coordinator's TTS endpoint collection
+(#303). Local recipes carry their model weights in their recipe image and
+stay enabled.
+
+Public API (re-exported from ``package_contract/__init__.py``):
+
+- ``load_recipe_catalog(recipe_dir)`` — aggregate ``recipe/*/recipe.yaml``.
+- ``manifest_from_catalog(catalog)`` / ``catalog_from_manifest(data)`` —
+  serialize/parse the served manifest; malformed payloads raise
+  ``RecipeManifestError``.
+"""
 
 from __future__ import annotations
 
@@ -13,8 +31,12 @@ import yaml
 
 logger = logging.getLogger(__name__)
 
-RECIPE_DIR_ENV = "PREP_RECIPE_DIR"
-DEFAULT_RECIPE_DIR = Path(__file__).resolve().parents[3] / "recipe"
+RECIPE_DIR_ENV = "RECIPE_DIR"
+DEFAULT_RECIPE_DIR = Path(__file__).resolve().parents[1] / "recipe"
+
+
+class RecipeManifestError(Exception):
+    """The recipe manifest is missing, malformed, or empty."""
 
 
 @dataclass(frozen=True)
@@ -31,6 +53,10 @@ class RecipeSpec:
     styles: tuple[StyleSpec, ...]
     voice: str
     voices: tuple[str, ...]
+    version: str = ""
+    model: str = ""
+    model_source: str = "local"
+    engine: str = ""
 
 
 @dataclass(frozen=True)
@@ -73,6 +99,8 @@ class RecipeCatalog:
         ]
         for recipe in self.recipes:
             lines.append(f"- {recipe.name}")
+            if recipe.model:
+                lines.append(f"  model: {recipe.model}")
             if recipe.image:
                 lines.append(f"  image: {recipe.image}")
             if recipe.narrator:
@@ -99,7 +127,7 @@ class RecipeCatalog:
 
 
 def resolve_recipe_dir(recipe_dir: str | Path | None = None) -> Path:
-    """Resolve the recipe root: explicit path > PREP_RECIPE_DIR > repo recipe/."""
+    """Resolve the recipe root: explicit path > RECIPE_DIR env > repo recipe/."""
     if recipe_dir is not None and str(recipe_dir).strip():
         return Path(str(recipe_dir).strip())
     env_dir = os.environ.get(RECIPE_DIR_ENV, "").strip()
@@ -183,6 +211,26 @@ def _extract_styles(manifest: dict[str, Any]) -> tuple[StyleSpec, ...]:
     return tuple(styles)
 
 
+def _extract_model(manifest: dict[str, Any]) -> tuple[str, str]:
+    raw_model = manifest.get("model")
+    model_cfg = raw_model if isinstance(raw_model, dict) else {}
+    model_id = str(
+        manifest.get("model_id")
+        or model_cfg.get("id")
+        or model_cfg.get("model_id")
+        or model_cfg.get("name")
+        or ""
+    ).strip()
+    source = str(
+        manifest.get("model_source")
+        or model_cfg.get("source")
+        or "local"
+    ).strip() or "local"
+    if not model_id:
+        model_id = str(manifest.get("stack") or "").strip()
+    return model_id, source
+
+
 def _parse_recipe_manifest(manifest_path: Path) -> RecipeSpec | None:
     try:
         data = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
@@ -197,6 +245,7 @@ def _parse_recipe_manifest(manifest_path: Path) -> RecipeSpec | None:
     image = _extract_image(data)
     voice, voices, narrator = _extract_voices_and_narrator(data)
     styles = _extract_styles(data)
+    model, model_source = _extract_model(data)
     return RecipeSpec(
         name=name,
         image=image,
@@ -204,6 +253,10 @@ def _parse_recipe_manifest(manifest_path: Path) -> RecipeSpec | None:
         styles=styles,
         voice=voice,
         voices=voices,
+        version=str(data.get("version") or "").strip(),
+        model=model,
+        model_source=model_source,
+        engine=str(data.get("stack") or "").strip(),
     )
 
 
@@ -222,5 +275,84 @@ def load_recipe_catalog(recipe_dir: str | Path | None = None) -> RecipeCatalog:
         spec = _parse_recipe_manifest(manifest_path)
         if spec is not None:
             specs.append(spec)
+    specs.sort(key=lambda r: r.name)
+    return RecipeCatalog(recipes=tuple(specs))
+
+
+def manifest_from_catalog(catalog: RecipeCatalog) -> dict[str, Any]:
+    """Serialize a catalog into the ``GET /api/v1/recipes`` payload."""
+    recipes = []
+    for spec in catalog:
+        recipes.append(
+            {
+                "name": spec.name,
+                "version": spec.version,
+                "image": spec.image,
+                "narrator": spec.narrator,
+                "voice": spec.voice,
+                "voices": list(spec.voices),
+                "styles": [
+                    {"name": style.name, "description": style.description}
+                    for style in spec.styles
+                ],
+                "model": spec.model,
+                "engine": spec.engine,
+            }
+        )
+    return {"recipes": recipes}
+
+
+def catalog_from_manifest(data: Any) -> RecipeCatalog:
+    """Rebuild a RecipeCatalog from the served manifest payload.
+
+    Malformed payloads raise :class:`RecipeManifestError`; an empty recipe
+    list parses to an empty catalog and the caller decides policy.
+    """
+    if not isinstance(data, dict):
+        raise RecipeManifestError("recipe manifest is not a JSON object")
+    raw_recipes = data.get("recipes")
+    if not isinstance(raw_recipes, list):
+        raise RecipeManifestError("recipe manifest has no 'recipes' array")
+    specs: list[RecipeSpec] = []
+    for item in raw_recipes:
+        if not isinstance(item, dict):
+            raise RecipeManifestError("recipe manifest entry is not an object")
+        name = str(item.get("name") or "").strip()
+        if not name:
+            raise RecipeManifestError("recipe manifest entry has no name")
+        image = str(item.get("image") or "").strip()
+        narrator = str(item.get("narrator") or "").strip()
+        voice = str(item.get("voice") or "").strip()
+        raw_voices = item.get("voices")
+        if not isinstance(raw_voices, list):
+            raise RecipeManifestError(f"recipe '{name}' has no 'voices' array")
+        voices = tuple(str(v).strip() for v in raw_voices if str(v).strip())
+        raw_styles = item.get("styles")
+        if not isinstance(raw_styles, list):
+            raise RecipeManifestError(f"recipe '{name}' has no 'styles' array")
+        styles: list[StyleSpec] = []
+        for style in raw_styles:
+            if not isinstance(style, dict) or not str(style.get("name") or "").strip():
+                raise RecipeManifestError(f"recipe '{name}' has a malformed style")
+            styles.append(
+                StyleSpec(
+                    name=str(style["name"]).strip(),
+                    description=str(style.get("description") or "").strip(),
+                )
+            )
+        specs.append(
+            RecipeSpec(
+                name=name,
+                image=image,
+                narrator=narrator,
+                styles=tuple(styles),
+                voice=voice,
+                voices=voices,
+                version=str(item.get("version") or "").strip(),
+                model=str(item.get("model") or "").strip(),
+                model_source=str(item.get("model_source") or "local").strip() or "local",
+                engine=str(item.get("engine") or "").strip(),
+            )
+        )
     specs.sort(key=lambda r: r.name)
     return RecipeCatalog(recipes=tuple(specs))

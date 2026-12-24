@@ -10,7 +10,7 @@ import yaml
 from worker.common.llm_client import LLMClient, LLMSettings
 from worker.prep.llm.analyzer import LLMAnalyzer
 from worker.prep.llm.prompts import build_user_prompt
-from worker.prep.llm.recipe_catalog import (
+from package_contract.recipe_catalog import (
     DEFAULT_RECIPE_DIR,
     RECIPE_DIR_ENV,
     load_recipe_catalog,
@@ -51,6 +51,8 @@ def test_catalog_aggregates_both_shipped_recipes(monkeypatch):
     openai = catalog.by_name("openai-tts")
     assert openai is not None
     assert openai.image == "audiobook-recipe-openai-tts:local"
+    assert openai.model == "fish_audio"
+    assert openai.model_source == "endpoint"
     openai_styles = {s.name: s.description for s in openai.styles}
     assert set(openai_styles) == {"neutral"}
     assert "Steady, warm" in openai_styles["neutral"]

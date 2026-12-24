@@ -282,12 +282,11 @@ The supervisor reads image tags from `config/supervisor.yaml` under `docker.imag
 | --- | --- | --- |
 | `PREP_IMAGE` | `audiobook-worker-prep:local` | Prep worker containers |
 | `TTS_IMAGE` | `audiobook-worker-tts:local` | TTS worker containers |
-| `RECIPE_IMAGE` | `audiobook-recipe-michael-cosyvoice:local` | Injected as `DEFAULT_RECIPE_IMAGE` into TTS workers |
 | `PROBE_IMAGE` | `audiobook-probe:dev` | Probe containers |
 
 Set these in `/etc/audiobook/node.env` to point at a different registry or tag.
 
-`AUDIOBOOK_SKIP_GPU_IMAGES=1` in node.env skips the two GPU recipe images in `build-images.sh`; the installer sets it unless `--gpu-images` is passed. The `TTS_API_*` variables in node.env supply the CPU-only API recipe's endpoint, model, voice and key out of band through `config/supervisor.yaml`'s `tts_api:` block.
+`AUDIOBOOK_SKIP_GPU_IMAGES=1` in node.env skips the two GPU recipe images in `build-images.sh`; the installer sets it unless `--gpu-images` is passed. TTS endpoints, voices, and the recipe image are coordinator-owned (#303): announce endpoints at `POST /api/v1/tts-endpoints`, and the worker receives resolved recipe and endpoint details at claim time. Nodes hold no `tts_api:` or `RECIPE_IMAGE` config.
 
 ## See also
 

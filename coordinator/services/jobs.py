@@ -22,6 +22,8 @@ from coordinator.errors import ApiError
 from coordinator.services import storage as storage_service
 from coordinator.services.nodes import _load as _load_node
 from coordinator.services.rules import WORKER_FOR_QUEUE, hash_key, keys_equal
+from coordinator.services.voice_manifest import public_resolved, resolve_convert
+from package_contract.recipe_catalog import load_recipe_catalog
 
 logger = logging.getLogger(__name__)
 
@@ -247,6 +249,8 @@ def _require_artifact_owner(row: dict, principal: Principal) -> None:
 
 def _public(row: dict) -> dict:
     metadata = row["metadata"] or {}
+    convert = dict(row["convert"] or {})
+    resolved = convert.pop("resolved_recipe", None)
     return {
         "job_id": str(row["job_id"]),
         "type": row["type"],
@@ -259,19 +263,20 @@ def _public(row: dict) -> dict:
         "output_url": row["output_url"],
         "metadata": row["metadata"],
         "prep": row["prep"],
-        "convert": row["convert"],
+        "convert": convert,
         "progress": row["progress"],
         "error": row["error"],
         "retry_count": row["retry_count"],
-        # The TTS worker replaces the queue message with this row before
-        # launching the recipe container (worker.py idempotency check),
-        # so the recipe selection must ride on the row itself, with the
-        # same convert-phase-overrides-metadata semantics the retry
-        # message builder uses.
-        "voice_recipe": (row["convert"] or {}).get("voice_recipe") or metadata.get("voice_recipe") or {},
-        "performance_style": (row["convert"] or {}).get("performance_style")
+        # The TTS worker replaces the queue message with the claim response
+        # before launching the recipe container, so the resolved recipe rides
+        # on the row. The full resolved recipe (with endpoint credentials) is
+        # only included on the authenticated claim response; public reads get
+        # the redacted copy.
+        "voice_recipe": convert.get("voice_recipe") or metadata.get("voice_recipe") or {},
+        "performance_style": convert.get("performance_style")
         or metadata.get("performance_style")
         or "neutral",
+        "resolved_recipe": public_resolved(resolved),
         "created_at": iso(row["created_at"]),
         "updated_at": iso(row["updated_at"]),
     }
@@ -283,6 +288,8 @@ def submit_job(
     settings: Settings,
     redis_client: redis.Redis,
     principal: Principal | None = None,
+    recipe_catalog=None,
+    endpoints=None,
 ) -> dict:
     job_type = body.get("type")
     if job_type not in ("prep", "convert"):
@@ -344,9 +351,35 @@ def submit_job(
             raise ApiError(400, "invalid_request", f"unsupported bypass constraint: {unknown[0]}")
     job_id = uuid4()
     now = utcnow()
+    resolved_recipe = None
+    public_recipe = None
+    resolved_style = None
+    if job_type == "convert":
+        # #303: the coordinator is the interface for convert decisions. Resolve
+        # the user's recipe/style/voice choice against the live endpoint
+        # collection now; the full details ride the authenticated claim response.
+        base_catalog = (
+            recipe_catalog if recipe_catalog is not None else load_recipe_catalog()
+        )
+        resolved_recipe, public_recipe = resolve_convert(
+            selection=metadata.get("voice_recipe"),
+            performance_style=metadata.get("performance_style"),
+            base_catalog=base_catalog,
+            endpoints=endpoints,
+        )
+        resolved_style = resolved_recipe["performance_style"]
     # #106: the job row records which principal submitted it. Internal callers
     # that bypass HTTP keep the legacy operator attribution.
     owner = principal.name if principal is not None else "operator"
+    convert_phase = (
+        {
+            "resolved_recipe": resolved_recipe,
+            "voice_recipe": public_recipe,
+            "performance_style": resolved_style,
+        }
+        if job_type == "convert"
+        else {}
+    )
     conn.execute(
         """
         INSERT INTO jobs (
@@ -367,7 +400,7 @@ def submit_job(
             package_url,
             Json(metadata),
             Json({}),
-            Json({}),
+            Json(convert_phase),
             Json({}),
             None,
             now,
@@ -392,8 +425,8 @@ def submit_job(
         message["target_worker"] = target_worker
     if job_type == "convert":
         message["package_url"] = package_url
-        message["voice_recipe"] = metadata.get("voice_recipe") or {}
-        message["performance_style"] = metadata.get("performance_style") or "neutral"
+        message["voice_recipe"] = public_recipe
+        message["performance_style"] = resolved_style
     redis_client.rpush(queue, json.dumps(message))
     response = {"job_id": str(job_id), "status": "submitted", "created_at": iso(now)}
     if job_type == "prep" and metadata.get("submit_convert_on_complete"):
@@ -500,8 +533,15 @@ def claim_job(conn: Connection, job_id, body: dict, node_id: str, settings: Sett
             now,
         ),
     )
+    job = _public(row)
+    if row["type"] == "convert":
+        resolved = (row["convert"] or {}).get("resolved_recipe")
+        if not resolved:
+            raise ApiError(409, "recipe_unresolved", "convert job has no resolved recipe")
+        # Authenticated node handoff: the only place endpoint credentials ride.
+        job["resolved_recipe"] = resolved
     return {
-        "job": _public(row),
+        "job": job,
         "claim_token": token,
         "attempt": attempt,
         "lease_expires_at": iso(lease),

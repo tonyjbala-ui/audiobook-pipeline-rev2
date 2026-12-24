@@ -48,7 +48,6 @@ def settings(**overrides) -> SupervisorSettings:
         probe_image="audiobook-probe:dev",
         prep_image="",
         tts_image="",
-        recipe_image="",
         queues=["prep"],
         working_hours={"enabled": False, "start": "22:00", "end": "08:00", "timezone": "UTC"},
         heartbeat_interval_seconds=30,

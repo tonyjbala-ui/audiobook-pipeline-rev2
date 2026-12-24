@@ -60,7 +60,13 @@ def patch_node(
     _: Principal = Depends(require_operator),
     conn: Connection = Depends(get_conn),
 ):
-    return node_service.patch_node(conn, node_id, body.model_dump(), _settings(request))
+    return node_service.patch_node(
+        conn,
+        node_id,
+        body.model_dump(),
+        _settings(request),
+        endpoint_models_available=request.app.state.tts_endpoints.has_available_models(),
+    )
 
 
 @router.post("/{node_id}/register")
@@ -71,7 +77,13 @@ def register(
     _: Principal = Depends(require_node_path),
     conn: Connection = Depends(get_conn),
 ):
-    return node_service.register(conn, node_id, body.model_dump(), _settings(request))
+    return node_service.register(
+        conn,
+        node_id,
+        body.model_dump(),
+        _settings(request),
+        endpoint_models_available=request.app.state.tts_endpoints.has_available_models(),
+    )
 
 
 @router.post("/{node_id}/heartbeat")
@@ -81,7 +93,13 @@ def heartbeat(
     _: Principal = Depends(require_node_path),
     conn: Connection = Depends(get_conn),
 ):
-    return node_service.heartbeat(conn, node_id, _settings(request), request.app.state.redis)
+    return node_service.heartbeat(
+        conn,
+        node_id,
+        _settings(request),
+        request.app.state.redis,
+        endpoint_models_available=request.app.state.tts_endpoints.has_available_models(),
+    )
 
 
 @router.post("/{node_id}/probe")

@@ -113,7 +113,7 @@ def submit_convert(app, prep_job_id, headers=OP, **extra):
     return app.post(
         "/api/v1/jobs",
         headers=headers,
-        json={"type": "convert", "prep_job_id": prep_job_id, "metadata": {}, **extra},
+        json={"type": "convert", "prep_job_id": prep_job_id, "metadata": {"voice_recipe": {"name": "michael-cosyvoice"}}, **extra},
     )
 
 

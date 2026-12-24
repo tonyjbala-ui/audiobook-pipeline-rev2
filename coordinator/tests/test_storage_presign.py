@@ -301,9 +301,27 @@ def test_presign_get_of_the_admitted_package_prefix_is_authorised(s3_app, clean_
     prefix = f"packages/{prep_id}/"
     pool = client.app.state.pool
     with pool.connection() as conn:
-        for job_id, job_type, status in (
-            (prep_id, "prep", "prep_complete"),
-            (convert_id, "convert", "submitted"),
+        for job_id, job_type, status, convert_phase in (
+            (prep_id, "prep", "prep_complete", "{}"),
+            (
+                convert_id,
+                "convert",
+                "submitted",
+                json.dumps(
+                    {
+                        "resolved_recipe": {
+                            "name": "michael-cosyvoice",
+                            "version": "1.0.0",
+                            "image": "audiobook-recipe-michael-cosyvoice:local",
+                            "engine": "cosyvoice3",
+                            "model": "cosyvoice3",
+                            "performance_style": "neutral",
+                            "voice": "",
+                            "endpoint": None,
+                        }
+                    }
+                ),
+            ),
         ):
             conn.execute(
                 """
@@ -312,7 +330,7 @@ def test_presign_get_of_the_admitted_package_prefix_is_authorised(s3_app, clean_
                     prep, convert, progress, error, retry_count, created_at, updated_at
                 ) VALUES (
                     %s, %s, %s, 'pdf', %s, %s, '{}'::jsonb,
-                    '{}'::jsonb, '{}'::jsonb, '{}'::jsonb, NULL, 0, now(), now()
+                    '{}'::jsonb, %s::jsonb, '{}'::jsonb, NULL, 0, now(), now()
                 )
                 """,
                 (
@@ -321,6 +339,7 @@ def test_presign_get_of_the_admitted_package_prefix_is_authorised(s3_app, clean_
                     status,
                     f"s3://test-bucket/{prefix}",
                     f"s3://test-bucket/{prefix}",
+                    convert_phase,
                 ),
             )
         conn.commit()
@@ -570,7 +589,7 @@ def test_presign_convert_job_prefixes(s3_app, clean_db, tmp_path):
     response = client.post(
         "/api/v1/jobs",
         headers=OP,
-        json={"type": "convert", "prep_job_id": prep_id, "metadata": {}},
+        json={"type": "convert", "prep_job_id": prep_id, "metadata": {"voice_recipe": {"name": "michael-cosyvoice"}}},
     )
     assert response.status_code == 201, response.text
     job_id = response.json()["job_id"]

@@ -14,7 +14,7 @@ from worker.prep.llm.prompts import (
     build_chapter_prompt,
     build_user_prompt,
 )
-from worker.prep.llm.recipe_catalog import RecipeCatalog, RecipeSpec, load_recipe_catalog
+from package_contract.recipe_catalog import RecipeCatalog, RecipeSpec, load_recipe_catalog
 
 logger = logging.getLogger(__name__)
 

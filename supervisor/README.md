@@ -4,7 +4,7 @@ Daemon that runs on each worker node. Detects hardware, registers with the coord
 
 ## Purpose
 
-The supervisor is the node agent. It keeps the node registered with the coordinator, responds to heartbeat commands (run, drain, start_probe), and launches worker containers when there is work on the queues. It injects `LLM_*`, `STORAGE_ROOT`, and `DEFAULT_RECIPE_IMAGE` into worker environments and mounts `/var/lib/audiobook` and `/var/run/docker.sock` (TTS only).
+The supervisor is the node agent. It keeps the node registered with the coordinator, responds to heartbeat commands (run, drain, start_probe), and launches worker containers when there is work on the queues. It injects `LLM_*` and `STORAGE_ROOT` into worker environments and mounts `/var/lib/audiobook` and `/var/run/docker.sock` (TTS only). TTS endpoints, voices, and recipes are coordinator-owned and handed to the TTS worker at claim time (#303).
 
 ## Implementation status
 

@@ -123,10 +123,11 @@ def test_speech_fails_on_missing_config():
     assert http.calls == []
 
 
-def test_speech_fails_on_http_error():
-    http = FakeHTTP(response=FakeResponse(status_code=500))
+@pytest.mark.parametrize("status_code", [400, 500])
+def test_speech_fails_on_http_error_with_status_code(status_code):
+    http = FakeHTTP(response=FakeResponse(status_code=status_code))
     client = SpeechClient(make_settings(), http=http)
-    with pytest.raises(RuntimeError, match="HTTP 500"):
+    with pytest.raises(RuntimeError, match=f"HTTP {status_code}"):
         client.speech("hi")
 
 

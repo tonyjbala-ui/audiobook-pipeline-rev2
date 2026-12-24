@@ -1,4 +1,4 @@
-"""#188: the `api` engine recipe skips the GPU requirement (#103)."""
+"""#188/#303: API recipe runs GPU-less with claim-delivered endpoint details."""
 
 import json
 import os
@@ -35,29 +35,50 @@ class _FakeRedis:
 
 
 class _FakeHttp:
+    def __init__(self):
+        self.calls = []
+
     def post(self, url, headers=None, json=None, timeout=None):
+        self.calls.append({"url": url, "json": json})
         return type("R", (), {"status_code": 200, "raise_for_status": lambda self=None: None})()
 
     def delete(self, url, headers=None):
+        self.calls.append({"url": url})
         return type("R", (), {"status_code": 200, "raise_for_status": lambda self=None: None})()
 
 
 def _job(recipe_overrides):
+    endpoint = {
+        "endpoint_id": "fish",
+        "base_url": "http://tts:8080/v1",
+        "api_key": "secret-key",
+        "model": "fish_audio",
+        "voice": "alloy",
+        "response_format": "wav",
+        "timeout_seconds": 90,
+    }
+    endpoint.update(recipe_overrides.pop("endpoint", {}))
     return {
         "job_id": "api-job",
         "package_url": "file://" + "/tmp" + "/",
-        "voice_recipe": {"image": "audiobook-recipe-openai-tts:local", "engine": "api", **recipe_overrides},
+        "resolved_recipe": {
+            "name": "openai-tts",
+            "version": "0.1.0",
+            "image": "audiobook-recipe-openai-tts:local",
+            "engine": "api",
+            "performance_style": "neutral",
+            "voice": "alloy",
+            "endpoint": endpoint,
+            **recipe_overrides,
+        },
         "performance_style": "neutral",
     }
 
 
 def _worker(tmp_path, monkeypatch, runner, settings_extra=None):
-    monkeypatch.setenv("TTS_API_BASE_URL", "http://tts:8080/v1")
-    monkeypatch.setenv("TTS_API_KEY", "secret-key")
-    monkeypatch.setenv("TTS_API_MODEL", "tts-1")
-    monkeypatch.setenv("TTS_API_VOICE", "alloy")
-    monkeypatch.setenv("TTS_API_RESPONSE_FORMAT", "wav")
-    monkeypatch.setenv("TTS_API_TIMEOUT_SECONDS", "90")
+    # Node-level TTS_API_* env must be ignored; the claim handoff is the only source.
+    monkeypatch.setenv("TTS_API_BASE_URL", "http://node-env-should-not-be-used/v1")
+    monkeypatch.setenv("TTS_API_KEY", "node-env-key")
     for var in ("LLM_BASE_URL", "LLM_API_KEY", "LLM_MODEL", "LLM_TIMEOUT_SECONDS", "LLM_SLOTS", "LLM_RETRY_BUDGET_SECONDS"):
         monkeypatch.delenv(var, raising=False)
 
@@ -82,7 +103,7 @@ def _worker(tmp_path, monkeypatch, runner, settings_extra=None):
     return TTSWorker(settings, runner=runner, http=_FakeHttp(), redis_client=_FakeRedis()), str(package_dir)
 
 
-def test_api_engine_job_skips_gpu_and_forwards_tts_api_env(tmp_path, monkeypatch):
+def test_api_engine_job_skips_gpu_and_uses_claim_endpoint_env(tmp_path, monkeypatch):
     runner = StubRunner(code=0)
     worker, package = _worker(tmp_path, monkeypatch, runner)
     job = _job({})
@@ -91,29 +112,118 @@ def test_api_engine_job_skips_gpu_and_forwards_tts_api_env(tmp_path, monkeypatch
     result = worker.process_job(job)
     assert result["job_id"] == "api-job"
     assert runner.calls[0]["gpu_required"] is False
+    assert runner.calls[0]["image"] == "audiobook-recipe-openai-tts:local"
     env = runner.calls[0]["env"]
     assert env["TTS_API_BASE_URL"] == "http://tts:8080/v1"
     assert env["TTS_API_KEY"] == "secret-key"
-    assert env["TTS_API_MODEL"] == "tts-1"
+    assert env["TTS_API_MODEL"] == "fish_audio"
     assert env["TTS_API_VOICE"] == "alloy"
     assert env["TTS_API_RESPONSE_FORMAT"] == "wav"
     assert env["TTS_API_TIMEOUT_SECONDS"] == "90"
 
 
-def test_normal_job_keeps_gpu_required(tmp_path, monkeypatch):
+def test_normal_job_keeps_gpu_required_and_does_not_receive_tts_env(tmp_path, monkeypatch):
     monkeypatch.setenv("GPU_DEVICE", "0")
     runner = StubRunner(code=0)
     worker, package = _worker(tmp_path, monkeypatch, runner)
     job = {
         "job_id": "normal-job",
         "package_url": "file://" + package + "/",
-        "voice_recipe": {"image": "test-recipe:latest", "engine": "indextts2.5"},
+        "resolved_recipe": {
+            "name": "test-recipe",
+            "version": "1.0",
+            "image": "test-recipe:latest",
+            "engine": "indextts2.5",
+            "performance_style": "neutral",
+            "voice": "",
+            "endpoint": None,
+        },
         "performance_style": "neutral",
     }
     result = worker.process_job(job)
     assert result["job_id"] == "normal-job"
     assert runner.calls[0]["gpu_required"] is True
-    assert runner.calls[0]["env"]["TTS_API_BASE_URL"] == "http://tts:8080/v1"
+    assert "TTS_API_BASE_URL" not in runner.calls[0]["env"]
+
+
+def test_missing_resolved_recipe_fails_without_defaulting(tmp_path, monkeypatch):
+    runner = StubRunner(code=0)
+    worker, package = _worker(tmp_path, monkeypatch, runner)
+    job = {
+        "job_id": "unresolved-job",
+        "package_url": "file://" + package + "/",
+        "voice_recipe": {"image": "audiobook-recipe-michael-cosyvoice:local"},
+        "performance_style": "neutral",
+    }
+    with pytest.raises(RuntimeError, match="no resolved recipe"):
+        worker.process_job(job)
+    assert runner.calls == []
+
+
+class _FailingEndpointRunner(StubRunner):
+    def __init__(self, status_code: int):
+        super().__init__(code=1)
+        self.status_code = status_code
+
+    def run(self, *args, **kwargs):
+        raise RuntimeError(
+            f"Recipe container exited 1; last log lines:\n"
+            f"TTS API request failed (HTTP {self.status_code}): upstream error"
+        )
+
+
+@pytest.mark.parametrize("status_code", [400, 503])
+def test_worker_fails_job_with_endpoint_status_code(tmp_path, monkeypatch, status_code):
+    from worker.tts.tests.test_tts_worker_claim import RecordingHttp, RecordingRedis, _claim_body, _message, _response
+
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    (pkg / "script.json").write_text("{}")
+    runner = _FailingEndpointRunner(status_code)
+    http = RecordingHttp({
+        "/jobs/j1/claim": _response(
+            200,
+            _claim_body(
+                "j1",
+                package_url=f"file://{pkg}/",
+                resolved_recipe={
+                    "name": "openai-tts",
+                    "version": "0.1.0",
+                    "image": "audiobook-recipe-openai-tts:local",
+                    "engine": "api",
+                    "performance_style": "neutral",
+                    "voice": "",
+                    "endpoint": {
+                        "base_url": "http://tts:8080/v1",
+                        "api_key": "k",
+                        "model": "fish_audio",
+                        "voice": "",
+                        "response_format": "wav",
+                        "timeout_seconds": 90,
+                    },
+                },
+            ),
+        ),
+    })
+    redis = RecordingRedis(_message("j1"))
+    worker = TTSWorker(
+        {
+            "node_id": "e2e-node",
+            "coordinator_url": "http://coordinator.test/api/v1",
+            "api_key": "***",
+            "redis_host": "localhost",
+            "redis_port": 6379,
+            "storage_root": str(tmp_path),
+            "output_prefix": str(tmp_path / "out") + "/",
+        },
+        runner=runner,
+        http=http,
+        redis_client=redis,
+    )
+    worker.run(max_jobs=1)
+    fails = [c for c in http.calls if c["url"].endswith("/jobs/j1/fail")]
+    assert fails, "worker must report the failure through /fail"
+    assert f"HTTP {status_code}" in fails[0]["json"]["error"]
 
 
 class _FakeContainer:

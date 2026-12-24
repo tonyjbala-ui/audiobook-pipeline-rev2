@@ -163,7 +163,7 @@ def _setup(tmp_path, code=0):
         "job_id": "test-job",
         "output_prefix": f"file://{prefix}/",
         "package_url": "file://" + str(input_dir) + "/",
-        "voice_recipe": {"image": "test:latest"},
+        "resolved_recipe": {"name": "test", "version": "1.0", "image": "test:latest", "engine": "cosyvoice3", "performance_style": "neutral", "voice": "", "endpoint": None},
         "performance_style": "neutral",
     }
     return worker, runner, job, prefix

@@ -189,9 +189,6 @@ class DockerManager:
             "GPU_DEVICE": os.environ.get("GPU_DEVICE", ""),
             **self._llm_env(),
         }
-        if worker_type == "tts":
-            env["DEFAULT_RECIPE_IMAGE"] = self.settings.recipe_image
-            env.update(self._tts_api_env())
         volumes = ["/var/lib/audiobook:/var/lib/audiobook"]
         extra_devices: list[str] = []
         if worker_type == "tts":
@@ -204,16 +201,6 @@ class DockerManager:
         import time
 
         self.worker_started_at[name] = time.time()
-
-    def _tts_api_env(self) -> dict[str, str]:
-        return {
-            "TTS_API_BASE_URL": self.settings.tts_api_base_url,
-            "TTS_API_KEY": self.settings.tts_api_api_key,
-            "TTS_API_MODEL": self.settings.tts_api_model,
-            "TTS_API_VOICE": self.settings.tts_api_voice,
-            "TTS_API_RESPONSE_FORMAT": self.settings.tts_api_response_format,
-            "TTS_API_TIMEOUT_SECONDS": str(self.settings.tts_api_timeout_seconds),
-        }
 
     def _llm_env(self) -> dict[str, str]:
         return {

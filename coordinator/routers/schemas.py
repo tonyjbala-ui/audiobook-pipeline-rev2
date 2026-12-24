@@ -126,3 +126,48 @@ class PresignObjectIn(BaseModel):
 class PresignIn(BaseModel):
     objects: list[PresignObjectIn] = Field(min_length=1, max_length=50)
     claim_token: str | None = None
+
+
+class TTSEndpointIn(BaseModel):
+    endpoint_id: str | None = Field(
+        default=None,
+        description="Stable endpoint id; generated when omitted",
+    )
+    base_url: str = Field(
+        description="OpenAI-compatible TTS API base URL (with or without trailing /v1)",
+    )
+    api_key: str = Field(default="", description="Bearer token for the endpoint")
+    model: str | None = Field(
+        default=None,
+        description="Model id to bind this endpoint to; discovered from /v1/models when omitted",
+    )
+    response_format: str = Field(default="wav")
+    timeout_seconds: int = Field(default=120, ge=1)
+
+
+class TTSEndpointOut(BaseModel):
+    endpoint_id: str
+    base_url: str
+    model: str
+    voices: list[str]
+    response_format: str
+    timeout_seconds: int
+    available: bool
+    status: str
+    last_error: str
+    last_checked_at: str | None
+    has_api_key: bool
+
+
+class TTSEndpointListOut(BaseModel):
+    endpoints: list[TTSEndpointOut]
+    total: int
+
+
+class TTSEndpointRemovedOut(BaseModel):
+    endpoint_id: str
+    removed: bool
+
+
+class RecipeManifestOut(BaseModel):
+    recipes: list[dict]

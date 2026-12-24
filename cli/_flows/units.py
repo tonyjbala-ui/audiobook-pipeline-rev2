@@ -47,6 +47,9 @@ def _install_coordinator_files(host, prefix: str, state: dict) -> None:
     # /opt/audiobook/schemas/job.json at import time). Without this copy the
     # installed-prefix image build fails on COPY schemas: not found.
     _copy_tree(host, root / "schemas", prefix + "/schemas")
+    # #303: coordinator.Dockerfile COPYs recipe/ so the coordinator can load
+    # and serve the recipe/voice manifest at /api/v1/recipes.
+    _copy_tree(host, root / "recipe", prefix + "/recipe")
     host.write(prefix + "/config/coordinator.yaml", (root / "config" / "coordinator.yaml").read_text())
 
 

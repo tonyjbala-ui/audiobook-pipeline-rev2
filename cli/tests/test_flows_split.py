@@ -88,6 +88,8 @@ def test_git_and_run_seams_reach_the_split_update(monkeypatch, tmp_path):
     (tmp_path / "deploy" / "coordinator.Dockerfile").write_text("# Dockerfile\n")
     (tmp_path / "package_contract").mkdir()
     (tmp_path / "package_contract" / "contract.py").write_text("CONTRACT = 'new'\n")
+    (tmp_path / "recipe").mkdir()
+    (tmp_path / "recipe" / "README.md").write_text("recipe\n")
 
     calls = []
 

@@ -9,12 +9,12 @@ import pytest
 from worker.common.llm_client import LLMClient, LLMError, LLMSettings
 from worker.prep.llm.analyzer import LLMAnalyzer, normalize_analysis
 from worker.prep.llm.prompts import SYSTEM_PROMPT
-from worker.prep.llm.recipe_catalog import RecipeCatalog, load_recipe_catalog
+from package_contract.recipe_catalog import RecipeCatalog, load_recipe_catalog
 
 
 @pytest.fixture(autouse=True)
 def _no_recipe_dir_override(monkeypatch):
-    monkeypatch.delenv("PREP_RECIPE_DIR", raising=False)
+    monkeypatch.delenv("RECIPE_DIR", raising=False)
 
 
 def _raw(styles, recipes=()):

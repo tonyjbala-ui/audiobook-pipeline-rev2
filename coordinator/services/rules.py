@@ -34,14 +34,23 @@ def validate_queues(queues: list[str]) -> None:
         raise ApiError(400, "invalid_request", "unknown queue", {"queues": unknown})
 
 
-def effective_queues(allowed: list[str], requested: list[str], hardware: dict | None) -> list[str]:
+def effective_queues(
+    allowed: list[str],
+    requested: list[str],
+    hardware: dict | None,
+    endpoint_models_available: bool = False,
+) -> list[str]:
+    """Intersect allowed/requested queues with node capability.
+
+    Convert requires a GPU for local recipes, or a live coordinator-owned TTS
+    endpoint for the GPU-less API recipes (#303). The node no longer carries
+    endpoint config, so availability is global coordinator state.
+    """
     allowed_set = set(allowed or [])
     requested_set = set(requested or [])
     chosen = [queue for queue in QUEUES if queue in allowed_set and queue in requested_set]
     gpu = None if not hardware else hardware.get("gpu")
-    tts_api = None if not hardware else hardware.get("tts_api")
-    tts_api_ok = bool(tts_api.get("configured")) if isinstance(tts_api, dict) else bool(tts_api)
-    if not gpu and not tts_api_ok:
+    if not gpu and not endpoint_models_available:
         chosen = [queue for queue in chosen if queue != "convert"]
     return chosen
 

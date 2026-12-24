@@ -1,69 +1,60 @@
-"""The supervisor owns the TTS API config and injects TTS_API_* into the TTS worker (#188)."""
+"""#303: nodes hold no TTS API or default recipe image config.
 
-from __future__ import annotations
+The coordinator owns TTS endpoints and resolves recipes at claim time, so the
+supervisor neither reads a `tts_api:` block nor injects TTS_API_* or
+DEFAULT_RECIPE_IMAGE into the TTS worker.
+"""
 
 from pathlib import Path
 
 from supervisor.config import load_settings
-from supervisor.docker_manager import DockerManager
+from supervisor.coordinator_client import CoordinatorClient
+from supervisor.docker_manager import DockerManager, ProbeRunner
 
 
-def test_load_settings_reads_tts_api_block(tmp_path: Path):
+class _StubRunner(ProbeRunner):
+    def __init__(self):
+        self.runs = []
+        self.running_containers = set()
+
+    def running(self, name: str) -> bool:
+        return name in self.running_containers
+
+    def start_worker(self, name, image, env, gpu, volumes, extra_devices):
+        self.runs.append((name, image, env))
+        self.running_containers.add(name)
+
+    def stop_worker(self, name: str) -> None:
+        self.running_containers.discard(name)
+
+
+def test_supervisor_config_ignores_legacy_tts_api_and_recipe_image(tmp_path: Path, monkeypatch):
     cfg = tmp_path / "supervisor.yaml"
     cfg.write_text(
-        "tts_api:\n"
-        "  base_url: http://tts:8080/v1\n"
-        "  api_key: secret-key\n"
-        "  model: tts-1\n"
-        "  voice: alloy\n"
-        "  response_format: wav\n"
-        "  timeout_seconds: 45\n"
+        "node:\n  id: n1\n"
+        "tts_api:\n  base_url: http://tts:8080/v1\n  api_key: secret\n"
+        "docker:\n  images:\n    recipe: audiobook-recipe-michael-cosyvoice:local\n"
     )
+    for var in ("TTS_API_BASE_URL", "TTS_API_KEY", "TTS_API_MODEL", "TTS_API_VOICE", "RECIPE_IMAGE"):
+        monkeypatch.delenv(var, raising=False)
     settings = load_settings(cfg)
-    assert settings.tts_api_base_url == "http://tts:8080/v1"
-    assert settings.tts_api_api_key == "secret-key"
-    assert settings.tts_api_model == "tts-1"
-    assert settings.tts_api_voice == "alloy"
-    assert settings.tts_api_response_format == "wav"
-    assert settings.tts_api_timeout_seconds == 45
+    assert not hasattr(settings, "tts_api_base_url")
+    assert not hasattr(settings, "recipe_image")
 
 
-def test_load_settings_tts_api_defaults(tmp_path: Path):
-    cfg = tmp_path / "supervisor.yaml"
-    cfg.write_text("node: {}\n")
-    settings = load_settings(cfg)
-    assert settings.tts_api_base_url == ""
-    assert settings.tts_api_model == ""
-    assert settings.tts_api_voice == ""
-    assert settings.tts_api_response_format == "wav"
-    assert settings.tts_api_timeout_seconds == 120
-
-
-def test_load_settings_tts_api_bad_timeout_falls_back(tmp_path: Path):
-    cfg = tmp_path / "supervisor.yaml"
-    cfg.write_text("tts_api:\n  timeout_seconds: not-an-int\n")
-    settings = load_settings(cfg)
-    assert settings.tts_api_timeout_seconds == 120
-
-
-def test_manager_tts_api_env_values(tmp_path: Path):
+def test_manager_does_not_inject_tts_api_or_default_recipe_image(tmp_path: Path):
     cfg = tmp_path / "supervisor.yaml"
     cfg.write_text(
-        "tts_api:\n"
-        "  base_url: http://tts:8080/v1\n"
-        "  api_key: secret-key\n"
-        "  model: tts-1\n"
-        "  voice: alloy\n"
-        "  response_format: flac\n"
-        "  timeout_seconds: 90\n"
+        "node:\n  id: n1\n"
+        "coordinator:\n  url: http://c/api/v1\n  api_key: k\n"
+        "docker:\n  images:\n    tts: audiobook-worker-tts:local\n"
     )
     settings = load_settings(cfg)
-    manager = DockerManager.__new__(DockerManager)
-    manager.settings = settings
-    env = manager._tts_api_env()
-    assert env["TTS_API_BASE_URL"] == "http://tts:8080/v1"
-    assert env["TTS_API_KEY"] == "secret-key"
-    assert env["TTS_API_MODEL"] == "tts-1"
-    assert env["TTS_API_VOICE"] == "alloy"
-    assert env["TTS_API_RESPONSE_FORMAT"] == "flac"
-    assert env["TTS_API_TIMEOUT_SECONDS"] == "90"
+    client = CoordinatorClient(settings)
+    runner = _StubRunner()
+    manager = DockerManager(settings, runner, client)
+    manager.start_worker("tts")
+    name, image, env = runner.runs[0]
+    assert name == "audiobook-worker-tts"
+    assert "DEFAULT_RECIPE_IMAGE" not in env
+    assert not any(key.startswith("TTS_API_") for key in env)

@@ -21,7 +21,7 @@ python -m worker.prep.worker
 The worker reads `config/worker-prep.yaml` (path overridable via `PREP_WORKER_CONFIG`). Key config values:
 
 - `redis.*`: Redis connection for the job queue
-- `coordinator.url` and `coordinator.api_key`: for registration, heartbeats, and completion reports
+- `coordinator.url` and `coordinator.api_key`: for registration, heartbeats, completion reports, and fetching the coordinator-served voice manifest at `GET /api/v1/recipes` (#303); recommendations fail closed when that manifest is unavailable
 - `storage.root`: local storage root (default `/var/lib/audiobook`)
 - `LLM_*` env vars (`LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, ...): OpenAI-compatible LLM settings for book analysis, injected by the supervisor from `config/supervisor.yaml` (#97)
 

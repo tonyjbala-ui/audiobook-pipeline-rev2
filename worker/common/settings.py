@@ -19,8 +19,6 @@ def flatten_worker_settings(raw: dict) -> dict:
       - coordinator_url, api_key from coordinator.*
       - llm nested block kept as `llm`
       - output_prefix from processing.output_prefix or STORAGE_ROOT-based default
-      - default_recipe_image from env DEFAULT_RECIPE_IMAGE or top-level or
-        `audiobook-recipe-michael-cosyvoice:local`
     """
     raw = raw or {}
     worker = raw.get("worker") or {}
@@ -68,11 +66,6 @@ def flatten_worker_settings(raw: dict) -> dict:
     storage_root = str(
         storage.get("root") or os.environ.get("STORAGE_ROOT", "/var/lib/audiobook")
     ).rstrip("/")
-    default_recipe_image = (
-        os.environ.get("DEFAULT_RECIPE_IMAGE", "").strip()
-        or str(raw.get("default_recipe_image", "")).strip()
-        or "audiobook-recipe-michael-cosyvoice:local"
-    )
 
     return {
         "node_id": node_id,
@@ -86,7 +79,6 @@ def flatten_worker_settings(raw: dict) -> dict:
         "llm": llm,
         "output_prefix": output_prefix,
         "storage_root": storage_root,
-        "default_recipe_image": default_recipe_image,
     }
 
 

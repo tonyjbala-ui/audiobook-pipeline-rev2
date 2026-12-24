@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from worker.prep.llm.recipe_catalog import RecipeCatalog, load_recipe_catalog
+from package_contract.recipe_catalog import RecipeCatalog, load_recipe_catalog
 
 SYSTEM_PROMPT = """You analyze books for an audiobook production pipeline.
 Return a single JSON object with exactly these keys:

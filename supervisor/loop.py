@@ -100,11 +100,7 @@ def run_loop(client: CoordinatorClient, docker: DockerManager, sleep, stop,
     does the loop raise, so systemd can restart the supervisor.
     """
     info = hardware if hardware is not None else detect_hardware()
-    # Capability declaration, never the endpoint itself: the coordinator
-    # keeps convert only when the node declares a GPU or the TTS API
-    # configured; the API URL/key never leave the node.
     info = dict(info)
-    info["tts_api"] = {"configured": bool(client.settings.tts_api_base_url)}
     if not register_with_retry(client, info, sleep, stop, pause=pause, clock=clock):
         return
     logger.info("Registered with coordinator, entering main loop")

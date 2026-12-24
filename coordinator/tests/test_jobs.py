@@ -96,7 +96,10 @@ def test_submit_convert_job(app, sql, tmp_path):
         json={
             "type": "convert",
             "prep_job_id": prep_id,
-            "metadata": {"performance_style": "neutral"},
+            "metadata": {
+                "performance_style": "neutral",
+                "voice_recipe": {"name": "michael-cosyvoice"},
+            },
         },
     )
     assert response.status_code == 201, response.text
@@ -128,7 +131,7 @@ def test_complete_convert_job_from_submitted(app, sql, tmp_path):
         json={
             "type": "convert",
             "prep_job_id": prep_id,
-            "metadata": {},
+            "metadata": {"voice_recipe": {"name": "michael-cosyvoice"}},
         },
     )
     job_id = created.json()["job_id"]
@@ -382,7 +385,7 @@ def test_prep_complete_with_chain_flag_submits_convert_and_is_idempotent(
                 "author": "Frank Herbert",
                 "language": "en",
                 "customer_id": "cust-42",
-                "voice_recipe": {"image": "audiobook-recipe-test:local"},
+                "voice_recipe": {"name": "michael-cosyvoice"},
                 "performance_style": "noir-mystery",
                 "archive_identifier": "dune1965",
                 "submit_convert_on_complete": True,
@@ -415,7 +418,8 @@ def test_prep_complete_with_chain_flag_submits_convert_and_is_idempotent(
     assert convert_row["type"] == "convert"
     assert convert_row["status"] == "submitted"
     assert convert_row["package_url"] == f"file://{pkg}/"
-    assert convert_row["voice_recipe"] == {"image": "audiobook-recipe-test:local"}
+    assert convert_row["voice_recipe"]["name"] == "michael-cosyvoice"
+    assert convert_row["voice_recipe"]["image"] == "audiobook-recipe-michael-cosyvoice:local"
     assert convert_row["performance_style"] == "noir-mystery"
     assert convert_row["metadata"]["title"] == "Dune"
     assert convert_row["metadata"]["author"] == "Frank Herbert"
@@ -434,7 +438,8 @@ def test_prep_complete_with_chain_flag_submits_convert_and_is_idempotent(
     queued = json.loads(redis_client.lpop(CONVERT_QUEUE))
     assert queued["job_id"] == convert_id
     assert queued["package_url"] == f"file://{pkg}/"
-    assert queued["voice_recipe"] == {"image": "audiobook-recipe-test:local"}
+    assert queued["voice_recipe"]["name"] == "michael-cosyvoice"
+    assert queued["voice_recipe"]["image"] == "audiobook-recipe-michael-cosyvoice:local"
     assert queued["performance_style"] == "noir-mystery"
 
     # Retrying completion must not create a duplicate convert job.

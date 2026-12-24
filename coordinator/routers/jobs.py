@@ -63,7 +63,13 @@ def submit_job(
     if (body.target_worker is not None or body.bypass_constraints is not None) and PIN_JOBS not in principal.scopes:
         raise ApiError(403, "forbidden", "jobs:pin scope required to pin a job or bypass constraints")
     payload = job_service.submit_job(
-        conn, body.model_dump(), request.app.state.settings, request.app.state.redis, principal
+        conn,
+        body.model_dump(),
+        request.app.state.settings,
+        request.app.state.redis,
+        principal,
+        recipe_catalog=request.app.state.recipe_catalog,
+        endpoints=request.app.state.tts_endpoints,
     )
     return Response(
         content=__import__("json").dumps(payload),

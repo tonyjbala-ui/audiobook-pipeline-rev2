@@ -19,7 +19,12 @@ from xml.etree import ElementTree as ET
 import httpx
 import redis
 
-from package_contract import build_manifest, validate_package_files
+from package_contract import (
+    RecipeManifestError,
+    build_manifest,
+    catalog_from_manifest,
+    validate_package_files,
+)
 from worker.common.llm_client import llm_settings_from_mapping
 from worker.common.settings import flatten_worker_settings, job_output_prefix
 from worker.common.storage import (
@@ -252,6 +257,54 @@ class PrepWorker:
 
     def _headers(self) -> dict:
         return {"Authorization": f"Bearer {self.api_key}"}
+
+    def _fetch_recipe_catalog(self):
+        """Fetch the coordinator-served voice manifest (#273/#303).
+
+        The coordinator is the source of truth for which recipes/voices are
+        possible right now. Unreachable, malformed, or empty manifests fail
+        closed with a named error rather than falling back to a local catalog
+        or invented ids.
+        """
+        url = f"{self.coordinator_url}/recipes"
+        try:
+            response = self.http.get(url, headers=self._headers())
+        except httpx.HTTPError as exc:
+            raise RecipeManifestError(
+                f"voice manifest unreachable at {url}: {exc}"
+            ) from exc
+        if response.status_code != 200:
+            raise RecipeManifestError(
+                f"voice manifest fetch at {url} returned HTTP {response.status_code}"
+            )
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise RecipeManifestError(
+                f"voice manifest from {url} is not JSON: {exc}"
+            ) from exc
+        try:
+            catalog = catalog_from_manifest(payload)
+        except RecipeManifestError as exc:
+            raise RecipeManifestError(
+                f"voice manifest from {url} is malformed: {exc}"
+            ) from exc
+        if not catalog:
+            raise RecipeManifestError(
+                f"voice manifest at {url} is empty: the coordinator serves no "
+                "enabled recipes"
+            )
+        return catalog
+
+    def _ensure_recipe_catalog(self) -> None:
+        """Arm the analyzer with the current coordinator-served manifest."""
+        if not hasattr(self.analyzer, "recipe_catalog"):
+            return
+        if getattr(self.analyzer, "recipe_catalog", None) is not None:
+            return
+        if getattr(self.analyzer, "recipe_dir", None) is not None:
+            return
+        self.analyzer.recipe_catalog = self._fetch_recipe_catalog()
 
     def _presign(self, job: dict, objects: list[dict]) -> dict[str, str]:
         """Runtime-only per-object URLs from the claim-bound coordinator endpoint."""
@@ -833,6 +886,9 @@ class PrepWorker:
 
         logger.info("Analyzing book...")
         self.report_progress(job_id, {"stage": "analysis", "percent": 80})
+        # #303: recommendations must come only from the coordinator-served
+        # manifest; a broken/unavailable manifest fails the job by name.
+        self._ensure_recipe_catalog()
         llm_analysis = self.analyzer.analyze(
             title=title,
             author=author,

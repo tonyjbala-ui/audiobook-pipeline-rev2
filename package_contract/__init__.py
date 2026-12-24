@@ -16,17 +16,35 @@ from .contract import (
     validate_package_dir,
     validate_package_files,
 )
+from .recipe_catalog import (
+    RecipeCatalog,
+    RecipeManifestError,
+    RecipeSpec,
+    StyleSpec,
+    catalog_from_manifest,
+    load_recipe_catalog,
+    manifest_from_catalog,
+    resolve_recipe_dir,
+)
 
 __all__ = [
     "ARTIFACT_LOGICAL_NAMES",
     "DEFAULT_QUALITY_PROFILE",
     "MANIFEST_VERSION",
     "QUALITY_PROFILES",
+    "RecipeCatalog",
+    "RecipeManifestError",
+    "RecipeSpec",
     "SUPPORTED_MANIFEST_VERSIONS",
+    "StyleSpec",
     "Violation",
     "build_manifest",
+    "catalog_from_manifest",
     "cross_reference_errors",
+    "load_recipe_catalog",
+    "manifest_from_catalog",
     "pronunciation_errors",
+    "resolve_recipe_dir",
     "validate_package_dir",
     "validate_package_files",
 ]

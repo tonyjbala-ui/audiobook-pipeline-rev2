@@ -215,7 +215,7 @@ def test_tts_worker_process_job(tmp_path, monkeypatch):
     job = {
         "job_id": "test-job",
         "package_url": "file://" + str(input_dir) + "/",
-        "voice_recipe": {"name": "test", "version": "1.0", "image": "test-recipe:latest"},
+        "resolved_recipe": {"name": "test", "version": "1.0", "image": "test-recipe:latest", "engine": "cosyvoice3", "performance_style": "neutral", "voice": "", "endpoint": None},
         "performance_style": "neutral",
     }
 
@@ -295,7 +295,7 @@ def test_tts_worker_fails_on_nonzero_exit(tmp_path):
     job = {
         "job_id": "test-job",
         "package_url": "file://" + str(input_dir) + "/",
-        "voice_recipe": {"image": "test:latest"},
+        "resolved_recipe": {"name": "test", "version": "1.0", "image": "test:latest", "engine": "cosyvoice3", "performance_style": "neutral", "voice": "", "endpoint": None},
         "performance_style": "neutral",
     }
 
@@ -384,7 +384,7 @@ def test_process_job_raises_job_cancelled_before_runner_when_flag_set(tmp_path):
     job = {
         "job_id": "test-job",
         "package_url": "file://" + str(tmp_path) + "/",
-        "voice_recipe": {"image": "test:latest"},
+        "resolved_recipe": {"name": "test", "version": "1.0", "image": "test:latest", "engine": "cosyvoice3", "performance_style": "neutral", "voice": "", "endpoint": None},
         "performance_style": "neutral",
     }
     with pytest.raises(JobCancelled):
@@ -418,7 +418,7 @@ def test_process_job_raises_job_cancelled_mid_run_and_skips_complete(tmp_path):
     job = {
         "job_id": "test-job",
         "package_url": "file://" + str(tmp_path) + "/",
-        "voice_recipe": {"image": "test:latest"},
+        "resolved_recipe": {"name": "test", "version": "1.0", "image": "test:latest", "engine": "cosyvoice3", "performance_style": "neutral", "voice": "", "endpoint": None},
         "performance_style": "neutral",
     }
     with pytest.raises(JobCancelled):
@@ -645,7 +645,7 @@ def test_process_job_fails_the_job_when_packaging_is_invalid(tmp_path):
     job = {
         "job_id": "bad-packaging-job",
         "package_url": "file://" + str(input_dir) + "/",
-        "voice_recipe": {"name": "test", "version": "1.0", "image": "test-recipe:latest"},
+        "resolved_recipe": {"name": "test", "version": "1.0", "image": "test-recipe:latest", "engine": "cosyvoice3", "performance_style": "neutral", "voice": "", "endpoint": None},
     }
 
     with pytest.raises(RuntimeError, match="packaging validation failed"):
@@ -702,7 +702,7 @@ def test_tts_process_job_completes_s3_job_with_s3_free_node_env(tmp_path, monkey
         "type": "convert",
         "package_url": "s3://pipeline-bucket/packages/j-prep/",
         "output_prefix": "s3://pipeline-bucket/audio/j-tts-s3/",
-        "voice_recipe": {"name": "test", "version": "1.0", "image": "test-recipe:latest"},
+        "resolved_recipe": {"name": "test", "version": "1.0", "image": "test-recipe:latest", "engine": "cosyvoice3", "performance_style": "neutral", "voice": "", "endpoint": None},
         "_claim_token": "tok-1",
     }
 

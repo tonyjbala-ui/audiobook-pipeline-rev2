@@ -470,12 +470,24 @@ class TTSWorker:
             self._stop_job_heartbeat()
 
     def _process_job_inner(self, job: dict, job_id: str) -> dict:
-        recipe = job.get("voice_recipe", {})
+        # #303: the coordinator resolved the recipe and endpoint at claim
+        # time. The worker performs no recipe/image selection and has no
+        # silent default: a missing resolved recipe is a hard failure.
+        resolved = job.get("resolved_recipe")
+        if not isinstance(resolved, dict) or not resolved.get("image"):
+            raise RuntimeError(
+                "convert job has no resolved recipe from the coordinator claim response"
+            )
         # engine == "api" is the ONE signal that a recipe needs no GPU
         # (the OpenAI-compatible TTS API recipe). Everything else stays
         # GPU-or-fail (#103).
-        gpu_required = recipe.get("engine") != "api"
-        image = recipe.get("image") or self.settings.get("default_recipe_image") or os.environ.get("DEFAULT_RECIPE_IMAGE") or "audiobook-recipe-michael-cosyvoice:local"
+        gpu_required = resolved.get("engine") != "api"
+        image = resolved["image"]
+        endpoint = resolved.get("endpoint")
+        if not gpu_required and not isinstance(endpoint, dict):
+            raise RuntimeError(
+                f"resolved api recipe '{resolved.get('name')}' has no endpoint details"
+            )
 
         import pathlib
         import shutil
@@ -518,18 +530,30 @@ class TTSWorker:
             self.check_cancelled(job_id)
 
             env = {
-                "RECIPE_VERSION": recipe.get("version", ""),
-                "PERFORMANCE_STYLE": job.get("performance_style", "neutral"),
+                "RECIPE_VERSION": resolved.get("version") or "",
+                "PERFORMANCE_STYLE": resolved.get("performance_style")
+                or job.get("performance_style", "neutral"),
                 "COVER_ART": "/input/cover.jpg",
                 "CHECKPOINT_DIR": "/checkpoint",
             }
             env.update(llm_env(llm_settings_from_mapping(self.settings)))
-            # Forward the TTS API config out of band — the supervisor owns
-            # it, provisioned like the LLM endpoint. Prefix rule, not a
-            # duplicated name list.
-            for key, value in os.environ.items():
-                if key.startswith("TTS_API_"):
-                    env[key] = value
+            if isinstance(endpoint, dict):
+                env.update(
+                    {
+                        "TTS_API_BASE_URL": str(endpoint.get("base_url") or ""),
+                        "TTS_API_KEY": str(endpoint.get("api_key") or ""),
+                        "TTS_API_MODEL": str(endpoint.get("model") or ""),
+                        "TTS_API_VOICE": str(
+                            endpoint.get("voice") or resolved.get("voice") or ""
+                        ),
+                        "TTS_API_RESPONSE_FORMAT": str(
+                            endpoint.get("response_format") or "wav"
+                        ),
+                        "TTS_API_TIMEOUT_SECONDS": str(
+                            endpoint.get("timeout_seconds") or 120
+                        ),
+                    }
+                )
 
             # Persistent model cache: mount <storage_root>/models into the
             # recipe container at /models and point HF_HOME there, so engine

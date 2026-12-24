@@ -220,6 +220,7 @@ def test_update_coordinator_deploys_the_nested_package_and_verifies(monkeypatch,
     assert host.read(prefix + "/main.py") == "MAIN = 'stale'\n"
     assert host.read(prefix + "/REVISION") == "rev" + "a" * 40
     assert host.read(prefix + "/coordinator.Dockerfile") == "# coordinator.Dockerfile\n"
+    assert host.read(prefix + "/recipe/voice.txt") == "voice\n"
     # Runtime state owned by install/apply is untouched.
     assert host.read(linux_paths()["coordinator_env"]) == before_env
     assert host.read(compose) == before_compose
@@ -343,6 +344,7 @@ def test_install_syncs_package_contract_for_both_roles():
     install_coordinator(coord, coordinator_state(), [])
     cprefix = linux_paths()["coordinator_prefix"]
     assert cprefix + "/package_contract/contract.py" in coord.files
+    assert cprefix + "/recipe/openai-tts/recipe.yaml" in coord.files
     node = MemoryHost(ips=["10.0.0.5"])
     install_node(node, node_state(), FakeApi(), [])
     nprefix = linux_paths()["node_prefix"]
@@ -476,10 +478,11 @@ def test_windows_node_task_and_prep_without_gpu():
     assert host.units == {}
     linux = MemoryHost(gpu=False, ips=["10.0.0.5"])
     messages = []
-    refused = install_node(linux, node_state(queues=["convert"]), FakeApi(), messages)
-    assert refused["code"] == EXIT_PRECONDITION
-    assert "nvidia-driver" not in linux.packages
-    assert any("driver" in line for line in messages)
+    # #303: GPU-less convert is allowed; the coordinator hands API endpoint
+    # details at claim time instead of requiring node-level TTS config.
+    allowed = install_node(linux, node_state(queues=["convert"]), FakeApi(), messages)
+    assert allowed["code"] == EXIT_OK
+    assert "nvidia-container-toolkit" not in linux.packages
     prep = MemoryHost(gpu=False, ips=["10.0.0.5"])
     assert install_node(prep, node_state(queues=["prep"]), FakeApi(), [])["code"] == EXIT_OK
     assert "nvidia-container-toolkit" not in prep.packages
@@ -632,7 +635,7 @@ def test_standalone_invites_a_local_node_and_checks_its_key():
     assert patched_body["working_hours"] == {"enabled": False, "start": "00:00", "end": "23:59", "timezone": "UTC"}
 
 
-def test_standalone_gpu_less_api_node_env_carries_skip_and_tts_api():
+def test_standalone_gpu_less_node_env_carries_skip_and_no_tts_api():
     host = MemoryHost(gpu=False)
     api = FakeApi()
     state = coordinator_state()
@@ -641,22 +644,13 @@ def test_standalone_gpu_less_api_node_env_carries_skip_and_tts_api():
         "queues": ["prep", "convert"],
         "probe_image": "audiobook-probe:dev",
         "gpu_images": False,
-        "tts_api": {
-            "base_url": "http://tts.example:8092/v1",
-            "api_key": "tts-key",
-            "model": "fish_audio",
-            "voice": "",
-        },
         "llm": {"base_url": "http://100.64.0.9:8081/v1", "api_key": "", "model": ""},
     })
     result = install_standalone(host, state, api, [])
     assert result["code"] == EXIT_OK
     node_env = parse_env(host.read(linux_paths()["node_env"]))
     assert node_env["AUDIOBOOK_SKIP_GPU_IMAGES"] == "1"
-    assert node_env["TTS_API_BASE_URL"] == "http://tts.example:8092/v1"
-    assert node_env["TTS_API_KEY"] == "tts-key"
-    assert node_env["TTS_API_MODEL"] == "fish_audio"
-    assert node_env["TTS_API_VOICE"] == ""
+    assert not any(key.startswith("TTS_API_") for key in node_env)
 
 
 def test_standalone_fails_fast_before_installing_coordinator_without_llm():
@@ -790,34 +784,18 @@ def test_coordinator_uninstall_keeps_env_unless_purged():
     assert linux_paths()["coordinator_env"] not in host.files
 
 
-def test_gpu_less_api_node_with_tts_api_base_url_is_allowed():
-    state = {
-        "queues": ["prep", "convert"],
-        "tts_api": {"base_url": "http://tts.example:9000/v1", "api_key": "", "model": "m", "voice": ""},
-    }
+def test_gpu_less_convert_node_is_allowed_without_node_endpoint_config():
+    state = {"queues": ["prep", "convert"]}
     code, packages = node_packages(state, MemoryHost(gpu=False), False)
     assert code == EXIT_OK
     assert packages == ["docker-ce"]
 
 
-def test_gpu_less_convert_node_without_tts_api_refused():
-    state = {"queues": ["prep", "convert"]}
-    code, packages = node_packages(state, MemoryHost(gpu=False), False)
-    assert code == EXIT_PRECONDITION
-    assert packages == []
-
-
-def test_render_node_env_sets_gpu_skip_and_tts_api():
-    state = node_state(
-        gpu_images=False,
-        tts_api={"base_url": "http://tts.example:9000/v1", "api_key": "k", "model": "m", "voice": "v"},
-    )
+def test_render_node_env_sets_gpu_skip_and_no_tts_api():
+    state = node_state(gpu_images=False)
     env = render_node_env(state)
     assert env["AUDIOBOOK_SKIP_GPU_IMAGES"] == "1"
-    assert env["TTS_API_BASE_URL"] == "http://tts.example:9000/v1"
-    assert env["TTS_API_KEY"] == "k"
-    assert env["TTS_API_MODEL"] == "m"
-    assert env["TTS_API_VOICE"] == "v"
+    assert not any(key.startswith("TTS_API_") for key in env)
     env_gpu = render_node_env(node_state(gpu_images=True))
     assert env_gpu["AUDIOBOOK_SKIP_GPU_IMAGES"] == "0"
-    assert env_gpu["TTS_API_BASE_URL"] == ""
+    assert not any(key.startswith("TTS_API_") for key in env_gpu)

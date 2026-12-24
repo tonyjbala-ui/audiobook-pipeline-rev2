@@ -1197,6 +1197,193 @@
         }
       }
     },
+    "/api/v1/recipes": {
+      "get": {
+        "summary": "List Recipes",
+        "operationId": "list_recipes_api_v1_recipes_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecipeManifestOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/tts-endpoints": {
+      "get": {
+        "summary": "List Endpoints",
+        "operationId": "list_endpoints_api_v1_tts_endpoints_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TTSEndpointListOut"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Announce Endpoint",
+        "operationId": "announce_endpoint_api_v1_tts_endpoints_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TTSEndpointIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TTSEndpointOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/tts-endpoints/{endpoint_id}": {
+      "get": {
+        "summary": "Get Endpoint",
+        "operationId": "get_endpoint_api_v1_tts_endpoints__endpoint_id__get",
+        "parameters": [
+          {
+            "name": "endpoint_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Endpoint Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TTSEndpointOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Remove Endpoint",
+        "operationId": "remove_endpoint_api_v1_tts_endpoints__endpoint_id__delete",
+        "parameters": [
+          {
+            "name": "endpoint_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Endpoint Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TTSEndpointRemovedOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/tts-endpoints/{endpoint_id}/refresh": {
+      "post": {
+        "summary": "Refresh Endpoint",
+        "operationId": "refresh_endpoint_api_v1_tts_endpoints__endpoint_id__refresh_post",
+        "parameters": [
+          {
+            "name": "endpoint_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Endpoint Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TTSEndpointOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/jobs/{job_id}/presign": {
       "post": {
         "summary": "Presign Job Objects",
@@ -1860,6 +2047,23 @@
         ],
         "title": "ProbeIn"
       },
+      "RecipeManifestOut": {
+        "properties": {
+          "recipes": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Recipes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "recipes"
+        ],
+        "title": "RecipeManifestOut"
+      },
       "RegisterIn": {
         "properties": {
           "queues": {
@@ -1891,6 +2095,173 @@
           "working_hours"
         ],
         "title": "RegisterIn"
+      },
+      "TTSEndpointIn": {
+        "properties": {
+          "endpoint_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Endpoint Id",
+            "description": "Stable endpoint id; generated when omitted"
+          },
+          "base_url": {
+            "type": "string",
+            "title": "Base Url",
+            "description": "OpenAI-compatible TTS API base URL (with or without trailing /v1)"
+          },
+          "api_key": {
+            "type": "string",
+            "title": "Api Key",
+            "description": "Bearer token for the endpoint",
+            "default": ""
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model",
+            "description": "Model id to bind this endpoint to; discovered from /v1/models when omitted"
+          },
+          "response_format": {
+            "type": "string",
+            "title": "Response Format",
+            "default": "wav"
+          },
+          "timeout_seconds": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Timeout Seconds",
+            "default": 120
+          }
+        },
+        "type": "object",
+        "required": [
+          "base_url"
+        ],
+        "title": "TTSEndpointIn"
+      },
+      "TTSEndpointListOut": {
+        "properties": {
+          "endpoints": {
+            "items": {
+              "$ref": "#/components/schemas/TTSEndpointOut"
+            },
+            "type": "array",
+            "title": "Endpoints"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "endpoints",
+          "total"
+        ],
+        "title": "TTSEndpointListOut"
+      },
+      "TTSEndpointOut": {
+        "properties": {
+          "endpoint_id": {
+            "type": "string",
+            "title": "Endpoint Id"
+          },
+          "base_url": {
+            "type": "string",
+            "title": "Base Url"
+          },
+          "model": {
+            "type": "string",
+            "title": "Model"
+          },
+          "voices": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Voices"
+          },
+          "response_format": {
+            "type": "string",
+            "title": "Response Format"
+          },
+          "timeout_seconds": {
+            "type": "integer",
+            "title": "Timeout Seconds"
+          },
+          "available": {
+            "type": "boolean",
+            "title": "Available"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "last_error": {
+            "type": "string",
+            "title": "Last Error"
+          },
+          "last_checked_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Checked At"
+          },
+          "has_api_key": {
+            "type": "boolean",
+            "title": "Has Api Key"
+          }
+        },
+        "type": "object",
+        "required": [
+          "endpoint_id",
+          "base_url",
+          "model",
+          "voices",
+          "response_format",
+          "timeout_seconds",
+          "available",
+          "status",
+          "last_error",
+          "last_checked_at",
+          "has_api_key"
+        ],
+        "title": "TTSEndpointOut"
+      },
+      "TTSEndpointRemovedOut": {
+        "properties": {
+          "endpoint_id": {
+            "type": "string",
+            "title": "Endpoint Id"
+          },
+          "removed": {
+            "type": "boolean",
+            "title": "Removed"
+          }
+        },
+        "type": "object",
+        "required": [
+          "endpoint_id",
+          "removed"
+        ],
+        "title": "TTSEndpointRemovedOut"
       },
       "ValidationError": {
         "properties": {

@@ -188,7 +188,13 @@ def test_claim_job_merges_authoritative_job_from_claim_response():
             200,
             _claim_body(
                 "j1",
-                voice_recipe={"engine": "cosyvoice"},
+                voice_recipe={"name": "michael-cosyvoice"},
+                resolved_recipe={
+                    "name": "michael-cosyvoice",
+                    "image": "audiobook-recipe-michael-cosyvoice:local",
+                    "engine": "cosyvoice3",
+                    "endpoint": None,
+                },
                 performance_style={"pace": "slow"},
                 retry_count=2,
             ),
@@ -202,7 +208,9 @@ def test_claim_job_merges_authoritative_job_from_claim_response():
     # #125 item 5: the claim response is the authoritative job row — the
     # worker needs no broad read to get DB truth (voice_recipe and
     # performance_style come from the row, not the queue message)
-    assert job["voice_recipe"] == {"engine": "cosyvoice"}
+    assert job["voice_recipe"] == {"name": "michael-cosyvoice"}
+    assert job["resolved_recipe"]["name"] == "michael-cosyvoice"
+    assert job["resolved_recipe"]["image"] == "audiobook-recipe-michael-cosyvoice:local"
     assert job["performance_style"] == {"pace": "slow"}
     assert job["retry_count"] == 2
     # queue-message fields the coordinator does not echo survive
@@ -331,6 +339,15 @@ def test_process_job_renews_coordinator_lease_while_processing(tmp_path, monkeyp
         "type": "convert",
         "package_url": f"file://{package_dir}/",
         "input_url": f"file://{package_dir}/",
+        "resolved_recipe": {
+            "name": "test",
+            "version": "1.0",
+            "image": "test-recipe:latest",
+            "engine": "cosyvoice3",
+            "performance_style": "neutral",
+            "voice": "",
+            "endpoint": None,
+        },
         "_claim_token": "***",
     }
     result = worker.process_job(job)

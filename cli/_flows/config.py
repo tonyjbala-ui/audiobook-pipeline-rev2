@@ -19,10 +19,6 @@ def coordinator_packages(state: dict) -> list[str]:
 
 def node_packages(state: dict, host, windows: bool) -> tuple[int, list[str]]:
     queues = list(state.get("queues") or [])
-    if "convert" in queues and not host.nvidia_smi():
-        tts_api = state.get("tts_api") or {}
-        if not (isinstance(tts_api, dict) and (tts_api.get("base_url") or "").strip()):
-            return EXIT_PRECONDITION, []
     if windows:
         names = []
         if not host.docker_ready:
@@ -176,9 +172,6 @@ def apply_endpoints_to_config_yaml(text: str, coordinator_url: str, redis_host: 
 def render_node_env(state: dict, llm: dict | None = None) -> dict:
     hours = state.get("working_hours") or {}
     redis_cfg = state.get("redis") or {}
-    tts_api = state.get("tts_api") or {}
-    if not isinstance(tts_api, dict):
-        tts_api = {}
     gpu_images = bool(state.get("gpu_images"))
     llm = llm if llm is not None else resolve_llm_config(state)
     return {
@@ -205,10 +198,6 @@ def render_node_env(state: dict, llm: dict | None = None) -> dict:
         # GPU recipe images are skipped by default; AUDIOBOOK_SKIP_GPU_IMAGES
         # reaches deploy/build-images.sh through this EnvironmentFile.
         "AUDIOBOOK_SKIP_GPU_IMAGES": "0" if gpu_images else "1",
-        "TTS_API_BASE_URL": str(tts_api.get("base_url") or ""),
-        "TTS_API_KEY": str(tts_api.get("api_key") or ""),
-        "TTS_API_MODEL": str(tts_api.get("model") or ""),
-        "TTS_API_VOICE": str(tts_api.get("voice") or ""),
     }
 
 

@@ -35,6 +35,48 @@ A worker or supervisor cannot create a node. `POST /nodes` with an operator key 
 
 The coordinator stores SHA-256 hashes of keys. Node keys are created by `POST /nodes` and are not listed in `config/coordinator.yaml`. Operator keys are `auth.operator_api_keys` in `config/coordinator.yaml`.
 
+## TTS endpoints and voice manifest
+
+The coordinator owns the live TTS endpoint collection (#303). One endpoint is
+one TTS model; endpoint credentials never appear in the manifest or operator
+job reads.
+
+### Announce a TTS endpoint
+
+```
+POST /tts-endpoints
+```
+
+Operator key. The coordinator interrogates the endpoint (`GET /v1/models` and
+`GET /v1/audio/voices?model=...`), records its model and voices, and enables
+recipes bound to that model.
+
+```json
+{
+  "endpoint_id": "fish",
+  "base_url": "http://tts:8080/v1",
+  "api_key": "…",
+  "model": "fish_audio",
+  "response_format": "wav",
+  "timeout_seconds": 120
+}
+```
+
+`GET /tts-endpoints`, `GET /tts-endpoints/{id}`,
+`POST /tts-endpoints/{id}/refresh`, and `DELETE /tts-endpoints/{id}` manage
+the collection. A failed refresh marks the model unavailable and removes its
+recipes from the served manifest.
+
+### Voice/recipe manifest
+
+```
+GET /recipes
+```
+
+Readable by operator, agent, or node keys. Returns the enabled recipes and
+their supported voices/styles; endpoint-backed recipes appear only while their
+model is live.
+
 ## Jobs
 
 ### Submit a prep job
@@ -125,7 +167,7 @@ Requires an **operator** key. A convert job references the book package by `prep
 | `prep_job_id` | string | Yes | The completed prep job whose package is converted |
 | `metadata` | object | No | Optional. See below. |
 | `metadata.performance_style` | string | No | Performance style (default `neutral`). Validated against the recipe's supported styles. |
-| `metadata.voice_recipe` | object | No | Voice recipe override. Empty object uses the default recipe image. |
+| `metadata.voice_recipe` | object | Yes | Recipe selection from the manifest, e.g. `{"name": "openai-tts", "voice": "alloy"}`. Resolved by the coordinator; the worker receives the recipe image and endpoint details on the authenticated claim response. |
 
 **Admission errors** (on top of the standard `400`/`401` errors):
 
@@ -749,5 +791,10 @@ All errors return a consistent format:
 | `job_not_found` | 404 | Job ID doesn't exist |
 | `worker_not_found` | 404 | Worker ID doesn't exist |
 | `node_not_found` | 404 | Node ID doesn't exist |
+| `recipe_unavailable` | 400 | Convert recipe is unknown or its endpoint model is not available |
+| `voice_unavailable` | 400 | Requested voice is not in the recipe's supported voices |
 | `invalid_state` | 409 | Operation not valid for the current job, worker, or node state |
+| `recipe_unresolved` | 409 | Convert claim has no coordinator-resolved recipe |
+| `endpoint_probe_failed` | 502 | Announced TTS endpoint could not be interrogated |
+| `endpoint_not_found` | 404 | TTS endpoint id does not exist |
 | `internal_error` | 500 | Unexpected server error |

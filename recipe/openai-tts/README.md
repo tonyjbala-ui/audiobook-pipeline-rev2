@@ -6,13 +6,18 @@ image = one engine; this recipe owns synthesis only, and reuses
 `recipe/common/` for the downstream pipeline (chunking, crossfade join,
 ACX mastering, M4B/MP3 packaging, credits, retail sample).
 
-## Configuration (out of band, owned by the supervisor)
+## Configuration (coordinator-owned endpoint)
 
-The supervisor owns the TTS API config (`config/supervisor.yaml` `tts_api:`
-block, provisioned out of band like the LLM endpoint) and injects it into
-the TTS worker as `TTS_API_*` env vars; the worker forwards them into this
-recipe container with a prefix rule. Never put a worker-side copy in
-`worker-tts.yaml`.
+The coordinator owns the live TTS endpoint collection (#303). This recipe
+declares `model: {source: endpoint, id: fish_audio}` and is enabled only while
+an announced endpoint advertises that model. An operator announces the
+endpoint at `POST /api/v1/tts-endpoints`; the coordinator interrogates
+`/v1/models` and `/v1/audio/voices?model=...`, serves the resulting voice
+manifest at `GET /api/v1/recipes`, and hands the resolved recipe and endpoint
+details to the TTS worker over the authenticated claim response.
+
+The worker configures the recipe container with `TTS_API_*` env vars from that
+claim handoff; no node-level endpoint config exists.
 
 | Env var | Default | Meaning |
 |---|---|---|
@@ -25,17 +30,20 @@ recipe container with a prefix rule. Never put a worker-side copy in
 
 ## Job shape
 
-`voice_recipe: {"image": "audiobook-recipe-openai-tts:local", "engine": "api"}`
-— `engine == "api"` is the ONE signal that a recipe needs no GPU (skips the
-GPU device request and the GPU-or-fail check, #103). Everything else stays
-GPU-or-fail.
+A convert job names the recipe from the coordinator manifest, for example
+`metadata.voice_recipe: {"name": "openai-tts"}`. The coordinator resolves the
+recipe image, engine and endpoint, then hands the resolved recipe to the
+worker at claim time. `engine == "api"` is the ONE signal that a recipe needs
+no GPU (skips the GPU device request and the GPU-or-fail check, #103).
+Everything else stays GPU-or-fail.
 
 ## Contract
 
 - One speech call per chunk (`tts.chunk_size`, default 300 chars).
 - Response bytes are converted to mono WAV at 24000 Hz with ffmpeg before
   the standard mastering chain.
-- Fail loudly (nonzero exit) on missing config or a failed speech call.
+- Fail loudly (nonzero exit) on missing config or a failed speech call; the
+  worker reports the endpoint's HTTP status code through `/jobs/{id}/fail`.
 
 ## Build and test
 
@@ -46,25 +54,29 @@ docker build -f deploy/recipe-openai-tts.Dockerfile \
 cd recipe/openai-tts && PYTHONPATH=. python3 -m pytest tests/
 ```
 
-## Install flags (GPU-less path)
+## GPU-less node install
 
-A node without a GPU can be installed with the `convert` queue through the
-OpenAI-compatible TTS API without building the heavy GPU recipe images:
+A node without a GPU can be installed with the `convert` queue without
+building the heavy GPU recipe images:
 
 ```bash
 sudo sh install.sh node --coordinator-url <url> --operator-api-key <key> \
     --node-id <id> --redis-password <password> --llm-url <llm endpoint> \
-    --tts-api-url <tts endpoint> --tts-api-model <model id> \
-    --tts-api-key <key> --tts-api-voice <voice id>   # key/voice optional
+    --queues prep,convert
+```
+
+Then announce the TTS endpoint to the coordinator with the operator key:
+
+```bash
+curl -X POST http://<coordinator>:8000/api/v1/tts-endpoints \
+  -H "Authorization: Bearer <operator key>" \
+  -H "Content-Type: application/json" \
+  -d '{"endpoint_id": "fish", "base_url": "http://tts:8080/v1", "api_key": "<tts api key>", "model": "fish_audio"}'
 ```
 
 GPU recipe images are skipped by default (`gpu_images: false` in the state
 file); pass `--gpu-images` to opt in. `AUDIOBOOK_SKIP_GPU_IMAGES=1` is
 rendered into `/etc/audiobook/node.env` and reaches `deploy/build-images.sh`
 through the systemd unit's `EnvironmentFile=`, so the GPU recipe builds are
-skipped on a cold boot. On a GPU-less host, `install.sh` defaults the
-standalone `--queues` to `prep,convert` when `--tts-api-url` is supplied
-(otherwise it stays `prep`). Set `--queues prep,convert` explicitly if you
-want the convert queue without the install-time default. Do not hand-edit
-node.env without editing the state file; the state file is the source of
-truth.
+skipped on a cold boot. Do not hand-edit node.env without editing the state
+file; the state file is the source of truth.

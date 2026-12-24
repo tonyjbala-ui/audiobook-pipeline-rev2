@@ -145,7 +145,13 @@ def invite(conn: Connection, body: dict, settings: Settings) -> dict:
     }
 
 
-def register(conn: Connection, node_id: str, body: dict, settings: Settings) -> dict:
+def register(
+    conn: Connection,
+    node_id: str,
+    body: dict,
+    settings: Settings,
+    endpoint_models_available: bool = False,
+) -> dict:
     _check_node_id(node_id)
     validate_queues(body["queues"])
     row = _load(conn, node_id, settings)
@@ -157,7 +163,12 @@ def register(conn: Connection, node_id: str, body: dict, settings: Settings) -> 
     mode = body.get("mode") or "production"
     if mode not in {"prototype", "production"}:
         raise ApiError(400, "invalid_request", "mode must be prototype or production")
-    effective = effective_queues(list(row["allowed_queues"]), body["queues"], hardware)
+    effective = effective_queues(
+        list(row["allowed_queues"]),
+        body["queues"],
+        hardware,
+        endpoint_models_available=endpoint_models_available,
+    )
     new_state = "draining" if row["state"] == "draining" else "commissioned"
     conn.execute(
         """
@@ -171,7 +182,13 @@ def register(conn: Connection, node_id: str, body: dict, settings: Settings) -> 
     return {"node_id": node_id, "state": new_state, "effective_queues": effective, "mode": mode}
 
 
-def heartbeat(conn: Connection, node_id: str, settings: Settings, redis_client=None) -> dict:
+def heartbeat(
+    conn: Connection,
+    node_id: str,
+    settings: Settings,
+    redis_client=None,
+    endpoint_models_available: bool = False,
+) -> dict:
     row = _load(conn, node_id, settings)
     if row["state"] in {"pending", "decommissioned"}:
         raise ApiError(409, "invalid_state", "node cannot heartbeat in this state", {"state": row["state"]})
@@ -179,12 +196,18 @@ def heartbeat(conn: Connection, node_id: str, settings: Settings, redis_client=N
     new_state = row["state"]
     if new_state == "offline":
         new_state = "commissioned"
+    effective = effective_queues(
+        list(row["allowed_queues"] or []),
+        list(row["allowed_queues"] or []),
+        row["hardware"],
+        endpoint_models_available=endpoint_models_available,
+    )
     conn.execute(
         """
-        UPDATE nodes SET state = %s, last_heartbeat_at = %s, updated_at = %s
+        UPDATE nodes SET state = %s, effective_queues = %s, last_heartbeat_at = %s, updated_at = %s
         WHERE node_id = %s
         """,
-        (new_state, now, now, node_id),
+        (new_state, effective, now, now, node_id),
     )
     _expire_probes(conn, node_id, settings, now)
     command = "run"
@@ -242,7 +265,13 @@ def list_nodes(conn: Connection, settings: Settings, state: str | None) -> dict:
     return {"nodes": visible, "total": len(visible)}
 
 
-def patch_node(conn: Connection, node_id: str, body: dict, settings: Settings) -> dict:
+def patch_node(
+    conn: Connection,
+    node_id: str,
+    body: dict,
+    settings: Settings,
+    endpoint_models_available: bool = False,
+) -> dict:
     row = _load(conn, node_id, settings)
     if row["state"] == "decommissioned":
         raise ApiError(409, "invalid_state", "node is decommissioned")
@@ -253,8 +282,12 @@ def patch_node(conn: Connection, node_id: str, body: dict, settings: Settings) -
         allowed = body["allowed_queues"]
     hours = row["working_hours"] if body.get("working_hours") is None else _hours(body["working_hours"])
     hardware = row["hardware"]
-    capable = ["prep", "convert"] if hardware and hardware.get("gpu") else ["prep"]
-    effective = effective_queues(allowed, capable, hardware)
+    effective = effective_queues(
+        allowed,
+        allowed,
+        hardware,
+        endpoint_models_available=endpoint_models_available,
+    )
     now = utcnow()
     conn.execute(
         """

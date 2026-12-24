@@ -79,6 +79,11 @@ def _update_coordinator(host, root: Path, revision: str, messages: list[str]) ->
         return {"code": EXIT_PRECONDITION, "changed": False}
     host.remove_prefix(prefix + "/package_contract")
     _copy_tree(host, root / "package_contract", prefix + "/package_contract")
+    if not (root / "recipe").is_dir():
+        messages.append("source is missing the recipe/ package")
+        return {"code": EXIT_PRECONDITION, "changed": False}
+    host.remove_prefix(prefix + "/recipe")
+    _copy_tree(host, root / "recipe", prefix + "/recipe")
     host.write(prefix + "/coordinator.Dockerfile", (root / "deploy" / "coordinator.Dockerfile").read_text())
     build = _facade()._run(["docker", "compose", "-f", compose, "build", "coordinator"])
     if build.returncode != 0:

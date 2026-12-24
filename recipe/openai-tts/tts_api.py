@@ -1,7 +1,7 @@
 """OpenAI-compatible TTS API client — the ONE definition of the API call.
 
-Configured out of band by the supervisor (config/supervisor.yaml `tts_api:`
-block) and forwarded as TTS_API_* env vars: base_url, api_key, model,
+The coordinator resolves the endpoint at claim time; the TTS worker configures
+this recipe container with TTS_API_* env vars: base_url, api_key, model,
 voice (optional; endpoint default when unset), response_format (default "wav"),
 timeout_seconds (default 120). Base URL and model are required. No secrets in logs.
 """
@@ -86,7 +86,16 @@ class SpeechClient:
         try:
             resp.raise_for_status()
         except Exception as exc:
-            raise RuntimeError(f"TTS API request failed (HTTP {resp.status_code}): {type(exc).__name__}") from exc
+            detail = ""
+            try:
+                text = getattr(resp, "text", "") or ""
+                detail = text.strip()[:300]
+            except Exception:
+                detail = ""
+            suffix = f": {detail}" if detail else f": {type(exc).__name__}"
+            raise RuntimeError(
+                f"TTS API request failed (HTTP {resp.status_code}){suffix}"
+            ) from exc
         content = resp.content
         if not content:
             raise RuntimeError("TTS API returned empty audio")

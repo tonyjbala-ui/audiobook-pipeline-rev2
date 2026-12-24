@@ -5,10 +5,16 @@ stack: "openai-tts-api"
 description: >
   OpenAI-compatible TTS API recipe: synthesis runs through a pre-supplied
   OpenAI-compatible /v1/audio/speech endpoint instead of a local GPU model,
-  so a GPU-less worker can run convert. Voice, endpoint and credentials are
-  supplied out of band by the supervisor (config/supervisor.yaml `tts_api:`
-  block -> TTS_API_* env vars), never pinned in this file. Chapters are the
-  unit of work: one speech call per chunk, chunks serial within a chapter.
+  so a GPU-less worker can run convert. The endpoint, credentials and voice
+  are owned by the coordinator and handed to the worker at claim time,
+  never pinned in this file. Chapters are the unit of work: one speech call
+  per chunk, chunks serial within a chapter.
+
+# #303: endpoint-backed recipes are enabled only while the coordinator's
+# live endpoint collection has this model. One endpoint is one TTS model.
+model:
+  source: "endpoint"
+  id: "fish_audio"
 
 min_hardware:
   gpu: false
@@ -29,7 +35,7 @@ styles:
 
 tts:
   sample_rate: 24000     # declared output rate; API audio is converted to mono WAV at this rate
-  voice: ""              # voice id comes from TTS_API_VOICE (out of band), not from this file
+  voice: ""              # voice id comes from the coordinator claim handoff, not from this file
   chunk_size: 300        # characters per speech call
   overlap_ms: 200        # seam blend between chunks (same as the GPU recipes)
   bitrate: "192k"

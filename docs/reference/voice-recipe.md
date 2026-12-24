@@ -13,23 +13,29 @@ A voice recipe is a **self-contained bundle** that defines everything needed to 
 - Enable versioning and rollback
 - Support multiple TTS stacks (CosyVoice 3, Higgs V3, Piper, etc.)
 
-## GPU-less API recipe (`openai-tts`, #188)
+## GPU-less API recipe (`openai-tts`, #188/#303)
 
 The `openai-tts` recipe is the ONE GPU-less exception to the
 GPU-or-fail rule (#103): synthesis runs through a pre-supplied
 OpenAI-compatible `/v1/audio/speech` endpoint, so a GPU-less worker can
-run convert. A job names it with `voice_recipe: {"image": "audiobook-recipe-openai-tts:local", "engine": "api"}` — `engine == "api"` is the only signal that a recipe needs no GPU; everything else stays GPU-or-fail.
+run convert. A job names the recipe from the coordinator manifest (for
+example `voice_recipe: {"name": "openai-tts"}`); `engine == "api"` is the
+only signal that a resolved recipe needs no GPU; everything else stays
+GPU-or-fail.
 
-The recipe declares `min_hardware.gpu: false` and `stack: openai-tts-api`.
-The endpoint, voice and credentials are **not** in the recipe — the
-supervisor owns the `tts_api:` block in `config/supervisor.yaml` (provisioned
-out of band, like the LLM endpoint) and injects the `TTS_API_*` env vars
+The recipe declares `min_hardware.gpu: false`, `stack: openai-tts-api`, and
+`model: {source: endpoint, id: fish_audio}`. The coordinator owns the live
+TTS endpoint collection: an operator announces endpoints at
+`POST /api/v1/tts-endpoints`, the coordinator interrogates `/v1/models` and
+`/v1/audio/voices?model=...`, and enables recipes whose model is live in the
+manifest at `GET /api/v1/recipes`. The endpoint, voice and credentials are
+**not** in the recipe and not on the node — the coordinator hands the resolved
+recipe and endpoint details to the worker on the authenticated claim response,
+and the worker configures the recipe container with `TTS_API_*` env vars
 (`TTS_API_BASE_URL`, `TTS_API_KEY`, `TTS_API_MODEL`, `TTS_API_VOICE`,
 `TTS_API_RESPONSE_FORMAT` default `wav`, `TTS_API_TIMEOUT_SECONDS` default
-`120`) into the TTS worker, which forwards them into the recipe container
-with a prefix rule. A GPU-less node keeps the `convert` queue when its
-hardware declaration reports `tts_api.configured: true` (a capability
-boolean only — the endpoint URL/key never leave the node).
+`120`). A GPU-less node keeps the `convert` queue while the coordinator has a
+live endpoint model.
 
 ## Storage
 
@@ -195,11 +201,12 @@ image:
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `source` | string | Yes | `huggingface`, `s3`, `url` |
-| `repo` | string | Yes | Repository/URL |
+| `source` | string | Yes | `huggingface`, `s3`, `url`, or `endpoint` for a coordinator-owned TTS endpoint model |
+| `id` | string | endpoint only | Model id advertised by the endpoint (for example `fish_audio`); the recipe is enabled only while that model is live |
+| `repo` | string | local only | Repository/URL |
 | `revision` | string | No | Specific revision/commit |
-| `files` | array | Yes | Files to download |
-| `checksum` | string | Yes | SHA-256 of model files |
+| `files` | array | local only | Files to download |
+| `checksum` | string | local only | SHA-256 of model files |
 
 ### engine
 

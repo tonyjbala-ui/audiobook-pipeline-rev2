@@ -14,9 +14,20 @@ from coordinator.config import Settings, load_settings
 from coordinator.db.postgres import apply_schema, make_pool
 from coordinator.errors import ApiError
 from coordinator.logging_setup import setup_logging
-from coordinator.routers import health, jobs, nodes, storage, uploads, workers
+from coordinator.routers import (
+    health,
+    jobs,
+    nodes,
+    recipes,
+    storage,
+    tts_endpoints,
+    uploads,
+    workers,
+)
 from coordinator.services.reaper import run_reaper
 from coordinator.services.rules import hash_key as hash_key_fn
+from coordinator.services.tts_endpoints import TTSEndpointRegistry
+from package_contract.recipe_catalog import load_recipe_catalog
 
 logger = logging.getLogger(__name__)
 
@@ -41,10 +52,28 @@ def create_app(settings: Settings) -> FastAPI:
         app.state.settings = settings
         app.state.operator_hashes = [hash_key_fn(key) for key in settings.operator_api_keys]
         app.state.agent_hashes = [hash_key_fn(key) for key in settings.agent_api_keys]
+        # #273/#303: coordinator-owned recipe catalog and live TTS endpoints.
+        catalog = load_recipe_catalog()
+        app.state.recipe_catalog = catalog
+        app.state.tts_endpoints = TTSEndpointRegistry()
+        if catalog:
+            logger.info(
+                "Recipe catalog: %d recipe(s): %s",
+                len(catalog),
+                ", ".join(catalog.recipe_names()),
+            )
+        else:
+            logger.warning(
+                "Recipe catalog is empty (RECIPE_DIR unset or no recipe/*/recipe.yaml); "
+                "GET /api/v1/recipes serves an empty menu and prep analyses fail closed"
+            )
 
         # Start job reaper as background task
         visibility_timeout = int(settings.raw.get("job", {}).get("visibility_timeout_seconds") or 2700)
         max_retries = int(settings.raw.get("job", {}).get("max_retries") or 3)
+        refresh_seconds = int(
+            (settings.raw.get("tts") or {}).get("endpoint_refresh_seconds") or 60
+        )
 
         async def reaper_loop():
             while True:
@@ -56,16 +85,28 @@ def create_app(settings: Settings) -> FastAPI:
                     logger.error("Reaper error: %s", e)
                 await asyncio.sleep(60)
 
+        async def endpoint_refresh_loop():
+            while True:
+                await asyncio.sleep(max(1, refresh_seconds))
+                try:
+                    await asyncio.to_thread(app.state.tts_endpoints.refresh_all)
+                except Exception as e:  # noqa: BLE001 - keep the loop alive
+                    logger.error("TTS endpoint refresh error: %s", e)
+
         reaper_task = asyncio.create_task(reaper_loop())
+        refresh_task = asyncio.create_task(endpoint_refresh_loop())
 
         try:
             yield
         finally:
             reaper_task.cancel()
-            try:
-                await reaper_task
-            except asyncio.CancelledError:
-                pass
+            refresh_task.cancel()
+            for task in (reaper_task, refresh_task):
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+            app.state.tts_endpoints.close()
             client.close()
             pool.close()
 
@@ -74,6 +115,8 @@ def create_app(settings: Settings) -> FastAPI:
     app.include_router(nodes.router, prefix="/api/v1/nodes")
     app.include_router(workers.router, prefix="/api/v1/workers")
     app.include_router(jobs.router, prefix="/api/v1/jobs")
+    app.include_router(recipes.router, prefix="/api/v1/recipes")
+    app.include_router(tts_endpoints.router, prefix="/api/v1/tts-endpoints")
     app.include_router(storage.router, prefix="/api/v1/jobs")
     app.include_router(uploads.router, prefix="/api/v1/uploads")
 
