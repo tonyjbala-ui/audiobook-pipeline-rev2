@@ -122,11 +122,19 @@ CREATE TABLE IF NOT EXISTS job_attempts (
     parse_ms integer CHECK (parse_ms IS NULL OR parse_ms >= 0),
     analyze_ms integer CHECK (analyze_ms IS NULL OR analyze_ms >= 0),
     convert_ms integer CHECK (convert_ms IS NULL OR convert_ms >= 0),
+    -- #317: worker-declared failure classification, set when the attempt fails.
+    retryable boolean,
+    error_code text,
     PRIMARY KEY (job_id, attempt)
 );
+
+-- #317: existing deployments predate the columns above; add idempotently.
+ALTER TABLE job_attempts ADD COLUMN IF NOT EXISTS retryable boolean;
+ALTER TABLE job_attempts ADD COLUMN IF NOT EXISTS error_code text;
 
 CREATE INDEX IF NOT EXISTS job_attempts_worker_idx ON job_attempts (worker_id);
 
 INSERT INTO schema_version (version) VALUES (1) ON CONFLICT DO NOTHING;
 INSERT INTO schema_version (version) VALUES (2) ON CONFLICT DO NOTHING;
 INSERT INTO schema_version (version) VALUES (3) ON CONFLICT DO NOTHING;
+INSERT INTO schema_version (version) VALUES (4) ON CONFLICT DO NOTHING;

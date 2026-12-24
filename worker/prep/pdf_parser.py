@@ -18,6 +18,8 @@ import re
 
 import fitz  # PyMuPDF
 
+from worker.common.errors import NonRetryableError
+
 logger = logging.getLogger(__name__)
 
 
@@ -289,7 +291,21 @@ def parse_pdf(data: bytes, use_ocr: bool = True, ocr_dpi: int = 300, progress_ca
     # language, not just the static config default (#48).
     ocr_settings.language = language
 
-    doc = fitz.open(stream=data, filetype="pdf")
+    if start_page is not None and start_page < 1:
+        raise NonRetryableError(
+            f"Invalid page_range: start_page {start_page} is not 1-based",
+            error_code="invalid_page_range",
+        )
+    if end_page is not None and start_page is not None and end_page < start_page:
+        raise NonRetryableError(
+            f"Invalid page_range: end_page {end_page} is before start_page {start_page}",
+            error_code="invalid_page_range",
+        )
+    try:
+        doc = fitz.open(stream=data, filetype="pdf")
+    except Exception as exc:
+        # A file PyMuPDF cannot open at all will never open on retry (#317).
+        raise NonRetryableError(f"Invalid PDF: cannot open input ({exc})", error_code="corrupt_input") from exc
     pages = []
     ocr_count = 0
     llm_cleanup_count = 0

@@ -224,6 +224,9 @@ def test_worker_fails_job_with_endpoint_status_code(tmp_path, monkeypatch, statu
     fails = [c for c in http.calls if c["url"].endswith("/jobs/j1/fail")]
     assert fails, "worker must report the failure through /fail"
     assert f"HTTP {status_code}" in fails[0]["json"]["error"]
+    # #317: an upstream/recipe failure is transient by default, so the
+    # worker reports it retryable (the coordinator requeues it).
+    assert fails[0]["json"]["retryable"] is True
 
 
 class _FakeContainer:

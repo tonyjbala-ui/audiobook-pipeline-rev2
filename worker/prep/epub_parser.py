@@ -9,6 +9,8 @@ import zipfile
 from urllib.parse import unquote
 from xml.etree import ElementTree as ET
 
+from worker.common.errors import NonRetryableError
+
 logger = logging.getLogger(__name__)
 
 
@@ -21,13 +23,20 @@ NS = {
 
 def parse_epub(data: bytes) -> dict:
     """Parse EPUB bytes into a structured document representation."""
-    with zipfile.ZipFile(__import__("io").BytesIO(data)) as zf:
-        container = ET.fromstring(zf.read("META-INF/container.xml"))
+    try:
+        zf_obj = zipfile.ZipFile(__import__("io").BytesIO(data))
+    except (zipfile.BadZipFile, OSError, TypeError) as exc:
+        raise NonRetryableError(f"Invalid EPUB: not a valid ZIP archive ({exc})", error_code="corrupt_input") from exc
+    with zf_obj as zf:
+        try:
+            container = ET.fromstring(zf.read("META-INF/container.xml"))
+        except (KeyError, ET.ParseError, zipfile.BadZipFile) as exc:
+            raise NonRetryableError(f"Invalid EPUB: unreadable META-INF/container.xml ({exc})", error_code="corrupt_input") from exc
         rootfile = container.find(".//{urn:oasis:names:tc:opendocument:xmlns:container}rootfile")
         if rootfile is None:
             rootfile = container.find(".//rootfile")
         if rootfile is None:
-            raise ValueError("No rootfile in container.xml")
+            raise NonRetryableError("No rootfile in container.xml", error_code="corrupt_input")
         opf_path = rootfile.get("full-path")
         opf_dir = posixpath.dirname(opf_path) if opf_path else ""
 
@@ -112,10 +121,11 @@ def parse_epub(data: bytes) -> dict:
             page_num += 1
 
     if not any(page["text"] for page in pages):
-        raise ValueError(
+        raise NonRetryableError(
             f"EPUB parsing produced no text: 0 of {len(pages)} pages had text. "
             "Manifest hrefs are resolved relative to the OPF directory; check "
-            "the OPF location and the manifest hrefs."
+            "the OPF location and the manifest hrefs.",
+            error_code="corrupt_input",
         )
 
     return {

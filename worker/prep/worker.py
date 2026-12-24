@@ -25,6 +25,7 @@ from package_contract import (
     catalog_from_manifest,
     validate_package_files,
 )
+from worker.common.errors import NonRetryableError, failure_details
 from worker.common.llm_client import llm_settings_from_mapping
 from worker.common.settings import flatten_worker_settings, job_output_prefix
 from worker.common.storage import (
@@ -59,9 +60,10 @@ def require_known_metadata(title: str, author: str) -> None:
     if not author or not author.strip() or author.strip() == UNKNOWN_AUTHOR:
         missing.append(UNKNOWN_AUTHOR)
     if missing:
-        raise ValueError(
+        raise NonRetryableError(
             "Title/author extraction failed: " + ", ".join(missing)
-            + "; refusing to ship placeholder metadata"
+            + "; refusing to ship placeholder metadata",
+            error_code="missing_metadata",
         )
 
 
@@ -587,8 +589,9 @@ class PrepWorker:
     ) -> dict:
         fmt = (input_format or "").strip().lower()
         if fmt not in ("pdf", "epub", "docx"):
-            raise ValueError(
-                f"Unsupported input_format: {input_format!r} (expected 'pdf', 'epub', or 'docx')"
+            raise NonRetryableError(
+                f"Unsupported input_format: {input_format!r} (expected 'pdf', 'epub', or 'docx')",
+                error_code="unsupported_input_format",
             )
         self.check_cancelled(job_id)
         self.mark_in_progress(job_id)
@@ -643,10 +646,23 @@ class PrepWorker:
                 storage_root = str(self.settings.get("storage_root") or "/var/lib/audiobook").rstrip("/")
                 checkpoint_root = f"{storage_root}/packages/{job_id}"
             checkpoint_dir = f"{checkpoint_root.rstrip('/')}/checkpoint"
-            # Page range (optional, 1-based inclusive)
+            # Page range (optional, 1-based inclusive). A malformed range
+            # is a deterministic job error (#317): retrying cannot fix it.
             page_range = job.get("page_range") or job.get("metadata", {}).get("page_range")
-            start_page = page_range[0] if page_range else None
-            end_page = page_range[1] if page_range else None
+            start_page = end_page = None
+            if page_range:
+                bounds = list(page_range) if isinstance(page_range, (list, tuple)) else []
+                if (
+                    len(bounds) != 2
+                    or not all(isinstance(p, int) and not isinstance(p, bool) for p in bounds)
+                    or bounds[0] < 1
+                    or bounds[1] < bounds[0]
+                ):
+                    raise NonRetryableError(
+                        f"Invalid page_range: {page_range!r} (expected [start, end] with 1 <= start <= end)",
+                        error_code="invalid_page_range",
+                    )
+                start_page, end_page = bounds
             doc = parse_pdf(
                 data,
                 progress_callback=lambda page, total: self._ocr_progress(job_id, page, total),
@@ -888,8 +904,9 @@ class PrepWorker:
             )
             doc["pages"] = cleaned_pages
         else:
-            raise ValueError(
-                f"Unsupported input_format: {input_format!r} (expected 'pdf', 'epub', or 'docx')"
+            raise NonRetryableError(
+                f"Unsupported input_format: {input_format!r} (expected 'pdf', 'epub', or 'docx')",
+                error_code="unsupported_input_format",
             )
         self._end_stage("parse_ms")
 
@@ -945,7 +962,10 @@ class PrepWorker:
         ledger = build_page_ledger(fmt, input_url, raw_pages, chapters, fm_sections)
         ledger_errors = validate_page_ledger(ledger, doc["total_pages"])
         if ledger_errors:
-            raise ValueError(f"Page ledger validation failed: {ledger_errors}")
+            raise NonRetryableError(
+                f"Page ledger validation failed: {ledger_errors}",
+                error_code="ledger_invalid",
+            )
 
         logger.info("Building narrator script...")
         self.report_progress(job_id, {"stage": "script", "percent": 70})
@@ -955,7 +975,10 @@ class PrepWorker:
         )
         script_errors = validate_script(script, ledger)
         if script_errors:
-            raise ValueError(f"Script validation failed: {script_errors}")
+            raise NonRetryableError(
+                f"Script validation failed: {script_errors}",
+                error_code="script_invalid",
+            )
         self.report_progress(job_id, {"stage": "script", "percent": 85, "total_segments": script["metadata"]["total_segments"]})
 
         logger.info("Analyzing book...")
@@ -996,7 +1019,10 @@ class PrepWorker:
         # ('pre- ^ viii J ?') fails prep instead of shipping corrupted text.
         footer_debris = residual_footer_debris(doc["pages"])
         if footer_debris:
-            raise ValueError("prep text quality failed: " + "; ".join(footer_debris))
+            raise NonRetryableError(
+                "prep text quality failed: " + "; ".join(footer_debris),
+                error_code="text_quality_failed",
+            )
 
         epub_data = build_epub(
             title, author, language, doc["pages"], chapters, cover=cover_bytes,
@@ -1006,7 +1032,10 @@ class PrepWorker:
         if epub_errors:
             # #218: an invalid EPUB (bad identifier, dtb:uid mismatch, residual
             # spaced-letter debris) fails prep; nothing is published.
-            raise ValueError("EPUB validation failed: " + "; ".join(epub_errors))
+            raise NonRetryableError(
+                "EPUB validation failed: " + "; ".join(epub_errors),
+                error_code="epub_invalid",
+            )
 
         # Cleanup fidelity report (#65): K/U/R per book — the customer-facing
         # quality statement. Zero unattributed changes is the mechanism
@@ -1136,7 +1165,10 @@ class PrepWorker:
         violations = validate_package_files(package_files)
         if violations:
             detail = "; ".join(f"{v.code}: {v.message}" for v in violations)
-            raise ValueError(f"package validation failed: {detail}")
+            raise NonRetryableError(
+                f"package validation failed: {detail}",
+                error_code="package_invalid",
+            )
         package["manifest"] = manifest
         if output_prefix.startswith("s3://"):
             package_url = self._upload_package_s3(job, output_prefix, package_files)
@@ -1224,7 +1256,7 @@ class PrepWorker:
                         f"{self.coordinator_url}/jobs/{job['job_id']}/fail",
                         headers=self._headers(),
                         json={
-                            "error": str(exc),
+                            **failure_details(exc),
                             **self._attempt_timings,
                             "claim_token": job.get("_claim_token"),
                         },

@@ -280,6 +280,15 @@ def _finish_attempt(conn, job_id, claim, outcome: str, ended_at=None, body: dict
     timings = _timing_values(body or {})
     assignments = ["ended_at = %s", "outcome = %s"]
     args: list = [ended_at or utcnow(), outcome]
+    if outcome == "failed":
+        # #317: record the worker-declared classification. An omitted
+        # retryable is treated as True by fail_job, so record that too.
+        fail_body = body or {}
+        assignments.append("retryable = %s")
+        args.append(fail_body.get("retryable") is not False)
+        if fail_body.get("error_code"):
+            assignments.append("error_code = %s")
+            args.append(str(fail_body["error_code"]))
     for col in _TIMING_COLUMNS:
         if col in timings:
             assignments.append(f"{col} = COALESCE(%s, {col})")
@@ -335,6 +344,8 @@ def list_job_attempts(conn: Connection, job_id) -> dict:
             "parse_ms": row["parse_ms"],
             "analyze_ms": row["analyze_ms"],
             "convert_ms": row["convert_ms"],
+            "retryable": row.get("retryable"),
+            "error_code": row.get("error_code"),
         }
         for row in rows
     ]
@@ -1101,16 +1112,29 @@ def fail_job(
     row = _load_job(conn, job_id)
     now = utcnow()
     error = body.get("error") or "unknown error"
+    # #317: the worker declares retryability; only an explicit False is
+    # non-retryable. Omitted/null/True preserve the max_retries behavior,
+    # so older workers and unexpected crashes keep retrying as before.
+    retryable = body.get("retryable") is not False
+    error_code = body.get("error_code") or None
     retry_count = row["retry_count"] + 1
     max_retries = int(settings.raw.get("job", {}).get("max_retries") or 3)
+    terminal = retry_count >= max_retries or not retryable
+    failed_message = {
+        "job_id": str(job_id),
+        "error": error,
+        "retry_count": retry_count,
+        "retryable": retryable,
+        "error_code": error_code,
+    }
     metadata = row["metadata"] or {}
     is_convert = row["type"] == "convert" or row["status"] == "converting"
     if is_convert:
         if row["status"] not in ("submitted", "converting"):
             raise ApiError(409, "invalid_state", "job is not in progress", {"status": row["status"]})
-        if retry_count >= max_retries:
+        if terminal:
             new_status = "convert_failed"
-            redis_client.rpush(FAILED_QUEUE, json.dumps({"job_id": str(job_id), "error": error, "retry_count": retry_count}))
+            redis_client.rpush(FAILED_QUEUE, json.dumps(failed_message))
         else:
             new_status = "submitted"
             package_url = row["package_url"] or row["input_url"]
@@ -1130,9 +1154,9 @@ def fail_job(
             redis_client.rpush(CONVERT_QUEUE, json.dumps(message))
         phase = "convert"
     elif row["status"] in ("submitted", "in_progress"):
-        if retry_count >= max_retries:
+        if terminal:
             new_status = "failed"
-            redis_client.rpush(FAILED_QUEUE, json.dumps({"job_id": str(job_id), "error": error, "retry_count": retry_count}))
+            redis_client.rpush(FAILED_QUEUE, json.dumps(failed_message))
         else:
             new_status = "submitted"
             message = {
@@ -1189,7 +1213,13 @@ def fail_job(
     # this job as a stale claim and requeue it again (burning a second retry).
     # #180: job_attempts rows are append-only and are NOT cleared here.
     clear_claim_artifacts(conn, redis_client, job_id)
-    return {"job_id": str(job_id), "status": new_status, "retry_count": retry_count}
+    return {
+        "job_id": str(job_id),
+        "status": new_status,
+        "retry_count": retry_count,
+        "retryable": retryable,
+        "error_code": error_code,
+    }
 
 
 

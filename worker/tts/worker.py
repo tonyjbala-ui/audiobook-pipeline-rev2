@@ -13,6 +13,7 @@ import uuid
 import httpx
 import redis
 
+from worker.common.errors import NonRetryableError, failure_details
 from worker.common.llm_client import llm_env, llm_settings_from_mapping
 from worker.common.settings import flatten_worker_settings
 from worker.common.storage import (
@@ -554,8 +555,9 @@ class TTSWorker:
         # silent default: a missing resolved recipe is a hard failure.
         resolved = job.get("resolved_recipe")
         if not isinstance(resolved, dict) or not resolved.get("image"):
-            raise RuntimeError(
-                "convert job has no resolved recipe from the coordinator claim response"
+            raise NonRetryableError(
+                "convert job has no resolved recipe from the coordinator claim response",
+                error_code="invalid_voice_recipe",
             )
         # engine == "api" is the ONE signal that a recipe needs no GPU
         # (the OpenAI-compatible TTS API recipe). Everything else stays
@@ -564,8 +566,9 @@ class TTSWorker:
         image = resolved["image"]
         endpoint = resolved.get("endpoint")
         if not gpu_required and not isinstance(endpoint, dict):
-            raise RuntimeError(
-                f"resolved api recipe '{resolved.get('name')}' has no endpoint details"
+            raise NonRetryableError(
+                f"resolved api recipe '{resolved.get('name')}' has no endpoint details",
+                error_code="invalid_voice_recipe",
             )
         self.mark_in_progress(job_id, job.get("_claim_token"))
 
@@ -599,7 +602,10 @@ class TTSWorker:
 
             package_url = job.get("package_url") or job.get("input_url") or ""
             if not package_url:
-                raise RuntimeError("convert job missing package_url and input_url")
+                raise NonRetryableError(
+                    "convert job missing package_url and input_url",
+                    error_code="missing_package_url",
+                )
             self.check_cancelled(job_id)
             if checkpoint_s3_prefix:
                 self._restore_checkpoints(job, checkpoint_s3_prefix, checkpoint_dir)
@@ -669,8 +675,9 @@ class TTSWorker:
             # job instead of reaching the coordinator as a success.
             packaging_errors = validate_audiobook_output(str(output_dir))
             if packaging_errors:
-                raise RuntimeError(
-                    "packaging validation failed: " + "; ".join(packaging_errors)
+                raise NonRetryableError(
+                    "packaging validation failed: " + "; ".join(packaging_errors),
+                    error_code="packaging_invalid",
                 )
 
             if package_url.startswith("s3://"):
@@ -781,7 +788,7 @@ class TTSWorker:
                         f"{self.coordinator_url}/jobs/{job['job_id']}/fail",
                         headers=self._headers(),
                         json={
-                            "error": str(exc),
+                            **failure_details(exc),
                             **self._attempt_timings,
                             "claim_token": job.get("_claim_token"),
                         },

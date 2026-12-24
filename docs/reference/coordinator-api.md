@@ -317,8 +317,10 @@ rotates, retries, or completes the job (#180).
 `outcome` is one of `claimed`, `in_progress`, `completed`, `failed`,
 `cancelled`, or `abandoned` (claim lease expired/rotated). `parse_ms`,
 `analyze_ms`, and `convert_ms` are integer milliseconds and stay `null`
-until the worker reports them on `/progress`, `/complete`, or `/fail`. An
-unknown job returns `404 job_not_found`.
+until the worker reports them on `/progress`, `/complete`, or `/fail`.
+On a failed attempt, `retryable` (boolean) and `error_code` (string) carry
+the worker's failure classification from `/fail` (#317) and are `null`
+otherwise. An unknown job returns `404 job_not_found`.
 
 ### List jobs
 
@@ -818,17 +820,22 @@ POST /jobs/{job_id}/fail
 
 Requires a **node** key (or operator). The coordinator retries up to `job.max_retries` (default 3) by requeueing. After max retries, the job is `failed` (prep) or `convert_failed` (convert).
 
+A worker may declare a failure non-retryable (#317) with `"retryable": false` and an optional structured `"error_code"` (for example `package_invalid`). The coordinator then fails the job terminally on that attempt (`failed` for prep, `convert_failed` for convert) and pushes it to the failed queue instead of requeueing. Omitting `retryable`, or sending `true`, preserves the retry behavior above. The coordinator never infers retryability from the free-text `error`.
+
 **Request:**
 
 ```json
 {
-  "error": "PDF parsing failed: invalid file",
+  "error": "package validation failed: package_invalid: ...",
+  "retryable": false,
+  "error_code": "package_invalid",
   "parse_ms": 2000
 }
 ```
 
 Optional `parse_ms`, `analyze_ms`, and `convert_ms` timings are recorded on
-the failed attempt before it is closed (#180). The attempt row is retained.
+the failed attempt before it is closed (#180), together with the attempt's
+`retryable` classification and `error_code` (#317). The attempt row is retained.
 
 **Response (200):**
 

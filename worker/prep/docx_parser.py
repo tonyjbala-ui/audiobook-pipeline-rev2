@@ -7,6 +7,8 @@ import re
 import zipfile
 from xml.etree import ElementTree as ET
 
+from worker.common.errors import NonRetryableError
+
 DOCX_MEDIA_TYPE = (
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 )
@@ -121,17 +123,17 @@ def parse_docx(data: bytes) -> dict:
     try:
         zf_ctx = zipfile.ZipFile(io.BytesIO(data))
     except (zipfile.BadZipFile, OSError, TypeError) as exc:
-        raise ValueError(f"Invalid DOCX: not a valid ZIP archive ({exc})") from exc
+        raise NonRetryableError(f"Invalid DOCX: not a valid ZIP archive ({exc})", error_code="corrupt_input") from exc
 
     with zf_ctx as zf:
         names = set(zf.namelist())
         if "word/document.xml" not in names:
-            raise ValueError("Invalid DOCX: missing word/document.xml")
+            raise NonRetryableError("Invalid DOCX: missing word/document.xml", error_code="corrupt_input")
 
         try:
             doc_root = ET.fromstring(zf.read("word/document.xml"))
         except (ET.ParseError, KeyError, zipfile.BadZipFile) as exc:
-            raise ValueError(f"Invalid DOCX: unreadable word/document.xml ({exc})") from exc
+            raise NonRetryableError(f"Invalid DOCX: unreadable word/document.xml ({exc})", error_code="corrupt_input") from exc
 
         metadata = _parse_core_metadata(zf, names)
 
@@ -139,7 +141,7 @@ def parse_docx(data: bytes) -> dict:
     if body is None:
         body = doc_root.find(f".//{_W_BODY}")
     if body is None:
-        raise ValueError("Invalid DOCX: missing w:body in word/document.xml")
+        raise NonRetryableError("Invalid DOCX: missing w:body in word/document.xml", error_code="corrupt_input")
 
     entries: list[tuple[str, str]] = []
     for paragraph in _iter_body_paragraphs(body):

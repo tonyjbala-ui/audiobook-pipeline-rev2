@@ -115,6 +115,8 @@ class JobCompleteIn(BaseModel):
     voice_recipe: dict | None = None
     performance_style: str | None = None
     error: str | None = None
+    retryable: bool | None = Field(default=None, description="#317: worker-declared retryability; False fails the job terminally, omitted means True")
+    error_code: str | None = Field(default=None, description="#317: structured failure code recorded on the failed attempt")
     parse_ms: int | None = Field(default=None, ge=0, description="#180: source parse stage duration in integer milliseconds for this attempt")
     analyze_ms: int | None = Field(default=None, ge=0, description="#180: LLM analyze stage duration in integer milliseconds for this attempt")
     convert_ms: int | None = Field(default=None, ge=0, description="#180: convert stage duration in integer milliseconds for this attempt")

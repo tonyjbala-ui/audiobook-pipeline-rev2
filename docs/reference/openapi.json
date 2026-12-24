@@ -1671,6 +1671,30 @@
             ],
             "title": "Error"
           },
+          "retryable": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retryable",
+            "description": "#317: worker-declared retryability; False fails the job terminally, omitted means True"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Code",
+            "description": "#317: structured failure code recorded on the failed attempt"
+          },
           "parse_ms": {
             "anyOf": [
               {
