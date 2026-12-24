@@ -19,6 +19,13 @@ import uuid
 
 import fitz
 import pytest
+
+# The prep-only container image does not install coordinator test deps.
+pytest.importorskip("fastapi.testclient", reason="coordinator test deps not installed")
+pytest.importorskip("psycopg", reason="coordinator test deps not installed")
+pytest.importorskip("psycopg_pool", reason="coordinator test deps not installed")
+pytest.importorskip("jsonschema", reason="coordinator test deps not installed")
+
 from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "recipe"))

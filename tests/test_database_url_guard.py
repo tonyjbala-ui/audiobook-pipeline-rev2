@@ -45,6 +45,10 @@ def test_require_test_database_url_skips_when_unset(monkeypatch):
 
 def test_db_suites_skip_without_connecting_when_database_url_unset():
     """With DATABASE_URL unset, non-DB tests pass and DB fixtures never connect."""
+    pytest.importorskip("psycopg", reason="coordinator test deps not installed")
+    pytest.importorskip("psycopg_pool", reason="coordinator test deps not installed")
+    pytest.importorskip("fastapi.testclient", reason="coordinator test deps not installed")
+    pytest.importorskip("jsonschema", reason="coordinator test deps not installed")
     script = """
 import psycopg, psycopg_pool, pytest
 

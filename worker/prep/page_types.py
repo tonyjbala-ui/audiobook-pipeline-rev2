@@ -59,6 +59,7 @@ BACKMATTER_LABEL_RES = {
     "backmatter-index": re.compile(r"^\s*(index|general\s+index|subject\s+index|name\s+index)\s*$", re.IGNORECASE),
     "backmatter-bibliography": re.compile(r"^\s*(bibliography|references|works\s+cited|further\s+reading)\s*$", re.IGNORECASE),
     "backmatter-glossary": re.compile(r"^\s*glossary\s*$", re.IGNORECASE),
+    "backmatter-acknowledgments": re.compile(r"^\s*acknowledg(?:e)?ments?\s*$", re.IGNORECASE),
     "backmatter-about-author": re.compile(r"^\s*(about\s+the\s+author|about\s+the\s+narrator)\s*$", re.IGNORECASE),
     "backmatter-colophon": re.compile(r"^\s*colophon\s*$", re.IGNORECASE),
     "backmatter-publisher-ad": re.compile(
@@ -66,6 +67,60 @@ BACKMATTER_LABEL_RES = {
         re.IGNORECASE,
     ),
 }
+
+# Narration policy (issue #257). EPUB inclusion is the ledger action
+# (kept/skipped); narration is narrower. Non-spoken frontmatter/backmatter
+# pages stay in the EPUB as proper sections but are excluded from script.json.
+# Spoken frontmatter (dedication, epigraph) stays in both. Unnumbered spoken
+# sections (Preface, Foreword, Introduction, Prologue, Epilogue, ...) are
+# owned by structure.py and are not in the frontmatter label table.
+NON_SPOKEN_SECTIONS = frozenset({
+    "frontmatter-title",
+    "frontmatter-copyright",
+    "frontmatter-toc",
+    "backmatter-index",
+    "backmatter-bibliography",
+    "backmatter-glossary",
+    "backmatter-acknowledgments",
+    "backmatter-about-author",
+    "backmatter-colophon",
+    "backmatter-publisher-ad",
+})
+
+SPOKEN_FRONTMATTER_SECTIONS = frozenset({
+    "frontmatter-dedication",
+    "frontmatter-epigraph",
+})
+
+# Human-readable reasons from classify_text_page() and
+# frontmatter.get_frontmatter_reason() that denote non-spoken pages.
+NON_SPOKEN_REASONS = frozenset({
+    "title page",
+    "copyright",
+    "table of contents",
+    "acknowledgments",
+    "index",
+    "bibliography",
+    "glossary",
+    "about the author",
+    "colophon",
+    "publisher ad",
+})
+
+
+def is_narrated_page(action: str, section: str | None, reason: str | None) -> bool:
+    """Whether a page/item with this ledger state is included in script.json.
+
+    Kept pages in non-spoken frontmatter/backmatter sections are still part
+    of the EPUB; they are simply not narrated. Skipped pages are neither.
+    """
+    if action != "kept":
+        return False
+    if section in NON_SPOKEN_SECTIONS:
+        return False
+    if reason in NON_SPOKEN_REASONS:
+        return False
+    return True
 
 
 # Leading scan/utility pages (library stamps, scan covers, digitization

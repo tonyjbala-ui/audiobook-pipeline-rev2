@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from worker.prep import frontmatter as fm
+from worker.prep.page_types import is_narrated_page
 
 
 def build_page_ledger(
@@ -46,6 +47,7 @@ def build_page_ledger(
                     "action": action,
                     "reason": reason,
                     "section": section,
+                    "narrated": is_narrated_page(action, section, reason),
                 }
             )
         structure = _build_structure(chapters, fm_sections, pages)
@@ -75,6 +77,7 @@ def build_page_ledger(
                     "action": action,
                     "reason": reason,
                     "section": section,
+                    "narrated": is_narrated_page(action, section, reason),
                 }
             )
         structure = _build_structure(chapters, fm_sections, pages, item_mode=True)
@@ -189,6 +192,8 @@ def validate_page_ledger(ledger: dict, source_count: int) -> list[str]:
             errors.append(f"Missing reason for {entry_key} {e[entry_key]}")
         if not e.get("section"):
             errors.append(f"Missing section for {entry_key} {e[entry_key]}")
+        if "narrated" in e and not isinstance(e["narrated"], bool):
+            errors.append(f"Invalid narrated flag for {entry_key} {e[entry_key]}")
 
     summary = ledger.get("summary", {})
     kept = sum(1 for e in entries if e["action"] == "kept")

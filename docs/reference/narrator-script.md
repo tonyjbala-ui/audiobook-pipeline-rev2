@@ -28,25 +28,25 @@ The narrator script is the **base text** for TTS generation. It is voice-agnosti
       "source_ref": "pages 6-12",
       "segments": [
         {
-          "id": "seg-001",
-          "text": "The castle loomed against the gray sky.",
-          "source_ref": "page 6",
-          "section": "chapter-1",
-          "content_type": "body_text"
-        },
-        {
           "id": "seg-002",
-          "text": "He paused at the gate, his hand resting on the hilt of his sword.",
+          "text": "Chapter One. The Arrival.",
           "source_ref": "page 6",
           "section": "chapter-1",
-          "content_type": "body_text"
+          "content_type": "header"
         },
         {
           "id": "seg-003",
-          "text": "Chapter 2: The Gate",
-          "source_ref": "page 13",
-          "section": "chapter-2",
-          "content_type": "chapter_heading"
+          "text": "The castle loomed against the gray sky.",
+          "source_ref": "page 6",
+          "section": "chapter-1",
+          "content_type": "author"
+        },
+        {
+          "id": "seg-004",
+          "text": "He paused at the gate, his hand resting on the hilt of his sword.",
+          "source_ref": "page 6",
+          "section": "chapter-1",
+          "content_type": "author"
         }
       ]
     },
@@ -57,33 +57,43 @@ The narrator script is the **base text** for TTS generation. It is voice-agnosti
       "source_ref": "pages 13-25",
       "segments": [
         {
-          "id": "seg-004",
+          "id": "seg-005",
+          "text": "Chapter Two. The Gate.",
+          "source_ref": "page 13",
+          "section": "chapter-2",
+          "content_type": "header"
+        },
+        {
+          "id": "seg-006",
           "text": "The gate creaked open as he pushed against it.",
           "source_ref": "page 13",
           "section": "chapter-2",
-          "content_type": "body_text"
+          "content_type": "author"
         }
       ]
     }
   ],
-  "frontmatter": {
-    "dedication": {
-      "text": "For my mother, who taught me to read.",
-      "source_ref": "page 4",
-      "section": "frontmatter"
-    },
-    "epigraphs": [
-      {
-        "chapter": 1,
-        "text": "All that glitters is not gold.",
-        "source_ref": "page 6",
-        "section": "chapter-1"
-      }
-    ]
-  },
+  "opening_credits": [
+    {
+      "id": "seg-001",
+      "text": "This is The Castle, written by Jane Doe.",
+      "source_ref": "credits",
+      "section": "opening-credits",
+      "content_type": "credits"
+    }
+  ],
+  "closing_credits": [
+    {
+      "id": "seg-007",
+      "text": "This is the end of The Castle, written by Jane Doe.",
+      "source_ref": "credits",
+      "section": "closing-credits",
+      "content_type": "credits"
+    }
+  ],
   "metadata": {
-    "total_segments": 1250,
-    "total_chapters": 12,
+    "total_segments": 5,
+    "total_chapters": 2,
     "total_pages": 342,
     "narrated_pages": 295,
     "estimated_word_count": 85000,
@@ -103,19 +113,20 @@ The narrator script is the **base text** for TTS generation. It is voice-agnosti
 | `job_id` | string | Yes | Job that produced this script |
 | `title` | string | Yes | Book title |
 | `author` | string | Yes | Author name |
-| `source_format` | string | Yes | `pdf` or `epub` |
+| `source_format` | string | Yes | `pdf`, `epub`, or `docx` |
 | `source_file` | string | Yes | Original filename |
 | `language` | string | Yes | ISO 639-1 language code |
-| `chapters` | array | Yes | Chapter array |
-| `frontmatter` | object | No | Dedication, epigraphs, etc. |
+| `chapters` | array | Yes | Narrated chapter/section array |
+| `opening_credits` | array | Yes | Opening credit segments |
+| `closing_credits` | array | Yes | Closing credit segments |
 | `metadata` | object | Yes | Statistics and timestamps |
 
 ### Chapter
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `chapter` | int | Yes | Chapter number |
-| `title` | string | Yes | Chapter title |
+| `chapter` | int | Yes | Chapter number (`0` for a spoken frontmatter section) |
+| `title` | string | Yes | Chapter or section title |
 | `section` | string | Yes | Section ID (matches page ledger) |
 | `source_ref` | string | Yes | Page range or item reference |
 | `segments` | array | Yes | Segment array |
@@ -132,60 +143,45 @@ The narrator script is the **base text** for TTS generation. It is voice-agnosti
 
 ### Content Types
 
+These are the content types the prep worker currently emits:
+
 | Type | Description |
 |------|-------------|
-| `body_text` | Main narrative |
-| `chapter_heading` | Chapter title |
-| `section_heading` | Section title |
-| `dialogue` | Character dialogue |
-| `epigraph` | Quote at start of chapter |
-| `dedication` | Dedication text |
-| `table` | Table content (read as text) |
-| `footnote` | Footnote text |
-| `note` | Author's note |
+| `author` | Verbatim book text (body and spoken frontmatter prose) |
+| `header` | Spoken chapter or section heading |
+| `credits` | Opening/closing credits |
+
+Additional content types (such as `epigraph` in #121) will be added only
+when a real feature/recipe consumes them; the script does not emit
+speculative types.
 
 ## Default Narration Policy
 
-The prep worker uses this policy to decide what goes into the script:
+EPUB inclusion and audiobook narration are decoupled (issue #257). The page
+ledger records both `action` (`kept`/`skipped`) and `narrated`; a page may be
+`kept` in the EPUB while `narrated` is false and therefore absent from
+`script.json`.
 
-### Included (narrated)
+| Page classification | EPUB (`book.epub`) | Narrator script (`script.json`) |
+|---------------------|--------------------|----------------------------------|
+| Body text and chapter/section headings | Kept as chapter/section | Narrated (`author`/`header`) |
+| Spoken frontmatter — preface, foreword, introduction, prologue, epilogue, dedication, epigraph | Kept as proper frontmatter/section | Narrated (`author`/`header`) |
+| Non-spoken frontmatter — title page, copyright page, table of contents | Kept as proper frontmatter section | Excluded |
+| Non-spoken backmatter — acknowledgments, bibliography, index, glossary, about the author, publisher ads, colophon | Kept as proper backmatter section | Excluded |
+| Blank pages, illustration-only pages, scanner artifacts | Skipped | Excluded |
 
-- Body text
-- Chapter headings
-- Section headings
-- Dialogue
-- Epigraphs
-- Dedication
-- Preface
-- Foreword
-- Introduction
-- Tables (read as text)
-- Conclusions
-- Epilogues
+Examples in prose:
 
-### Excluded (not in script)
-
-- Title page
-- Copyright page
-- Table of contents
-- Illustrations (images)
-- Diagrams
-- Maps
-- Acknowledgments
-- Bibliography
-- Index
-- Glossary
-- Publisher ads
-- Colophon
-- Blank pages
-- Scanner artifacts
-
-### Ambiguous (default: exclude, can be overridden)
-
-- Footnotes
-- Endnotes
-- Sidebars
-- Author's notes
+- **Kept and narrated**: body text, chapter headings, section headings
+  (preface, foreword, introduction, prologue, epilogue), dedication,
+  epigraphs.
+- **Kept but not narrated**: title page, copyright page, table of contents,
+  acknowledgments, bibliography, index, glossary, about the author,
+  publisher ads, colophon.
+- **Skipped from both**: blank pages, illustration-only pages, scan junk.
+- **Not specially classified**: footnotes, endnotes, sidebars, and author's
+  notes are kept and narrated as ordinary body text unless a page matches
+  one of the non-spoken classifications above.
 
 ## Segment Granularity
 
@@ -206,6 +202,7 @@ The base script is deliberately minimal. It does **not** contain:
 - TTS engine-specific parameters
 - Audio descriptions for illustrations
 - Chapter breaks or timing information
+- Non-spoken frontmatter/backmatter text (kept only in the EPUB and ledger)
 
 These are added by the **voice recipe** at the TTS stage. The script is the raw material; the recipe is the instruction set.
 
@@ -217,3 +214,6 @@ These are added by the **voice recipe** at the TTS stage. The script is the raw 
 4. Every chapter has at least one segment
 5. `metadata.total_segments` equals the actual count
 6. Segment IDs are sequential (`seg-001`, `seg-002`, ...)
+7. Every kept **narrated** page in the page ledger is referenced by a script
+   segment or chapter range; kept non-narrated pages are verified in the page
+   ledger and EPUB and are not required in `script.json`

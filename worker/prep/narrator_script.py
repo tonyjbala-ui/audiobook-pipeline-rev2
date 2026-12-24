@@ -38,14 +38,23 @@ def build_narrator_script(
     language: str,
     pages: list[dict],
     chapters: list[dict],
+    fm_sections: dict[int, str] | None = None,
 ) -> dict:
     """Build a narrator script from parsed pages and detected chapters.
 
-    Uses the old pipeline's segment types and structure, adapted to the
-    new pipeline's script.json format.
+    EPUB inclusion (the ledger's kept/skipped action) and audiobook narration
+    are decoupled (issue #257): non-spoken frontmatter/backmatter sections
+    stay in the EPUB but produce no segments here; spoken frontmatter
+    sections (dedication, epigraph) are narrated as their own sections.
     """
+    from worker.prep.frontmatter import get_frontmatter_reason
+    from worker.prep.page_types import NON_SPOKEN_SECTIONS
+
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    fm_sections = fm_sections or {}
+    page_by_num = {p["page"]: p for p in pages}
     script_chapters = []
+    narrated_page_nums: set[int] = set()
     segment_counter = 0
     total_segments = 0
 
@@ -61,50 +70,76 @@ def build_narrator_script(
     ]
     segment_counter += 1
 
-    # Issue #218: a kept page that belongs to no detected chapter still has
-    # to appear in the script — the package contract requires every kept
-    # page to be referenced. Put those pages in a leading frontmatter
-    # section (no spoken heading: it is not a chapter).
-    chapter_pages = {p for ch in chapters for p in ch.get("pages", [])}
-    front_pages = [
-        p["page"] for p in pages
-        if p.get("action") != "skipped" and p["page"] not in chapter_pages
-    ]
-    if front_pages:
-        chapters = [
+    # Spoken frontmatter sections (dedication, epigraph, ...) are narrated
+    # as their own named sections. Non-spoken frontmatter/backmatter pages
+    # are deliberately omitted from the narrator script.
+    spoken_fm: list[dict] = []
+    fm_groups: dict[str, list[int]] = {}
+    for page_num in sorted(fm_sections):
+        section = fm_sections[page_num]
+        if section in NON_SPOKEN_SECTIONS:
+            continue
+        page = page_by_num.get(page_num)
+        if page is None or page.get("action") == "skipped":
+            continue
+        fm_groups.setdefault(section, []).append(page_num)
+    for section, page_nums in fm_groups.items():
+        spoken_fm.append(
             {
                 "number": 0,
-                "title": "Frontmatter",
-                "section": "frontmatter",
-                "start_page": front_pages[0],
-                "end_page": front_pages[-1],
-                "pages": front_pages,
+                "title": get_frontmatter_reason(section).title(),
+                "section": section,
+                "start_page": page_nums[0],
+                "end_page": page_nums[-1],
+                "pages": page_nums,
                 "frontmatter": True,
-            },
-            *chapters,
-        ]
+            }
+        )
 
+    # Frontmatter-classified pages belong to their frontmatter/backmatter
+    # section, never to a detected chapter (the ledger applies the same
+    # precedence). Remove them before walking chapter content.
+    effective_chapters: list[dict] = []
     for ch in chapters:
+        page_nums = [
+            p for p in ch.get("pages", [])
+            if p not in fm_sections and p in page_by_num
+        ]
+        if not page_nums:
+            continue
+        ch_copy = dict(ch)
+        ch_copy["pages"] = page_nums
+        ch_copy["start_page"] = page_nums[0]
+        ch_copy["end_page"] = page_nums[-1]
+        effective_chapters.append(ch_copy)
+
+    # Reading order: spoken frontmatter sits wherever its pages fall.
+    sections = sorted(
+        spoken_fm + effective_chapters,
+        key=lambda ch: (min(ch["pages"]), ch.get("number", 0)),
+    )
+
+    for ch in sections:
         segments = []
 
-        # Chapter header — exactly one spoken heading per chapter; the
-        # frontmatter section is not a chapter and gets none.
-        if not ch.get("frontmatter"):
+        if ch.get("frontmatter"):
+            header_text = f"{ch['title']}."
+        else:
             header_text = _chapter_header(ch)
-            segments.append(
-                {
-                    "id": f"seg-{segment_counter + 1:03d}",
-                    "text": header_text,
-                    "source_ref": f"page {ch['start_page']}",
-                    "section": ch["section"],
-                    "content_type": "header",
-                }
-            )
-            segment_counter += 1
+        segments.append(
+            {
+                "id": f"seg-{segment_counter + 1:03d}",
+                "text": header_text,
+                "source_ref": f"page {ch['start_page']}",
+                "section": ch["section"],
+                "content_type": "header",
+            }
+        )
+        segment_counter += 1
 
-        # Chapter content
+        # Section content
         for page_num in ch["pages"]:
-            page = next((p for p in pages if p["page"] == page_num), None)
+            page = page_by_num.get(page_num)
             if page is None or not page["text"]:
                 continue
             if page.get("action") == "skipped":
@@ -120,8 +155,14 @@ def build_narrator_script(
                 para = para.strip()
                 if not para or len(para) < 3:
                     continue
-                # Skip the chapter heading line itself (already in the header)
+                # Skip the chapter/section heading line itself (already in the header)
                 if _is_chapter_heading(para, ch):
+                    continue
+                if (
+                    ch.get("frontmatter")
+                    and page_num == ch["start_page"]
+                    and para.rstrip(".:").casefold() == str(ch.get("title", "")).casefold()
+                ):
                     continue
                 # Skip short title lines that are part of the chapter heading
                 if (
@@ -132,6 +173,7 @@ def build_narrator_script(
                 ):
                     continue
                 segment_counter += 1
+                narrated_page_nums.add(page_num)
                 segments.append(
                     {
                         "id": f"seg-{segment_counter:03d}",
@@ -178,14 +220,13 @@ def build_narrator_script(
         "source_file": source_file,
         "language": language,
         "chapters": script_chapters,
-        "frontmatter": {},
         "opening_credits": opening_credits,
         "closing_credits": closing_credits,
         "metadata": {
             "total_segments": total_segments,
             "total_chapters": len(script_chapters),
             "total_pages": len(pages),
-            "narrated_pages": sum(len(ch["pages"]) for ch in chapters),
+            "narrated_pages": len(narrated_page_nums),
             "estimated_word_count": word_count,
             "estimated_duration_minutes": estimated_minutes,
             "created_at": now,

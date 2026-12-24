@@ -40,7 +40,9 @@ def _pages(*specs):
 # ---------------------------------------------------------------------------
 
 
-def test_script_references_kept_pages_before_the_first_chapter():
+def test_script_excludes_non_spoken_kept_pages_before_the_first_chapter():
+    # Issue #257: kept non-spoken frontmatter stays in the EPUB/ledger but
+    # is omitted from script.json; the contract only requires narrated pages.
     pages = _pages(
         (1, "Copyright page text that is long enough to narrate."),
         (2, "Chapter 1: Opening\n\nThe body text continues for a while here."),
@@ -55,9 +57,26 @@ def test_script_references_kept_pages_before_the_first_chapter():
             "pages": [2],
         }
     ]
-    script = build_narrator_script("j", "pdf", "f.pdf", "T", "A", "en", pages, chapters)
-    ledger = {"source_format": "pdf", "pages": [{"page": p["page"], "action": "kept"} for p in pages]}
+    fm_sections = {1: "frontmatter-copyright"}
+    script = build_narrator_script(
+        "j", "pdf", "f.pdf", "T", "A", "en", pages, chapters,
+        fm_sections=fm_sections,
+    )
+    ledger = {
+        "source_format": "pdf",
+        "pages": [
+            {"page": 1, "action": "kept", "reason": "copyright",
+             "section": "frontmatter-copyright", "narrated": False},
+            {"page": 2, "action": "kept", "reason": "body text",
+             "section": "chapter-1", "narrated": True},
+        ],
+    }
     assert cross_reference_errors(script, ledger) == []
+    narrated = " ".join(
+        seg["text"] for ch in script["chapters"] for seg in ch["segments"]
+    )
+    assert "Copyright page text" not in narrated
+    assert "The body text continues" in narrated
 
 
 # ---------------------------------------------------------------------------

@@ -950,7 +950,8 @@ class PrepWorker:
         logger.info("Building narrator script...")
         self.report_progress(job_id, {"stage": "script", "percent": 70})
         script = build_narrator_script(
-            job_id, fmt, input_url, title, author, language, doc["pages"], chapters
+            job_id, fmt, input_url, title, author, language, doc["pages"], chapters,
+            fm_sections=fm_sections,
         )
         script_errors = validate_script(script, ledger)
         if script_errors:
@@ -997,7 +998,10 @@ class PrepWorker:
         if footer_debris:
             raise ValueError("prep text quality failed: " + "; ".join(footer_debris))
 
-        epub_data = build_epub(title, author, language, doc["pages"], chapters, cover=cover_bytes)
+        epub_data = build_epub(
+            title, author, language, doc["pages"], chapters, cover=cover_bytes,
+            fm_sections=fm_sections,
+        )
         epub_errors = validate_epub_bytes(epub_data)
         if epub_errors:
             # #218: an invalid EPUB (bad identifier, dtb:uid mismatch, residual

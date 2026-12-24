@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from package_contract.contract import PACKAGE_INVALID
 from package_contract import (
     ARTIFACT_LOGICAL_NAMES,
     MANIFEST_VERSION,
@@ -77,7 +78,6 @@ def make_script(page_ref="page 1", chapter_ref="pages 1-1"):
                 ],
             }
         ],
-        "frontmatter": {},
         "opening_credits": [
             {
                 "id": "seg-000",
@@ -462,6 +462,59 @@ class TestValidatePackageCrossReferences:
         assert "package_invalid" in _codes(
             validate_package_files({**files, "manifest.json": json.dumps(manifest)})
         )
+
+    def test_non_narrated_kept_page_need_not_appear_in_script(self):
+        # Issue #257: kept copyright/title/backmatter pages stay in the EPUB
+        # and ledger but are not required in script.json.
+        ledger = make_ledger("pdf", 2)
+        ledger["pages"][0].update({
+            "reason": "copyright",
+            "section": "frontmatter-copyright",
+            "narrated": False,
+        })
+        script = make_script(page_ref="page 2", chapter_ref="pages 2-2")
+        assert cross_reference_errors(script, ledger) == []
+        files = make_package_files(script=script, ledger=ledger)
+        manifest = make_manifest(files)
+        assert validate_package_files(
+            {**files, "manifest.json": json.dumps(manifest)}
+        ) == []
+
+    def test_non_narrated_kept_page_inferred_from_section_without_flag(self):
+        ledger = make_ledger("pdf", 2)
+        ledger["pages"][0].update({
+            "reason": "copyright",
+            "section": "frontmatter-copyright",
+        })
+        script = make_script(page_ref="page 2", chapter_ref="pages 2-2")
+        assert cross_reference_errors(script, ledger) == []
+
+    def test_missing_narrated_page_fails_contract_and_package(self):
+        ledger = make_ledger("pdf", 2)
+        ledger["pages"][0].update({
+            "reason": "body text",
+            "section": "chapter-1",
+            "narrated": True,
+        })
+        script = make_script(page_ref="page 2", chapter_ref="pages 2-2")
+        errors = cross_reference_errors(script, ledger)
+        assert any("page 1" in e for e in errors)
+        files = make_package_files(script=script, ledger=ledger)
+        manifest = make_manifest(files)
+        violations = validate_package_files(
+            {**files, "manifest.json": json.dumps(manifest)}
+        )
+        assert PACKAGE_INVALID in _codes(violations)
+
+    def test_epub_non_narrated_kept_item_need_not_appear_in_script(self):
+        ledger = make_ledger("epub", 2)
+        ledger["items"][0].update({
+            "reason": "title page",
+            "section": "frontmatter-title",
+            "narrated": False,
+        })
+        script = make_script(page_ref="page 2", chapter_ref="pages 2-2")
+        assert cross_reference_errors(script, ledger) == []
 
 
 class TestValidatePackagePronunciations:

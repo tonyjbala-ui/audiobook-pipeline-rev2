@@ -87,6 +87,8 @@ class TestIsNonNarratedFrontmatter:
             {"chapter": 1, "title": "Body", "section": "chapter-1", "frontmatter": False},
             {"chapter": 1, "title": "Body", "section": "chapter-1", "frontmatter": 1},
             {"chapter": 1, "title": "Body", "section": "chapter-1", "frontmatter": "true"},
+            {"chapter": 0, "title": "Dedication", "section": "frontmatter-dedication"},
+            {"chapter": 0, "title": "Epigraph", "section": "frontmatter-epigraph"},
         ],
     )
     def test_preserves_narrated_chapters(self, chapter: dict[str, Any]) -> None:

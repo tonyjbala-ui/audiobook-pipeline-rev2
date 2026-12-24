@@ -200,14 +200,21 @@ EPUBs don't have pages, so the ledger accounts for **items** (XHTML files, image
 | `action` | string | Yes | `kept` or `skipped` |
 | `reason` | string | Yes | Human-readable explanation |
 | `section` | string | Yes | Section ID (e.g., `frontmatter`, `chapter-1`, `backmatter`) |
+| `narrated` | boolean | No | Whether the page/item is included in `script.json` (prep emits this on every entry; issue #257) |
 | `note` | string | No | Additional context (optional) |
 
 ### Action Values
 
 | Action | Meaning |
 |--------|---------|
-| `kept` | Content included in the output EPUB |
+| `kept` | Content included in the output EPUB (may still be non-narrated) |
 | `skipped` | Intentionally excluded, with documented reason |
+
+`kept` controls EPUB inclusion; `narrated` controls audiobook narration.
+Non-spoken frontmatter/backmatter (title page, copyright, TOC, indexes,
+bibliography, etc.) are `action: kept` with `narrated: false`: they ship as
+proper EPUB sections but are omitted from `script.json`. Spoken frontmatter
+such as dedication and epigraph is both kept and narrated.
 
 ### Reason Values (Common)
 

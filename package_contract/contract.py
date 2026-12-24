@@ -12,8 +12,10 @@ Public API (re-exported from package_contract/__init__.py):
 - ``validate_package_files(files)`` / ``validate_package_dir(dir)`` — the
   admission gate: structural, integrity, version, profile, and semantic checks.
 - ``cross_reference_errors(script, ledger)`` — narrator-script segment and
-  chapter references must resolve to the page ledger, and every kept page/item
-  must be referenced (docs/reference/book-package.md, Validation).
+  chapter references must resolve to the page ledger, and every kept, narrated
+  page/item must be referenced (docs/reference/book-package.md, Validation).
+  Non-narrated kept pages stay in the EPUB/page ledger and need not appear in
+  script.json (issue #257).
 - ``pronunciation_errors(script, pronunciations)`` — pronunciation-inventory
   occurrences (issue #75 schema v0.1, ``entries[].segment_ids``) must resolve
   to narrator-script segment ids. The inventory producer stays with #75; this
@@ -239,9 +241,58 @@ def _resolve_ref(
     return False, set()
 
 
+# Mirrors worker/prep/page_types.py (package_contract is standalone
+# stdlib and cannot import worker modules). Prep ledgers carry an explicit
+# `narrated` boolean; these sets let older ledgers without the flag still be
+# interpreted by their ledger section/reason.
+NON_NARRATED_SECTIONS = frozenset({
+    "frontmatter-title",
+    "frontmatter-copyright",
+    "frontmatter-toc",
+    "backmatter-index",
+    "backmatter-bibliography",
+    "backmatter-glossary",
+    "backmatter-acknowledgments",
+    "backmatter-about-author",
+    "backmatter-colophon",
+    "backmatter-publisher-ad",
+})
+
+NON_NARRATED_REASONS = frozenset({
+    "title page",
+    "copyright",
+    "table of contents",
+    "acknowledgments",
+    "index",
+    "bibliography",
+    "glossary",
+    "about the author",
+    "colophon",
+    "publisher ad",
+})
+
+
+def _entry_is_narrated(entry: dict) -> bool:
+    """True when a kept ledger entry must be covered by script.json."""
+    if entry.get("action") != "kept":
+        return False
+    if "narrated" in entry:
+        return bool(entry["narrated"])
+    if entry.get("section") in NON_NARRATED_SECTIONS:
+        return False
+    if entry.get("reason") in NON_NARRATED_REASONS:
+        return False
+    return True
+
+
 def cross_reference_errors(script: dict, ledger: dict) -> list[str]:
-    """Script segment/chapter refs must resolve to the ledger, and every kept
-    page/item must be referenced by the script (book-package.md Validation)."""
+    """Script refs must resolve to the ledger, and every kept, narrated
+    page/item must be referenced by the script.
+
+    Kept non-narrated pages (title/copyright/TOC/backmatter and other
+    non-spoken sections) are accounted for by the page ledger and EPUB, so
+    script.json is not required to reference them (issue #257).
+    """
     fmt = ledger.get("source_format")
     if fmt not in ("pdf", "epub", "docx"):
         return ["page ledger has no recognized source_format ('pdf', 'epub', or 'docx'); cannot cross-reference the narrator script"]
@@ -249,16 +300,19 @@ def cross_reference_errors(script: dict, ledger: dict) -> list[str]:
     if fmt == "pdf":
         entries = ledger.get("pages") or []
         page_set = {e["page"] for e in entries if isinstance(e, dict) and "page" in e}
-        kept = [e["page"] for e in entries if isinstance(e, dict) and e.get("action") == "kept"]
+        narrated = [
+            e["page"] for e in entries
+            if isinstance(e, dict) and "page" in e and _entry_is_narrated(e)
+        ]
         item_count, item_set = 0, set()
     else:
         entries = ledger.get("items") or []
         item_set = {e["item"] for e in entries if isinstance(e, dict) and "item" in e}
         item_count = len(entries)
-        kept = [
+        narrated = [
             position
             for position, e in enumerate(entries, start=1)
-            if isinstance(e, dict) and e.get("action") == "kept"
+            if isinstance(e, dict) and _entry_is_narrated(e)
         ]
         page_set = set()
 
@@ -279,13 +333,13 @@ def cross_reference_errors(script: dict, ledger: dict) -> list[str]:
         referenced |= covered
 
     if fmt == "pdf":
-        for page in kept:
+        for page in narrated:
             if page not in referenced:
                 errors.append(
                     f"kept page {page} is not referenced by any narrator-script segment or chapter range"
                 )
     else:
-        for position in kept:
+        for position in narrated:
             if position not in referenced:
                 item_name = entries[position - 1].get("item", "?") if position <= len(entries) else "?"
                 errors.append(

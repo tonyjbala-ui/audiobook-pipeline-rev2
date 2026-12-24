@@ -92,17 +92,37 @@ def first_annotation_mismatch(source_text: str, annotated_text: str) -> str | No
     return None
 
 
-def is_non_narrated_frontmatter(chapter: dict[str, Any]) -> bool:
-    """Return True if a script chapter is non-narrated frontmatter.
+# Maintained in sync with package_contract.contract.NON_NARRATED_SECTIONS and
+# worker/prep/page_types.NON_SPOKEN_SECTIONS (issue #257).
+_NON_NARRATED_SECTIONS = frozenset({
+    "frontmatter",
+    "frontmatter-title",
+    "frontmatter-copyright",
+    "frontmatter-toc",
+    "backmatter-index",
+    "backmatter-bibliography",
+    "backmatter-glossary",
+    "backmatter-acknowledgments",
+    "backmatter-about-author",
+    "backmatter-colophon",
+    "backmatter-publisher-ad",
+})
 
-    Prep emits leading unchaptered pages (copyright, title page, dot-leader
-    TOC) as chapter 0 with section="frontmatter" to satisfy the package
-    contract; Convert skips these so they are not narrated aloud.
+
+def is_non_narrated_frontmatter(chapter: dict[str, Any]) -> bool:
+    """Return True if a script chapter is non-narrated frontmatter/backmatter.
+
+    Prep excludes non-spoken pages from script.json, but older scripts and
+    defensive handling may still carry leading non-spoken pages as chapter 0
+    (section="frontmatter" / frontmatter-toc etc.) to satisfy the package
+    contract; Convert skips those so they are not narrated aloud. Spoken
+    frontmatter sections (frontmatter-dedication, frontmatter-epigraph) are
+    narrated normally.
     """
     if chapter.get("frontmatter") is True:
         return True
     section = str(chapter.get("section") or "").strip().lower()
-    return section == "frontmatter" or section.startswith("frontmatter-")
+    return section in _NON_NARRATED_SECTIONS
 
 
 def filter_narrated_chapters(

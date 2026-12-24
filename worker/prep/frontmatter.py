@@ -9,6 +9,7 @@ Uses position + content + density heuristics to classify pages as:
 - backmatter-index: index pages
 - backmatter-bibliography: references/bibliography
 - backmatter-glossary: glossary
+- backmatter-acknowledgments: acknowledgments
 - backmatter-about-author: about the author
 - backmatter-publisher-ad: advertising content
 - backmatter-colophon: production information
@@ -54,7 +55,7 @@ TOC_DOT_LEADERS_RE = re.compile(r"\.{3,}|\u2026{2,}")
 
 # Keywords that indicate a dedication
 DEDICATION_RE = re.compile(
-    r"^\s*(for\s+\w+|to\s+\w+|dedicated\s+to|in\s+memory\s+of|in\s+honor\s+of)",
+    r"^\s*(dedication\b|for\s+\w+|to\s+\w+|dedicated\s+to|in\s+memory\s+of|in\s+honor\s+of)",
     re.IGNORECASE,
 )
 
@@ -331,6 +332,7 @@ def get_frontmatter_reason(section: str) -> str:
         "backmatter-index": "index",
         "backmatter-bibliography": "bibliography",
         "backmatter-glossary": "glossary",
+        "backmatter-acknowledgments": "acknowledgments",
         "backmatter-about-author": "about the author",
         "backmatter-colophon": "colophon",
         "backmatter-publisher-ad": "publisher ad",
