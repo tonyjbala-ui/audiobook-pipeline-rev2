@@ -25,6 +25,7 @@ JOB_SUBMIT_FIELDS = (
     "input_url",
     "metadata",
     "page_range",
+    "debug",
 )
 
 

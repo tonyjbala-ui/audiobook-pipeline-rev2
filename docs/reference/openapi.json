@@ -2028,6 +2028,12 @@
             ],
             "title": "Bypass Constraints",
             "description": "#107 operator-only: constraints to bypass; valid only on a pinned job ('working_hours' is forward-compatible plumbing, not yet enforced)"
+          },
+          "debug": {
+            "type": "boolean",
+            "title": "Debug",
+            "description": "#315 per-job debug mode: persist structured logs and intermediate working files/checkpoints under the job's debug prefix on success and failure",
+            "default": false
           }
         },
         "type": "object",

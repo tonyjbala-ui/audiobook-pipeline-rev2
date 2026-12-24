@@ -107,12 +107,13 @@ def _message_from_row(row: dict, settings=None) -> dict:
     job_id = row["job_id"]
     metadata = row["metadata"] or {}
     if row["type"] == "convert":
-        return {
+        message = {
             "job_id": str(job_id),
             "type": "convert",
             "input_url": row["input_url"],
             "package_url": row["package_url"] or row["input_url"],
             "output_prefix": storage_service.output_prefix(settings, "convert", job_id),
+            "debug": bool(row.get("debug") or False),
             "voice_recipe": (row["convert"] or {}).get("voice_recipe")
             or metadata.get("voice_recipe")
             or {},
@@ -122,15 +123,21 @@ def _message_from_row(row: dict, settings=None) -> dict:
             "metadata": metadata,
             "created_at": iso(row["created_at"]),
         }
+        if row.get("debug_prefix"):
+            message["debug_prefix"] = row["debug_prefix"]
+        return message
     message = {
         "job_id": str(job_id),
         "type": "prep",
         "input_format": row["input_format"],
         "input_url": row["input_url"],
         "output_prefix": storage_service.output_prefix(settings, "prep", job_id),
+        "debug": bool(row.get("debug") or False),
         "metadata": metadata,
         "created_at": iso(row["created_at"]),
     }
+    if row.get("debug_prefix"):
+        message["debug_prefix"] = row["debug_prefix"]
     if metadata.get("page_range"):
         message["page_range"] = metadata["page_range"]
     return message

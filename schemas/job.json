@@ -49,6 +49,11 @@
       "type": "array",
       "items": { "type": "string", "enum": ["working_hours"] },
       "description": "#107 operator-only: constraints to bypass; valid only on a pinned job (working_hours is forward-compatible plumbing, not yet enforced)."
+    },
+    "debug": {
+      "type": "boolean",
+      "default": false,
+      "description": "#315 per-job debug mode: upload structured worker logs and intermediate working files/checkpoints under the job's debug prefix on success and failure."
     }
   }
 }

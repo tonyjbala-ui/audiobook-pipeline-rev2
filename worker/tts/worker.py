@@ -13,6 +13,7 @@ import uuid
 import httpx
 import redis
 
+from worker.common.debug import JobDebugRecorder
 from worker.common.errors import NonRetryableError, failure_details
 from worker.common.llm_client import llm_env, llm_settings_from_mapping
 from worker.common.settings import flatten_worker_settings
@@ -218,6 +219,7 @@ class TTSWorker:
         self._active_attempt: int | None = None
         self._attempt_timings: dict[str, int] = {}
         self._convert_started: float | None = None
+        self._debug_recorder: JobDebugRecorder | None = None
 
     def _headers(self) -> dict:
         return {"Authorization": f"Bearer {self.api_key}"}
@@ -542,12 +544,32 @@ class TTSWorker:
         )
         self._begin_convert_stage()
         self._start_job_heartbeat(job_id)
+        recorder = JobDebugRecorder(
+            job,
+            self.settings,
+            "tts",
+            presign=self._presign,
+            put=lambda url, data: put_presigned(url, data, self.http),
+        )
+        self._debug_recorder = recorder
+        recorder.start()
+        recorder.record_event("job_started")
         try:
-            return self._process_job_inner(job, job_id)
+            try:
+                result = self._process_job_inner(job, job_id)
+            except JobCancelled as exc:
+                recorder.finalize("cancelled", str(exc))
+                raise
+            except Exception as exc:
+                recorder.finalize("failed", str(exc))
+                raise
+            recorder.finalize("completed")
+            return result
         finally:
             self._end_convert_stage()
             self._stop_job_heartbeat()
             self._active_claim_token = None
+            self._debug_recorder = None
 
     def _process_job_inner(self, job: dict, job_id: str) -> dict:
         # #303: the coordinator resolved the recipe and endpoint at claim
@@ -690,7 +712,9 @@ class TTSWorker:
         except JobCancelled:
             # A cancelled job is never retried, so its resume state is dead;
             # do not leave checkpoint residue behind for a job that ships
-            # nothing.
+            # nothing. #315: debug capture still takes the checkpoint first.
+            if self._debug_recorder is not None:
+                self._debug_recorder.add_tree(checkpoint_dir, "checkpoint")
             shutil.rmtree(checkpoint_dir, ignore_errors=True)
             raise
         finally:
@@ -703,6 +727,11 @@ class TTSWorker:
                 self._persist_checkpoints(job, checkpoint_s3_prefix, checkpoint_dir)
             except Exception as exc:  # noqa: BLE001 - cleanup is best effort
                 logger.warning("Checkpoint persist failed for %s: %s", job_id, exc)
+            # #315: capture intermediate working files and checkpoints before
+            # the staging tree is deleted on success, failure, or cancel.
+            if self._debug_recorder is not None:
+                self._debug_recorder.add_tree(job_root, "working")
+                self._debug_recorder.add_tree(checkpoint_dir, "checkpoint")
             # Job staging cleanup; a crash leaves inert data under
             # <storage_root>/tmp/, never a broken bind path.
             shutil.rmtree(job_root, ignore_errors=True)

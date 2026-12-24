@@ -93,6 +93,18 @@ def output_prefix(settings: Settings | None, job_type: str, job_id) -> str:
     return f"file://{storage_root()}/{tree}/{job_id}/"
 
 
+def debug_prefix(settings: Settings | None, job_type: str, job_id) -> str:
+    """#315: the deterministic per-job prefix for debug logs and working files.
+
+    It lives beside the job's output tree under its storage namespace:
+    ``{output_prefix}/debug/`` (``packages/{job_id}/debug/`` for prep,
+    ``audio/{job_id}/debug/`` for convert). The coordinator and worker both
+    derive it from the same builder so GET /jobs/{job_id} and the presign gate
+    cannot disagree about where debug data belongs.
+    """
+    return output_prefix(settings, job_type, job_id).rstrip("/") + "/debug/"
+
+
 def _client(settings: Settings):
     # SigV4 explicitly: botocore's default S3 signer in us-east-1 presigns
     # with the legacy V2 style (AWSAccessKeyId/Signature/Expires), which

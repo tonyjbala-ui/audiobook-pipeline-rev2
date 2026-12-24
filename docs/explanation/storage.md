@@ -149,6 +149,23 @@ succeeds:
   `storage.delete_prefix`). A failed attempt keeps its checkpoints for the
   retry; the worker removes the local copy on success and on cancellation.
 
+## Per-job debug prefix (#315)
+
+`POST /api/v1/jobs` accepts `debug: true` (default `false`) on prep and convert
+jobs. The flag is persisted on the job row and exposed by
+`GET /api/v1/jobs/{job_id}` as `debug_prefix` (also `debug_s3_prefix` when
+enabled; both are `null` when disabled). The prefix is deterministic and lives
+inside the job's existing storage namespace — `packages/{job_id}/debug/` for
+prep and `audio/{job_id}/debug/` for convert — so it is already covered by the
+presign write containment rule.
+
+When the flag is true the worker records structured JSONL job logs
+(`job-log.jsonl`) and uploads them together with intermediate working files
+(`working/...`) and checkpoints (`checkpoint/...`) under that prefix on both
+success and failure, before staging cleanup. Upload failures are best effort
+and never mask the job result; retention/lifecycle policy remains separate
+(#123).
+
 ## The presigned URL flow
 
 Flow (all citations at this commit):

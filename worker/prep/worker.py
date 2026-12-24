@@ -25,6 +25,7 @@ from package_contract import (
     catalog_from_manifest,
     validate_package_files,
 )
+from worker.common.debug import JobDebugRecorder
 from worker.common.errors import NonRetryableError, failure_details
 from worker.common.llm_client import llm_settings_from_mapping
 from worker.common.settings import flatten_worker_settings, job_output_prefix
@@ -50,6 +51,22 @@ logger = logging.getLogger("worker.prep")
 
 UNKNOWN_TITLE = "Unknown Title"
 UNKNOWN_AUTHOR = "Unknown Author"
+
+
+def prep_checkpoint_dir(settings: dict, job_id: str) -> str:
+    """Local OCR checkpoint directory for a prep job (#196/#315)."""
+    output_prefix = settings.get("output_prefix") or ""
+    if output_prefix.startswith("file://"):
+        output_prefix = output_prefix[7:]
+    checkpoint_root = output_prefix
+    if checkpoint_root.startswith("s3://"):
+        _, _, key = checkpoint_root[len("s3://"):].partition("/")
+        storage_root = str(settings.get("storage_root") or "/var/lib/audiobook").rstrip("/")
+        checkpoint_root = f"{storage_root}/{key}" if key else storage_root
+    if not checkpoint_root:
+        storage_root = str(settings.get("storage_root") or "/var/lib/audiobook").rstrip("/")
+        checkpoint_root = f"{storage_root}/packages/{job_id}"
+    return f"{checkpoint_root.rstrip('/')}/checkpoint"
 
 
 def require_known_metadata(title: str, author: str) -> None:
@@ -262,6 +279,7 @@ class PrepWorker:
         self._attempt_timings: dict[str, int] = {}
         self._stage_started: dict[str, float] = {}
         self._last_reported_stage: str | None = None
+        self._debug_recorder: JobDebugRecorder | None = None
 
     def _frontmatter_llm_fallback(self, llm_client):
         """Ask-callback for the pre-TOC frontmatter fallback (#316), or
@@ -590,12 +608,34 @@ class PrepWorker:
         # #125 P5: /start and /progress carry the coordinator-issued claim
         # token obtained in claim_job.
         self._active_claim_token = job.get("_claim_token")
+        recorder = JobDebugRecorder(
+            job,
+            self.settings,
+            "prep",
+            presign=self._presign,
+            put=lambda url, data: put_presigned(url, data, self.http),
+        )
+        self._debug_recorder = recorder
+        recorder.start()
+        recorder.record_event("job_started")
         try:
-            return self._process_job_inner(job, job_id, input_format, input_url)
+            try:
+                result = self._process_job_inner(job, job_id, input_format, input_url)
+            except JobCancelled as exc:
+                recorder.add_tree(prep_checkpoint_dir(self.settings, job_id), "checkpoint")
+                recorder.finalize("cancelled", str(exc))
+                raise
+            except Exception as exc:
+                recorder.add_tree(prep_checkpoint_dir(self.settings, job_id), "checkpoint")
+                recorder.finalize("failed", str(exc))
+                raise
+            recorder.finalize("completed")
+            return result
         finally:
             self._finish_open_stages()
             self._stop_job_heartbeat()
             self._active_claim_token = None
+            self._debug_recorder = None
 
     def _process_job_inner(
         self, job: dict, job_id: str, input_format: str | None, input_url: str
@@ -614,6 +654,8 @@ class PrepWorker:
         presigned = self._s3_get_map(job, [input_url]) if input_url.startswith("s3://") else None
         data = download_bytes(input_url, http_client=self.http, presigned=presigned)
         logger.info("Downloaded %d bytes", len(data))
+        if self._debug_recorder is not None:
+            self._debug_recorder.add_bytes(f"working/source.{fmt}", data)
         self.check_cancelled(job_id)
         self.report_progress(job_id, {"stage": "parsing", "percent": 5})
         # #180: parse stage = source parsing + classification/normalization.
@@ -653,15 +695,7 @@ class PrepWorker:
             output_prefix = self.settings.get("output_prefix") or ""
             if output_prefix.startswith("file://"):
                 output_prefix = output_prefix[7:]
-            checkpoint_root = output_prefix
-            if checkpoint_root.startswith("s3://"):
-                _, _, key = checkpoint_root[len("s3://"):].partition("/")
-                storage_root = str(self.settings.get("storage_root") or "/var/lib/audiobook").rstrip("/")
-                checkpoint_root = f"{storage_root}/{key}" if key else storage_root
-            if not checkpoint_root:
-                storage_root = str(self.settings.get("storage_root") or "/var/lib/audiobook").rstrip("/")
-                checkpoint_root = f"{storage_root}/packages/{job_id}"
-            checkpoint_dir = f"{checkpoint_root.rstrip('/')}/checkpoint"
+            checkpoint_dir = prep_checkpoint_dir(self.settings, job_id)
             # Page range (optional, 1-based inclusive). A malformed range
             # is a deterministic job error (#317): retrying cannot fix it.
             page_range = job.get("page_range") or job.get("metadata", {}).get("page_range")
@@ -1250,8 +1284,11 @@ class PrepWorker:
             )
         # #196: OCR page checkpoints are resume state, not payload — the
         # package is published, so drop them. A failed attempt keeps them
-        # for the retry.
+        # for the retry. #315: a debug job copies them under its debug prefix
+        # before cleanup.
         if checkpoint_dir:
+            if self._debug_recorder is not None:
+                self._debug_recorder.add_tree(checkpoint_dir, "checkpoint")
             shutil.rmtree(checkpoint_dir, ignore_errors=True)
 
         return package

@@ -77,6 +77,10 @@ class JobSubmitIn(BaseModel):
         default=None,
         description="#107 operator-only: constraints to bypass; valid only on a pinned job ('working_hours' is forward-compatible plumbing, not yet enforced)",
     )
+    debug: bool = Field(
+        default=False,
+        description="#315 per-job debug mode: persist structured logs and intermediate working files/checkpoints under the job's debug prefix on success and failure",
+    )
 
 
 class JobProgressIn(BaseModel):

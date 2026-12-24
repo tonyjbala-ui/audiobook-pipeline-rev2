@@ -149,6 +149,7 @@ Requires an **operator** key.
 | `metadata.author` | string | No | Author name hint |
 | `metadata.page_range` | [int, int] | No | 1-based inclusive page range to process (e.g., `[1, 20]`) |
 | `metadata.normalization` | object | No | Per-job text normalization overrides. See [Tuning](../../worker/prep/TUNING.md). |
+| `debug` | boolean | No | Per-job debug mode (default `false`). When `true`, the worker uploads structured job logs and intermediate working files/checkpoints under the job's `debug/` prefix on success and failure; `GET /jobs/{job_id}` returns it as `debug_prefix` (also aliased as `debug_s3_prefix`). |
 
 **Normalization override fields** (all optional, defaults from host config):
 
@@ -203,6 +204,7 @@ Requires an **operator** key. A convert job references the book package by `prep
 | `metadata` | object | No | Optional. See below. |
 | `metadata.performance_style` | string | No | Performance style (default `neutral`). Validated against the recipe's supported styles. |
 | `metadata.voice_recipe` | object | Yes | Recipe selection from the manifest, e.g. `{"name": "openai-tts", "voice": "alloy"}`. Resolved by the coordinator; the worker receives the recipe image and endpoint details on the authenticated claim response. |
+| `debug` | boolean | No | Per-job debug mode (default `false`). When `true`, the worker uploads structured job logs and intermediate working files/checkpoints under the job's `debug/` prefix on success and failure; `GET /jobs/{job_id}` returns it as `debug_prefix` (also aliased as `debug_s3_prefix`). |
 
 **Admission errors** (on top of the standard `400`/`401` errors):
 
@@ -259,6 +261,9 @@ Requires an **operator** key.
   "progress": {},
   "error": null,
   "retry_count": 0,
+  "debug": false,
+  "debug_prefix": null,
+  "debug_s3_prefix": null,
   "created_at": "2026-11-17T09:59:00Z",
   "updated_at": "2026-11-17T10:05:00Z"
 }

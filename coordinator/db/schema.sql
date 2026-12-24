@@ -65,6 +65,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     progress jsonb,
     error text,
     retry_count integer NOT NULL DEFAULT 0,
+    debug boolean NOT NULL DEFAULT false,
+    debug_prefix text,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now()
 );
@@ -87,6 +89,8 @@ CREATE INDEX IF NOT EXISTS uploads_owner_idx ON uploads (owner);
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS owner text;
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS target_worker text;
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS bypass_constraints jsonb;
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS debug boolean NOT NULL DEFAULT false;
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS debug_prefix text;
 ALTER TABLE nodes ADD COLUMN IF NOT EXISTS mode text NOT NULL DEFAULT 'production';
 
 -- #125: durable claim binding a job to the node/worker that claimed it.

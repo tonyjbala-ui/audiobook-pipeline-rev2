@@ -39,6 +39,7 @@ The convert job takes the `package_url` from the prep job as its `input_url`.
 | `metadata.author` | string | No | Author name |
 | `metadata.language` | string | No | Language code (e.g., `en`) |
 | `metadata.customer_id` | string | No | Customer identifier |
+| `debug` | boolean | No | Per-job debug mode (default `false`); uploads structured logs and intermediate working files/checkpoints under the job's `debug/` prefix on success and failure (#315) |
 
 ### Queue message
 
@@ -102,6 +103,7 @@ The job status moves to `prep_complete` and `package_url` is stored.
 | `metadata` | object | No | Optional. See below. |
 | `metadata.performance_style` | string | No | Performance style (default `neutral`) |
 | `metadata.voice_recipe` | object | Yes (convert) | Recipe selection from the coordinator manifest, e.g. `{"name": "openai-tts", "voice": "alloy"}`; resolved by the coordinator and handed to the worker at claim time (#303). |
+| `debug` | boolean | No | Per-job debug mode (default `false`); uploads structured logs and intermediate working files/checkpoints under `audio/{job_id}/debug/` on success and failure (#315) |
 
 The coordinator copies `input_url` to `package_url` in the database and in the queue message so TTS workers can read the package without remapping.
 
@@ -200,6 +202,8 @@ On failure before max retries, the job returns to `submitted` and is requeued.
   "progress": {},
   "error": null,
   "retry_count": 0,
+  "debug": false,
+  "debug_prefix": null,
   "created_at": "2026-11-17T09:59:00Z",
   "updated_at": "2026-11-17T10:05:00Z"
 }

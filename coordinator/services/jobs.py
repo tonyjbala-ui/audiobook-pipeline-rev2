@@ -370,6 +370,8 @@ def _public(row: dict) -> dict:
     metadata = row["metadata"] or {}
     convert = dict(row["convert"] or {})
     resolved = convert.pop("resolved_recipe", None)
+    debug = bool(row.get("debug") or False)
+    debug_prefix = row.get("debug_prefix") if debug else None
     return {
         "job_id": str(row["job_id"]),
         "type": row["type"],
@@ -386,6 +388,11 @@ def _public(row: dict) -> dict:
         "progress": row["progress"],
         "error": row["error"],
         "retry_count": row["retry_count"],
+        "debug": debug,
+        "debug_prefix": debug_prefix,
+        # Alias that names the S3 transport explicitly for clients reading the
+        # issue #315 contract; same value as debug_prefix (null when disabled).
+        "debug_s3_prefix": debug_prefix,
         # The TTS worker replaces the queue message with the claim response
         # before launching the recipe container, so the resolved recipe rides
         # on the row. The full resolved recipe (with endpoint credentials) is
@@ -468,8 +475,13 @@ def submit_job(
         unknown = [c for c in bypass_constraints if c != "working_hours"]
         if unknown:
             raise ApiError(400, "invalid_request", f"unsupported bypass constraint: {unknown[0]}")
+    debug = body.get("debug", False)
+    if not isinstance(debug, bool):
+        raise ApiError(400, "invalid_request", "debug must be a boolean")
     job_id = uuid4()
     now = utcnow()
+    output_prefix = storage_service.output_prefix(settings, job_type, job_id)
+    debug_prefix = storage_service.debug_prefix(settings, job_type, job_id) if debug else None
     resolved_recipe = None
     public_recipe = None
     resolved_style = None
@@ -504,9 +516,10 @@ def submit_job(
         INSERT INTO jobs (
             job_id, type, status, owner, target_worker, bypass_constraints,
             input_format, input_url, package_url, metadata,
-            prep, convert, progress, error, retry_count, created_at, updated_at
+            prep, convert, progress, error, retry_count, debug, debug_prefix,
+            created_at, updated_at
         )
-        VALUES (%s, %s, 'submitted', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 0, %s, %s)
+        VALUES (%s, %s, 'submitted', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 0, %s, %s, %s, %s)
         """,
         (
             job_id,
@@ -522,6 +535,8 @@ def submit_job(
             Json(convert_phase),
             Json({}),
             None,
+            debug,
+            debug_prefix,
             now,
             now,
         ),
@@ -532,10 +547,13 @@ def submit_job(
         "type": job_type,
         "input_format": input_format,
         "input_url": input_url,
-        "output_prefix": storage_service.output_prefix(settings, job_type, job_id),
+        "output_prefix": output_prefix,
+        "debug": debug,
         "metadata": metadata,
         "created_at": iso(now),
     }
+    if debug:
+        message["debug_prefix"] = debug_prefix
     if page_range is not None:
         message["page_range"] = page_range
     if target_worker:
@@ -1144,6 +1162,7 @@ def fail_job(
                 "input_url": row["input_url"],
                 "package_url": package_url,
                 "output_prefix": storage_service.output_prefix(settings, "convert", job_id),
+                "debug": bool(row.get("debug") or False),
                 "voice_recipe": (row["convert"] or {}).get("voice_recipe") or metadata.get("voice_recipe") or {},
                 "performance_style": (row["convert"] or {}).get("performance_style")
                 or metadata.get("performance_style")
@@ -1151,6 +1170,8 @@ def fail_job(
                 "metadata": metadata,
                 "created_at": iso(row["created_at"]),
             }
+            if row.get("debug_prefix"):
+                message["debug_prefix"] = row["debug_prefix"]
             redis_client.rpush(CONVERT_QUEUE, json.dumps(message))
         phase = "convert"
     elif row["status"] in ("submitted", "in_progress"):
@@ -1165,9 +1186,12 @@ def fail_job(
                 "input_format": row["input_format"],
                 "input_url": row["input_url"],
                 "output_prefix": storage_service.output_prefix(settings, "prep", job_id),
+                "debug": bool(row.get("debug") or False),
                 "metadata": metadata,
                 "created_at": iso(row["created_at"]),
             }
+            if row.get("debug_prefix"):
+                message["debug_prefix"] = row["debug_prefix"]
             if metadata.get("page_range"):
                 message["page_range"] = metadata["page_range"]
             redis_client.rpush(PREP_QUEUE, json.dumps(message))
