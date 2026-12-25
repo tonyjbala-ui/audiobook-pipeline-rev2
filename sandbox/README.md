@@ -11,7 +11,7 @@ worker VM pairs.
 - [`incus/network-sandbox-net.yaml`](incus/network-sandbox-net.yaml) — bridge
   network used by sandbox VMs.
 - [`incus/profile-sandbox.yaml`](incus/profile-sandbox.yaml) — the `sandbox`
-  profile: 1 CPU, 2 GiB RAM, 8 GiB root disk, cloud-init disk, `sandbox-net`
+  profile: 3 CPUs, 2 GiB RAM, 8 GiB root disk, cloud-init disk, `sandbox-net`
   NIC, DHCP4 on `enp5s0`.
 - [`golden/cloud-init.yaml.tmpl`](golden/cloud-init.yaml.tmpl) — generic base
   image build cloud-init. Render the `__SANDBOX_SSH_PUBLIC_KEY__` placeholder
@@ -57,10 +57,12 @@ Only the VM-Manager agent holds Incus control-plane access. Private keys and
 certificate private material never go in this repo or an environment card.
 Dev agents request VMs from VM-Manager and never SSH into `5060` or call Incus.
 
-Project limits on `sandbox`: 6 CPUs, 12 GiB RAM, 6 virtual machines. Each
-lease VM uses 1 CPU, 2 GiB RAM, and an 8 GiB root disk; the storage VM uses
+Project limits on `sandbox`: 19 CPUs, 14 GiB RAM, 7 virtual machines. Each
+lease VM uses 3 CPUs, 2 GiB RAM, and an 8 GiB root disk; the storage VM uses
 1 CPU, 2 GiB RAM, and a 20 GiB root disk. With storage running, the project
-fits two concurrent pairs plus one spare VM slot unless limits are raised.
+fits three concurrent pairs (6×3 + 1 = 19 CPUs, 7×2 = 14 GiB RAM) at full
+saturation, unless limits are raised. The CPU quota is a cap on exposed CPUs,
+not a reservation of physical host cores.
 
 ## Golden image
 

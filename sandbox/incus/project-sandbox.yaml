@@ -7,7 +7,7 @@ config:
   features.profiles: "true"
   features.storage.buckets: "true"
   features.storage.volumes: "true"
-  limits.cpu: "6"
-  limits.memory: 12GiB
-  limits.virtual-machines: "6"
+  limits.cpu: "19"
+  limits.memory: 14GiB
+  limits.virtual-machines: "7"
   restricted: "true"

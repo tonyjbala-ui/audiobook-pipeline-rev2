@@ -6,7 +6,7 @@ config:
     ethernets:
       enp5s0:
         dhcp4: true
-  limits.cpu: "1"
+  limits.cpu: "3"
   limits.memory: 2GiB
 devices:
   cloud-init:
