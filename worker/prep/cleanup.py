@@ -781,6 +781,22 @@ def normalize_pages(pages: list[dict], title: str = "", author: str = "", settin
     for orig, norm in zip(pages, normalized_pages):
         norm["images"] = orig.get("images", 0)
         norm["ocr_quality"] = orig.get("ocr_quality")
+        # #328: preserve scanned-embedded-OCR classification and cleanup state
+        # through normalization so downstream audit/fidelity stages see them.
+        for key in (
+            "source",
+            "embedded_ocr",
+            "embedded_ocr_quality",
+            "embedded_ocr_declared_before",
+            "scan_image_coverage",
+            "cleanup",
+            "low_conf_words",
+            "geom",
+            "fragment_repairs",
+            "joined_repairs",
+        ):
+            if key in orig:
+                norm[key] = orig.get(key)
         norm["action"] = orig.get("action")
         norm["reason"] = orig.get("reason")
         norm["norm_notes"] = [n for n in notes if n[1] == f"pdf p.{norm['page']}"]

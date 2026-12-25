@@ -179,11 +179,22 @@ def residual_footer_debris(pages: list[dict]) -> list[str]:
     return found
 
 
+def page_source_label(page: dict) -> str:
+    """The page's text origin: Tesseract OCR, embedded scan OCR, or born-digital."""
+    if page.get("ocr_quality"):
+        return "ocr"
+    if page.get("embedded_ocr"):
+        return "embedded-ocr"
+    return "text-layer"
+
+
 def page_decision_records(pages: list[dict]) -> list[dict]:
     """Per-page audit of the cleanup decisions that actually happened (#226).
 
     Neutral about the unrepaired-fragment policy: this records work done, not
-    what should happen to a fragment that a future rule might reject.
+    what should happen to a fragment that a future rule might reject. Existing
+    LLM verify-and-revert records (kept/reverted/failure_reason) are merged in
+    instead of being replaced by an empty decision record (#328).
     """
     records = []
     for page in pages:
@@ -196,12 +207,16 @@ def page_decision_records(pages: list[dict]) -> list[dict]:
             decisions.append({"action": action, "where": where, "detail": detail})
         audit = page.get("word_site_audit")
         if audit:
+            repair_note = ""
+            after = audit.get("declared_after_repair")
+            if after is not None and after != audit["declared"]:
+                repair_note = f" (reduced to {after} after repair)"
             decisions.append({
                 "action": "word-site-check",
                 "where": f"pdf p.{page['page']}",
                 "detail": (
                     f"dictionary word-site check ran on the shipped {audit['source']} text: "
-                    f"{audit['declared']} non-dictionary word site(s) declared"
+                    f"{audit['declared']} non-dictionary word site(s) declared{repair_note}"
                 ),
                 "declared_words": audit["words"],
             })
@@ -217,14 +232,20 @@ def page_decision_records(pages: list[dict]) -> list[dict]:
                 "detail": "no layout defects detected on the shipped text",
             })
         if decisions:
-            records.append({
+            cleanup = page.get("cleanup") or {}
+            record = {
                 "page": page["page"],
-                "source": "text-layer" if not page.get("ocr_quality") else "ocr",
+                "source": page_source_label(page),
                 "decisions": decisions,
-                "kept": [],
-                "reverted": [],
-                "verify": True,
-            })
+                "kept": list(cleanup.get("kept", [])),
+                "reverted": list(cleanup.get("reverted", [])),
+                "verify": cleanup.get("verify", True),
+            }
+            if cleanup.get("structural_revert"):
+                record["structural_revert"] = True
+            if cleanup.get("failure_reason"):
+                record["failure_reason"] = cleanup["failure_reason"]
+            records.append(record)
     return records
 
 
@@ -897,37 +918,167 @@ class PrepWorker:
             from worker.prep.ocr_cleanup import declare_page_words
 
             job_language = job.get("metadata", {}).get("language") or "eng"
+            raw_by_page = {rp["page"]: rp for rp in raw_pages}
             declared_by_page: dict = {}
             for p in doc["pages"]:
                 declared_by_page[p["page"]] = declare_page_words(p["page"], p.get("text", ""), job_language)
+
+            # #328: scanned/OCR-eligible pages whose shipped text still carries
+            # word-site flags (or a failed quality gate) get LLM repair with
+            # verify-and-revert here if parse_pdf did not already handle the
+            # page. Born-digital text-layer pages are never eligible.
+            if llm_client is not None and ocr_settings.llm_cleanup_enabled:
+                from worker.prep import ocr_cleanup
+
+                for p in doc["pages"]:
+                    if p.get("cleanup"):
+                        continue
+                    raw = raw_by_page.get(p["page"], {})
+                    eligible = bool(
+                        p.get("ocr_quality")
+                        or raw.get("ocr_quality")
+                        or p.get("embedded_ocr")
+                        or raw.get("embedded_ocr")
+                        or p.get("source") == "embedded-ocr"
+                    )
+                    if not eligible:
+                        continue
+                    sites = declared_by_page.get(p["page"], [])
+                    raw_quality = raw.get("ocr_quality") or raw.get("embedded_ocr_quality")
+                    if not sites:
+                        if not raw_quality or raw_quality.get("passed", True):
+                            continue
+                    page_text = p.get("text", "")
+                    if not page_text.strip():
+                        continue
+                    if raw_quality is None:
+                        quality = ocr_cleanup.judge_ocr_quality(
+                            {"text": page_text, "confidence": 100.0, "page": p["page"]},
+                            ocr_settings,
+                        )
+                    else:
+                        quality = dict(raw_quality)
+                    reasons = list(quality.get("reasons") or [])
+                    if sites:
+                        reasons.append(
+                            f"word_site_flags ({len(sites)} non-dictionary word site(s) declared)"
+                        )
+                    prompt_quality = dict(
+                        quality,
+                        reasons=reasons,
+                        confidence=quality.get("confidence", 100.0),
+                        dict_share=quality.get("dict_share", 0.0),
+                    )
+                    if sites:
+                        p["embedded_ocr_declared_before"] = [s_["word"] for s_ in sites]
+                    flagged = {s_["word"] for s_ in sites}
+                    try:
+                        final_text, record = ocr_cleanup.repair_page_with_llm(
+                            llm_client,
+                            p["page"],
+                            page_text,
+                            prompt_quality,
+                            ocr_settings,
+                            flagged_words=flagged,
+                        )
+                    except Exception as e:  # noqa: BLE001 - containment; original ships declared
+                        logger.warning("Page %s OCR word-site LLM repair failed: %s", p["page"], e)
+                        record = {
+                            "page": p["page"],
+                            "kept": [],
+                            "reverted": [],
+                            "structural_revert": False,
+                            "failure_reason": f"llm_error: {e}; original preserved",
+                        }
+                        final_text = page_text
+                    p["cleanup"] = record
+                    if record.get("failure_reason"):
+                        logger.warning(
+                            "Page %s OCR word-site cleanup failed validation: %s",
+                            p["page"],
+                            record["failure_reason"],
+                        )
+                    if final_text != page_text:
+                        p["text"] = final_text
+                        p["paragraphs"] = [
+                            ln for ln in final_text.split("\n") if ln.strip()
+                        ]
+                        declared_by_page[p["page"]] = declare_page_words(
+                            p["page"], p["text"], job_language
+                        )
+                        logger.info(
+                            "Page %s OCR word-site LLM cleanup verified: %d kept, %d reverted",
+                            p["page"],
+                            len(record.get("kept", [])),
+                            len(record.get("reverted", [])),
+                        )
+
             declared_sites = [s for sites in declared_by_page.values() for s in sites]
             # Per-page audit of the word-site check and of the LLM repair
             # decision (#226): every page records that the dictionary check
             # ran, what it declared, and whether the LLM repair path was
             # called or why it was skipped.
-            raw_by_page = {rp["page"]: rp for rp in raw_pages}
             for p in doc["pages"]:
                 raw = raw_by_page.get(p["page"], {})
                 sites = declared_by_page.get(p["page"], [])
                 quality = raw.get("ocr_quality")
-                if not quality:
+                embedded_ocr = bool(raw.get("embedded_ocr") or p.get("embedded_ocr"))
+                cleanup = p.get("cleanup") or raw.get("cleanup")
+                source_label = page_source_label(p if p.get("ocr_quality") or p.get("embedded_ocr") else raw)
+                if not quality and not embedded_ocr:
                     reason = (
                         "skipped: page had a text layer, so the OCR-gated LLM repair did not run; "
                         "deterministic checks (footer/heading stripping, dictionary word-site check) "
                         "ran on the text layer"
                     )
-                elif raw.get("cleanup"):
-                    reason = "called: OCR page failed the quality gate and LLM cleanup was attempted"
+                elif cleanup:
+                    if cleanup.get("failure_reason"):
+                        reason = (
+                            "called: OCR cleanup ran on the scanned/OCR page but failed "
+                            f"validation ({cleanup['failure_reason']}); original text preserved"
+                        )
+                    else:
+                        reason = (
+                            "called: OCR page failed the quality gate or had flagged word sites "
+                            "and LLM cleanup was attempted"
+                        )
+                elif embedded_ocr:
+                    if llm_client is None:
+                        reason = (
+                            "skipped: scanned embedded-OCR page had flagged word sites but no "
+                            "LLM client is configured"
+                        )
+                    elif not ocr_settings.llm_cleanup_enabled:
+                        reason = (
+                            "skipped: scanned embedded-OCR page had flagged word sites and LLM "
+                            "cleanup is disabled"
+                        )
+                    else:
+                        reason = (
+                            "skipped: scanned embedded-OCR page had no quality-gate or "
+                            "word-site-check flags"
+                        )
                 elif quality.get("passed"):
                     reason = "skipped: OCR page passed the quality gate"
                 elif llm_client is None:
                     reason = "skipped: OCR page failed the quality gate but no LLM client is configured"
                 else:
                     reason = "skipped: OCR page failed the quality gate and LLM cleanup is disabled"
+                before_words = raw.get("embedded_ocr_declared_before") or p.get(
+                    "embedded_ocr_declared_before"
+                )
+                if before_words is None:
+                    before_declared = len(sites)
+                    before_list = [s_["word"] for s_ in sites][:20]
+                else:
+                    before_declared = len(before_words)
+                    before_list = list(before_words)[:20]
                 p["word_site_audit"] = {
-                    "source": "ocr" if quality else "text-layer",
-                    "declared": len(sites),
-                    "words": [s_["word"] for s_ in sites][:20],
+                    "source": source_label,
+                    "declared": before_declared,
+                    "words": before_list,
+                    "declared_after_repair": len(sites),
+                    "words_after_repair": [s_["word"] for s_ in sites][:20],
                     "llm_repair": reason,
                 }
             if abbyy_pages:
@@ -1016,8 +1167,9 @@ class PrepWorker:
             if page["page"] not in recorded:
                 ocr_quality_pages.append({
                     "page": page["page"],
-                    "source": "text-layer" if not page.get("ocr_quality") else "ocr",
+                    "source": page_source_label(page),
                     "ocr_quality": page.get("ocr_quality"),
+                    "embedded_ocr_quality": page.get("embedded_ocr_quality"),
                     "cleanup": bool(page.get("cleanup")),
                 })
         logger.info("Per-page cleanup decisions recorded: %d", len(cleanup_records))

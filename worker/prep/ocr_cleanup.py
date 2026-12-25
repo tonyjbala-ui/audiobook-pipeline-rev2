@@ -13,6 +13,8 @@ import re
 import string
 from dataclasses import dataclass, field
 
+from worker.prep import ocr_signals
+
 logger = logging.getLogger(__name__)
 
 
@@ -198,7 +200,33 @@ def _core_token(word: str) -> str:
     digit-letter damage); word-level tests must strip the punctuation the
     sentence glued on, or punctuated junk escapes attribution.
     """
-    return word.strip(string.punctuation)
+    return ocr_signals.core_token(word)
+
+
+def _token_is_ocr_corrupt(word: str) -> bool:
+    if ocr_signals.is_corrupt_token(word):
+        return True
+    core = ocr_signals.core_token(word)
+    if (
+        len(core) >= 3
+        and core.isalpha()
+        and not core.isupper()
+        and not any(v in core.lower() for v in "aeiou")
+    ):
+        return True
+    return False
+
+
+def _is_adjacent_transposition(a: str, b: str) -> bool:
+    if len(a) != len(b) or a == b:
+        return False
+    diffs = [i for i, (x, y) in enumerate(zip(a, b)) if x != y]
+    return (
+        len(diffs) == 2
+        and diffs[1] == diffs[0] + 1
+        and a[diffs[0]] == b[diffs[1]]
+        and a[diffs[1]] == b[diffs[0]]
+    )
 
 
 def _repair_class(
@@ -207,6 +235,8 @@ def _repair_class(
     clipped_index: int | None,
     span_covers: tuple[int, int],
     line_cleared: bool,
+    flagged_words: set[str] | None = None,
+    dictionary=None,
 ) -> str | None:
     """Damage class a replaced span repairs, or None if it is not attributable.
 
@@ -222,6 +252,14 @@ def _repair_class(
       clipped line was destroyed, so the reconstruction of that region is
       accepted and logged (the image-verification pass, #66, can later
       confirm it against the raster).
+    - ``ocr_corruption`` — every original word in the span has a deterministic
+      OCR corruption signature (symbol/digit/case damage or a vowel-less
+      alphabetic collision) and no replacement word does.
+    - ``transposition`` — a single word repaired by swapping two adjacent
+      letters ('teh' -> 'the').
+    - ``flagged_word_site`` — scanned-embedded-OCR only: every original word
+      was flagged by word-site-check as a non-dictionary site and the
+      replacement removes the flagged word(s) with dictionary words.
 
     Word substitutions with no signature (the period-spelling 'fix' class)
     return None and revert.
@@ -236,10 +274,45 @@ def _repair_class(
         and span_covers[0] <= clipped_index < span_covers[1]
     ):
         return "clipped_line"
+    if (
+        orig_span
+        and all(_token_is_ocr_corrupt(w) for w in orig_span)
+        and not any(_token_is_ocr_corrupt(w) for w in new_span)
+    ):
+        return "ocr_corruption"
+    if len(orig_span) == 1 and len(new_span) == 1:
+        a = _core_token(orig_span[0]).lower()
+        b = _core_token(new_span[0]).lower()
+        if _is_adjacent_transposition(a, b):
+            return "transposition"
+    if flagged_words:
+        orig_cores = [_core_token(w).lower() for w in orig_span]
+        new_cores = [_core_token(w).lower() for w in new_span]
+        orig_cores = [c for c in orig_cores if c]
+        new_cores = [c for c in new_cores if c]
+        if (
+            orig_cores
+            and new_cores
+            and all(c in flagged_words for c in orig_cores)
+            and not any(c in flagged_words for c in new_cores)
+        ):
+            def _is_dict(core: str) -> bool:
+                if dictionary is None:
+                    return core.isalpha()
+                return core in dictionary or core.split("'")[0] in dictionary
+
+            if all(_is_dict(c) for c in new_cores):
+                return "flagged_word_site"
     return None
 
 
-def _verify_line(orig_line: str, new_line: str, record: dict) -> str:
+def _verify_line(
+    orig_line: str,
+    new_line: str,
+    record: dict,
+    flagged_words: set[str] | None = None,
+    dictionary=None,
+) -> str:
     """Filter one changed line to its defect-attributed word changes."""
     if orig_line == new_line:
         return orig_line
@@ -261,7 +334,15 @@ def _verify_line(orig_line: str, new_line: str, record: dict) -> str:
         before = " ".join(orig_words[i1:i2])
         after = " ".join(new_words[j1:j2])
         if tag == "replace":
-            cls = _repair_class(orig_words[i1:i2], new_words[j1:j2], clipped_index, (i1, i2), line_cleared)
+            cls = _repair_class(
+                orig_words[i1:i2],
+                new_words[j1:j2],
+                clipped_index,
+                (i1, i2),
+                line_cleared,
+                flagged_words=flagged_words,
+                dictionary=dictionary,
+            )
             if cls:
                 out.extend(new_words[j1:j2])
                 record["kept"].append({"class": cls, "before": _excerpt([before]), "after": _excerpt([after])})
@@ -276,6 +357,8 @@ def verify_cleanup(
     ocr_text: str,
     cleaned_text: str,
     settings: OcrQualitySettings,
+    flagged_words: set[str] | None = None,
+    failure_reason: str | None = None,
 ) -> tuple[str, dict]:
     """Filter an LLM cleanup result down to defect-attributed repairs (#65).
 
@@ -287,7 +370,12 @@ def verify_cleanup(
       misread token like '10' for 'no') and the replacement clears it;
     - ``clipped_line`` — the original line carried a lowercase fragment
       continuing after terminal punctuation mid-line (the scan-edge clip
-      signature) and the repaired line clears that signature.
+      signature) and the repaired line clears that signature;
+    - ``ocr_corruption`` / ``transposition`` — the original token carries a
+      deterministic OCR corruption signature;
+    - ``flagged_word_site`` — a scanned-embedded-OCR page's word-site-check
+      flagged the original word and the model replaced it with a dictionary
+      word.
 
     Everything else reverts to the OCR text: word substitutions (the
     period-spelling 'fix' class), inserted or deleted words, whole-line
@@ -296,16 +384,36 @@ def verify_cleanup(
     leading-space changes (line structure is the paragraph witness — the
     com-modities rupture class).
 
+    An empty/non-string model reply is never accepted: the original text is
+    preserved and ``record["failure_reason"]`` says why.
+
     Returns ``(final_text, record)``; ``record`` is the per-page entry for the
     package's cleanup-log.json. ``llm_cleanup_verify: false`` restores
     verbatim acceptance.
     """
     record: dict = {"page": page_number, "kept": [], "reverted": [], "structural_revert": False}
+    if failure_reason:
+        record["failure_reason"] = failure_reason
+    if not isinstance(cleaned_text, str) or not cleaned_text.strip():
+        record["failure_reason"] = failure_reason or (
+            "empty_llm_response: LLM cleanup returned empty content; original preserved"
+        )
+        return ocr_text, record
     if not settings.llm_cleanup_verify:
         record["verify"] = False
         return cleaned_text, record
     if cleaned_text == ocr_text:
         return ocr_text, record
+
+    flagged_lower = {str(w).lower() for w in (flagged_words or set()) if str(w).strip()}
+    dictionary = None
+    if flagged_lower:
+        try:
+            from worker.prep import dicts
+
+            dictionary = dicts.words(settings.language)
+        except (OSError, ValueError):
+            dictionary = None
 
     orig_lines = ocr_text.split("\n")
     new_lines = cleaned_text.split("\n")
@@ -318,6 +426,10 @@ def verify_cleanup(
         if tag == "insert":
             record["structural_revert"] = True
             record["reverted"].append({"class": "line_inserted", "before": _excerpt(new_lines[j1:j2])})
+            record.setdefault(
+                "failure_reason",
+                "structural_validation_failed: inserted line rejected; original preserved",
+            )
             return ocr_text, record
         if tag == "replace" and i2 - i1 != j2 - j1:
             record["structural_revert"] = True
@@ -328,12 +440,20 @@ def verify_cleanup(
                     "after": _excerpt(new_lines[j1:j2]),
                 }
             )
+            record.setdefault(
+                "failure_reason",
+                "structural_validation_failed: line structure changed; original preserved",
+            )
             return ocr_text, record
         if tag == "replace" and i2 - i1 == 1 and j2 - j1 == 1:
             a, b = orig_lines[i1], new_lines[j1]
             if a != b and a.lstrip() == b.lstrip():
                 record["structural_revert"] = True
                 record["reverted"].append({"class": "indent_changed", "before": _excerpt([a])})
+                record.setdefault(
+                    "failure_reason",
+                    "structural_validation_failed: indent changed; original preserved",
+                )
                 return ocr_text, record
 
     final_lines: list[str] = []
@@ -348,11 +468,44 @@ def verify_cleanup(
             final_lines.extend(orig_lines[i1:i2])
         else:  # replace, equal counts (enforced above)
             for k in range(i2 - i1):
-                final_lines.append(_verify_line(orig_lines[i1 + k], new_lines[j1 + k], record))
+                final_lines.append(
+                    _verify_line(
+                        orig_lines[i1 + k],
+                        new_lines[j1 + k],
+                        record,
+                        flagged_words=flagged_lower,
+                        dictionary=dictionary,
+                    )
+                )
 
     if not record["kept"] and not record["reverted"]:
+        record.setdefault(
+            "failure_reason",
+            "invalid_llm_reply: no line changes could be validated; original preserved",
+        )
         return ocr_text, record
-    return "\n".join(final_lines), record
+    final_text = "\n".join(final_lines)
+    if not record["kept"]:
+        record.setdefault(
+            "failure_reason",
+            "validation_rejected: all LLM changes reverted; original preserved",
+        )
+        final_text = ocr_text
+    return final_text, record
+
+
+def is_ocr_eligible_page(page: dict) -> bool:
+    """True when a page's text is OCR-derived (Tesseract or embedded scan OCR).
+
+    Born-digital text-layer pages (no full-page scan raster backing) are not
+    OCR-eligible: their non-dictionary words are author intent and never
+    rewritten (#328).
+    """
+    return bool(
+        page.get("ocr_quality")
+        or page.get("embedded_ocr")
+        or page.get("source") == "embedded-ocr"
+    )
 
 
 def declare_page_words(page_number: int, text: str, language: str = "eng") -> list[dict]:
@@ -416,10 +569,10 @@ def repair_fragment_completions(pages: list[dict], language: str = "eng") -> lis
 
     Tail-extension only — the clipped-word damage shape. Substitutions
     (slaid -> laid) are not completions and stay unattributable forever.
-    Only OCR pages are touched (text-layer pages carry the book's own
-    typeset text — a non-dictionary word there is the author's, not
-    damage). Text-layer and OCR pages both contribute to the witness
-    corpus.
+    Only OCR-eligible pages are touched (Tesseract OCR, or a scanned page's
+    embedded OCR layer). Born-digital text-layer pages carry the book's own
+    typeset text — a non-dictionary word there is the author's, not damage.
+    All pages contribute to the witness corpus.
 
     Returns per-page records for the package fidelity log; each repaired
     page's "text" is updated in place and its "fragment_repairs" set.
@@ -457,8 +610,8 @@ def repair_fragment_completions(pages: list[dict], language: str = "eng") -> lis
 
     records: list[dict] = []
     for p in pages:
-        # Text-layer pages are the book's own typeset text — never repaired.
-        if not p.get("ocr_quality"):
+        # Born-digital text-layer pages are the book's own typeset text — never repaired.
+        if not is_ocr_eligible_page(p):
             continue
         text = p.get("text", "")
         if not text:
@@ -548,8 +701,9 @@ def repair_joined_words(pages: list[dict], language: str = "eng") -> list[dict]:
     ever ('formore' splits for|more AND form|ore — it stays declared).
     Words that do not decompose (proper nouns, substitution-shaped damage
     like 'scon') stay declared for #66's image pass. Only OCR pages are
-    touched; text-layer pages are the book's own typeset text. Returns
-    per-page records; each repaired page's "text" is updated in place and
+    touched; scanned embedded-OCR pages are eligible, while born-digital
+    text-layer pages are the book's own typeset text. Returns per-page
+    records; each repaired page's "text" is updated in place and
     "joined_repairs" set.
     """
     from worker.prep import dicts
@@ -606,8 +760,8 @@ def repair_joined_words(pages: list[dict], language: str = "eng") -> list[dict]:
 
     records: list[dict] = []
     for p in pages:
-        # Text-layer pages are the book's own typeset text — never repaired.
-        if not p.get("ocr_quality"):
+        # Born-digital text-layer pages are the book's own typeset text — never repaired.
+        if not is_ocr_eligible_page(p):
             continue
         text = p.get("text", "")
         if not text:
@@ -692,6 +846,12 @@ REASON_INSTRUCTIONS = {
         "Overall recognition confidence is low for this page: read carefully "
         "for misrecognized characters and broken words"
     ),
+    "word_site_flags": (
+        "The dictionary word-site check flagged non-dictionary tokens on this "
+        "scanned page: repair clearly broken OCR words (garbled/alphabetic "
+        "corruptions and joined or split words) to their printed forms, but "
+        "keep proper nouns, place names and period spellings as printed"
+    ),
 }
 
 
@@ -711,6 +871,7 @@ async def cleanup_page_with_llm(
     ocr_text: str,
     quality: dict,
     settings: OcrQualitySettings,
+    failure_record: dict | None = None,
 ) -> str:
     """Send a low-quality OCR page to the LLM for cleanup.
 
@@ -720,10 +881,17 @@ async def cleanup_page_with_llm(
         ocr_text: Raw OCR text.
         quality: Quality judgment from judge_ocr_quality().
         settings: OCR quality settings from config.
+        failure_record: Optional dict populated with ``reason`` when the call
+            fails or returns empty/truncated/invalid content.
 
     Returns:
         Cleaned text, or original text if LLM cleanup fails.
     """
+    def _fail(reason: str, message: str) -> str:
+        if failure_record is not None:
+            failure_record["reason"] = reason
+        logger.warning("LLM cleanup for page %d %s", page_number, message)
+        return ocr_text
     system_prompt = settings.llm_cleanup_system_prompt or _DEFAULT_SYSTEM_PROMPT
 
     repairs = _repair_instructions(quality.get("reasons", []))
@@ -764,20 +932,70 @@ Cleaned text:"""
             temperature=settings.llm_cleanup_temperature,
             max_tokens=settings.llm_cleanup_max_tokens,
         )
+        if cleaned is None or not isinstance(cleaned, str):
+            return _fail(
+                "empty_llm_response: LLM returned no text content; original preserved",
+                "returned empty/non-string content; keeping original text",
+            )
         # Keep the first content line's leading spaces (paragraph
         # indentation, #46): strip only trailing whitespace and any
         # blank lines the model put before the text.
         cleaned = cleaned.rstrip()
         cleaned = re.sub(r"^\s*\n", "", cleaned, count=1)
-        if cleaned and len(cleaned) > len(ocr_text) * 0.5:  # Sanity check
-            logger.info("LLM cleanup for page %d: %d -> %d chars", page_number, len(ocr_text), len(cleaned))
-            return cleaned
-        else:
-            logger.warning("LLM cleanup for page %d returned suspiciously short result", page_number)
-            return ocr_text
+        if not cleaned.strip():
+            return _fail(
+                "empty_llm_response: LLM returned empty content; original preserved",
+                "returned empty content; keeping original text",
+            )
+        if len(cleaned) <= len(ocr_text) * 0.5:
+            return _fail(
+                f"truncated_llm_response: LLM returned {len(cleaned)} chars for a "
+                f"{len(ocr_text)}-char page; original preserved",
+                "returned suspiciously short result; keeping original text",
+            )
+        logger.info("LLM cleanup for page %d: %d -> %d chars", page_number, len(ocr_text), len(cleaned))
+        return cleaned
     except Exception as e:
-        logger.warning("LLM cleanup failed for page %d: %s", page_number, e)
-        return ocr_text
+        return _fail(
+            f"llm_error: {e}; original preserved",
+            f"failed: {e}",
+        )
+
+
+def repair_page_with_llm(
+    llm_client,
+    page_number: int,
+    text: str,
+    quality: dict,
+    settings: OcrQualitySettings,
+    flagged_words: set[str] | None = None,
+) -> tuple[str, dict]:
+    """Run one LLM repair call and apply verify-and-revert (#65/#328).
+
+    Returns ``(final_text, cleanup_record)``. Empty/broken replies keep the
+    original text and put a clear failure reason in the record.
+    """
+    import asyncio
+
+    failure: dict = {}
+    cleaned = asyncio.run(
+        cleanup_page_with_llm(
+            llm_client,
+            page_number,
+            text,
+            quality,
+            settings,
+            failure_record=failure,
+        )
+    )
+    return verify_cleanup(
+        page_number,
+        text,
+        cleaned,
+        settings,
+        flagged_words=flagged_words,
+        failure_reason=failure.get("reason"),
+    )
 
 
 _DEFAULT_SYSTEM_PROMPT = """You are an OCR text cleanup specialist. Repair ONLY the damaged sites the

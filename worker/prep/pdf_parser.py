@@ -19,6 +19,7 @@ import re
 import fitz  # PyMuPDF
 
 from worker.common.errors import NonRetryableError
+from worker.prep import ocr_signals
 
 logger = logging.getLogger(__name__)
 
@@ -36,28 +37,62 @@ _GARBLED_JUNK_RATIO_THRESHOLD = 0.05
 _GARBLED_SHORT_LINE_RATIO_THRESHOLD = 0.35
 _GARBLED_MIN_TOKENS = 15
 
-# Tokens with OCR symbol corruption inside/touching letters (e.g. "$ho", "tha{", "Universil]"),
-# digit/letter collisions (e.g. "responsibili4t", "t4t", "wu1"), or mid-word case switches
-# (e.g. "CoPYRICHT", "ertetLsion").
-_OCR_SYMBOL_CORRUPTION_RE = re.compile(r"[A-Za-z][\[\]{}\\|$~^`_]|[\[\]{}\\|$~^`_][A-Za-z]")
-_OCR_DIGIT_LETTER_RE = re.compile(r"(?=\w*\d)(?=\w*[A-Za-z])\w+")
-_OCR_MID_CASE_RE = re.compile(r"[a-z][A-Z][a-z]|[A-Z]{2,}[a-z][A-Z]")
+# A scanned PDF page is backed by a raster image covering at least this share
+# of the page area. Born-digital PDFs with small figures/logos stay below it.
+_SCAN_IMAGE_COVERAGE_THRESHOLD = 0.6
+
+# Shared corruption regexes/helpers (one definition in ocr_signals.py).
+_OCR_SYMBOL_CORRUPTION_RE = ocr_signals.OCR_SYMBOL_CORRUPTION_RE
+_OCR_DIGIT_LETTER_RE = ocr_signals.OCR_DIGIT_LETTER_RE
+_OCR_MID_CASE_RE = ocr_signals.OCR_MID_CASE_RE
 
 
 def _junk_token_ratio(text: str) -> float:
     """Fraction of whitespace tokens showing clear OCR character corruption."""
-    tokens = text.split()
-    if not tokens:
+    return ocr_signals.junk_token_ratio(text)
+
+
+def page_image_coverage(page, clip=None) -> float:
+    """Largest raster-image coverage of the page (or clip), as a 0..1 fraction."""
+    try:
+        infos = page.get_image_info(xrefs=False)
+    except Exception:  # noqa: BLE001 - geometry is best-effort
         return 0.0
-    junk = 0
-    for tok in tokens:
-        if (
-            _OCR_SYMBOL_CORRUPTION_RE.search(tok)
-            or _OCR_DIGIT_LETTER_RE.fullmatch(tok.strip(".,;:!?\"'()"))
-            or _OCR_MID_CASE_RE.search(tok)
-        ):
-            junk += 1
-    return junk / len(tokens)
+    target = clip if clip is not None else page.rect
+    try:
+        area = float(target.width * target.height)
+    except Exception:  # noqa: BLE001
+        return 0.0
+    if area <= 0:
+        return 0.0
+    best = 0.0
+    for info in infos or []:
+        bbox = info.get("bbox")
+        if not bbox:
+            continue
+        try:
+            r = fitz.Rect(bbox) & target
+            if r.width <= 0 or r.height <= 0:
+                continue
+            best = max(best, float(r.width * r.height) / area)
+        except Exception:  # noqa: BLE001
+            continue
+    return min(1.0, best)
+
+
+def page_has_full_page_scan_image(page, clip=None) -> bool:
+    """True when a raster scan image backs most/all of the page area."""
+    return page_image_coverage(page, clip) >= _SCAN_IMAGE_COVERAGE_THRESHOLD
+
+
+def is_scanned_embedded_ocr_page(page, text: str, clip=None) -> bool:
+    """True for a scanned page carrying an embedded (scanner OCR) text layer.
+
+    Distinguishes archive/library scans (full-page raster backing plus an
+    embedded text layer) from born-digital typeset PDFs (no full-page raster
+    backing), whose non-dictionary words are author intent and never rewritten.
+    """
+    return bool((text or "").strip()) and page_has_full_page_scan_image(page, clip)
 
 
 def _short_line_ratio(text: str) -> float:
@@ -70,10 +105,13 @@ def _short_line_ratio(text: str) -> float:
 
 
 def is_garbled_embedded_text(text: str, language: str = "eng") -> bool:
-    """Return True if an embedded PDF text layer looks like severely corrupted OCR.
+    """Return True if an embedded PDF text layer looks like degraded scanner OCR.
 
-    Used only on pages that also carry scanned raster images so born-digital
-    PDFs with technical jargon or equations are never falsely re-OCR'd.
+    Used only on pages that also carry a full-page scan raster so born-digital
+    PDFs with technical jargon or equations are never falsely re-OCR'd. Besides
+    whole-page junk/short-line/dictionary-share gates, this catches localized
+    garbage runs and alphabetic OCR corruption (near-dictionary tokens,
+    vowel-less collisions, joined words) that can leave dict_share >= 0.88.
     """
     tokens = text.split()
     if len(tokens) < _GARBLED_MIN_TOKENS:
@@ -89,9 +127,49 @@ def is_garbled_embedded_text(text: str, language: str = "eng") -> bool:
 
     try:
         share = dicts.share(text, language)
+        dictionary = dicts.words(language)
     except (FileNotFoundError, ValueError, PermissionError, OSError):
         return False
-    return share < _GARBLED_DICT_SHARE_THRESHOLD
+    if share < _GARBLED_DICT_SHARE_THRESHOLD:
+        return True
+
+    # Localized junk runs: two or more consecutive symbol/digit/case-corrupt
+    # tokens, or a run of three or more consecutive non-dictionary tokens,
+    # even when the whole page's dictionary share is high.
+    corrupt_run = 0
+    non_dict_run = 0
+    lower_garbage_run = 0
+    suspicious_alpha = 0
+    for tok in tokens:
+        if ocr_signals.is_corrupt_token(tok):
+            corrupt_run += 1
+            if corrupt_run >= 2:
+                return True
+        else:
+            corrupt_run = 0
+        plain = ocr_signals._plain_word(tok)
+        if (
+            len(plain) >= 2
+            and plain.isalpha()
+            and not ocr_signals.is_dictionary_word(tok, dictionary)
+        ):
+            non_dict_run += 1
+            if plain[:1].islower():
+                lower_garbage_run += 1
+                if lower_garbage_run >= 2:
+                    return True
+            else:
+                lower_garbage_run = 0
+            if ocr_signals.looks_like_alphabetic_ocr_damage(tok, dictionary):
+                suspicious_alpha += 1
+            if non_dict_run >= 3:
+                return True
+        else:
+            non_dict_run = 0
+            lower_garbage_run = 0
+    if suspicious_alpha >= 1:
+        return True
+    return False
 
 
 def _is_better_text(candidate: str, original: str, language: str = "eng") -> bool:
@@ -377,15 +455,18 @@ def parse_pdf(data: bytes, use_ocr: bool = True, ocr_dpi: int = 300, progress_ca
         # alone throws both away; get_text("dict") gives spans with bbox+size.
         geom = _page_line_geom(page, clip=clip) if text else None
         images = page.get_images(full=True)
+        scan_coverage = page_image_coverage(page, clip=clip)
+        scanned_with_text = bool(text) and scan_coverage >= _SCAN_IMAGE_COVERAGE_THRESHOLD
         ocr_quality = None
         ocr_result = None
         cleanup_record = None
 
         # Detect scanned PDFs with a severely corrupted embedded OCR layer
         # (e.g. old Canon scanner text layers) so we re-OCR from the image
-        # instead of blindly shipping gibberish.
+        # instead of blindly shipping gibberish. Only full-page raster-backed
+        # pages qualify; a born-digital PDF with an inline figure is untouched.
         garbled_embedded = bool(
-            text and images and use_ocr and is_garbled_embedded_text(text, language)
+            scanned_with_text and use_ocr and is_garbled_embedded_text(text, language)
         )
         if garbled_embedded:
             logger.info(
@@ -431,16 +512,26 @@ def parse_pdf(data: bytes, use_ocr: bool = True, ocr_dpi: int = 300, progress_ca
                     )
                     import asyncio
 
+                    failure: dict = {}
                     try:
                         cleaned = asyncio.run(
                             ocr_cleanup.cleanup_page_with_llm(
-                                llm_client, logical_page_num, text, ocr_quality, ocr_settings
+                                llm_client,
+                                logical_page_num,
+                                text,
+                                ocr_quality,
+                                ocr_settings,
+                                failure_record=failure,
                             )
                         )
                         # Verify-and-revert (#65): accept only defect-attributed
                         # repairs; every other change returns to the OCR text.
                         cleaned, cleanup_record = ocr_cleanup.verify_cleanup(
-                            logical_page_num, text, cleaned, ocr_settings
+                            logical_page_num,
+                            text,
+                            cleaned,
+                            ocr_settings,
+                            failure_reason=failure.get("reason"),
                         )
                         if cleanup_record.get("kept"):
                             logger.info(
@@ -450,12 +541,25 @@ def parse_pdf(data: bytes, use_ocr: bool = True, ocr_dpi: int = 300, progress_ca
                                 len(cleanup_record["reverted"]),
                                 " (structural revert)" if cleanup_record.get("structural_revert") else "",
                             )
+                        if cleanup_record.get("failure_reason"):
+                            logger.warning(
+                                "Page %d LLM cleanup failed validation: %s",
+                                logical_page_num,
+                                cleanup_record["failure_reason"],
+                            )
                         if cleaned != text:
                             text = cleaned
                             llm_cleanup_count += 1
                             logger.info("Page %d LLM cleanup applied", logical_page_num)
                     except Exception as e:
                         logger.warning("Page %d LLM cleanup failed: %s", logical_page_num, e)
+                        cleanup_record = {
+                            "page": logical_page_num,
+                            "kept": [],
+                            "reverted": [],
+                            "structural_revert": False,
+                            "failure_reason": f"llm_error: {e}",
+                        }
 
                 logger.info(
                     "OCR used for page %d: %d chars, conf=%.1f, dict_share=%.2f%s",
@@ -472,6 +576,15 @@ def parse_pdf(data: bytes, use_ocr: bool = True, ocr_dpi: int = 300, progress_ca
                     f" ({side})" if side else "",
                 )
 
+        if ocr_result is not None:
+            text_source = "ocr"
+            embedded_ocr = False
+        elif scanned_with_text:
+            text_source = "embedded-ocr"
+            embedded_ocr = True
+        else:
+            text_source = "text-layer"
+            embedded_ocr = False
         page_data = {
             "page": logical_page_num,
             "text": text,
@@ -479,6 +592,11 @@ def parse_pdf(data: bytes, use_ocr: bool = True, ocr_dpi: int = 300, progress_ca
             "ocr_quality": ocr_quality,
             "cleanup": cleanup_record,
             "low_conf_words": (ocr_result or {}).get("low_conf_words", 0),
+            # Scanned-embedded-OCR classification (#328): full-page raster
+            # backing plus an embedded text layer is never born-digital.
+            "source": text_source,
+            "embedded_ocr": embedded_ocr,
+            "scan_image_coverage": round(scan_coverage, 3),
             # COS ask A32 (#175): per-line geometry for header decisions.
             "geom": geom,
         }
@@ -515,6 +633,75 @@ def parse_pdf(data: bytes, use_ocr: bool = True, ocr_dpi: int = 300, progress_ca
             len(fragment_repairs),
             len(joined_repairs),
         )
+
+    # Scanned PDFs with an embedded OCR layer (#328): when the page carries
+    # quality-gate signals or word-site-check flags, run LLM repair with
+    # verify-and-revert. Born-digital text-layer pages never enter here.
+    if llm_client is not None and ocr_settings.llm_cleanup_enabled:
+        for p in pages:
+            if not p.get("embedded_ocr") or p.get("cleanup"):
+                continue
+            page_text = p.get("text") or ""
+            if not page_text.strip():
+                continue
+            quality = ocr_cleanup.judge_ocr_quality(
+                {"text": page_text, "confidence": 100.0, "page": p.get("page")},
+                ocr_settings,
+            )
+            p["embedded_ocr_quality"] = quality
+            sites = ocr_cleanup.declare_page_words(p.get("page", 0), page_text, language)
+            p["embedded_ocr_declared_before"] = [s["word"] for s in sites]
+            if quality.get("passed") and not sites:
+                continue
+            reasons = list(quality.get("reasons") or [])
+            if sites:
+                reasons.append(
+                    f"word_site_flags ({len(sites)} non-dictionary word site(s) declared)"
+                )
+            prompt_quality = dict(
+                quality,
+                reasons=reasons,
+                confidence=quality.get("confidence", 100.0),
+                dict_share=quality.get("dict_share", 0.0),
+            )
+            flagged = {s["word"] for s in sites}
+            try:
+                final_text, record = ocr_cleanup.repair_page_with_llm(
+                    llm_client,
+                    p.get("page", 0),
+                    page_text,
+                    prompt_quality,
+                    ocr_settings,
+                    flagged_words=flagged,
+                )
+            except Exception as e:  # noqa: BLE001 - containment; original text ships declared
+                logger.warning(
+                    "Page %s embedded-OCR LLM cleanup failed: %s", p.get("page"), e
+                )
+                record = {
+                    "page": p.get("page"),
+                    "kept": [],
+                    "reverted": [],
+                    "structural_revert": False,
+                    "failure_reason": f"llm_error: {e}; original preserved",
+                }
+                final_text = page_text
+            p["cleanup"] = record
+            if record.get("failure_reason"):
+                logger.warning(
+                    "Page %s embedded-OCR cleanup failed validation: %s",
+                    p.get("page"),
+                    record["failure_reason"],
+                )
+            if final_text != page_text:
+                p["text"] = final_text
+                llm_cleanup_count += 1
+                logger.info(
+                    "Page %s embedded-OCR LLM cleanup verified: %d kept, %d reverted",
+                    p.get("page"),
+                    len(record.get("kept", [])),
+                    len(record.get("reverted", [])),
+                )
 
     return {
         "format": "pdf",
