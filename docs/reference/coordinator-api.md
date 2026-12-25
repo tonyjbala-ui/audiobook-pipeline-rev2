@@ -112,6 +112,86 @@ its recipes from the manifest. Endpoint credentials never appear in the
 response. The payload is built by
 `package_contract.recipe_catalog.manifest_from_catalog`.
 
+## LLM endpoints
+
+The coordinator owns the LLM endpoint configuration (#327). Register
+OpenAI-compatible chat-completions endpoints once on the coordinator; workers
+receive the full resolved endpoint (including `api_key`) in the authenticated
+`POST /jobs/{job_id}/claim` response. Public job reads (`GET /jobs`,
+`GET /jobs/{job_id}`) and logs never include `api_key`. Registrations persist
+in PostgreSQL across coordinator restarts. All routes require an operator key;
+unauthenticated, node, and agent keys return `401`.
+
+### Register an LLM endpoint
+
+```
+POST /llm-endpoints
+```
+
+The coordinator probes `GET /v1/models` (with the bearer key when supplied)
+and stores the endpoint. The first registered endpoint becomes the active
+default unless `is_default` is set.
+
+```json
+{
+  "endpoint_id": "local-llm",
+  "base_url": "http://llm:8080/v1",
+  "api_key": "…",
+  "model": "local-model",
+  "reasoning_effort": "low",
+  "timeout_seconds": 120,
+  "slots": 4,
+  "retry_budget_seconds": 600,
+  "is_default": true
+}
+```
+
+Fields accepted: `endpoint_id` (generated when omitted), `base_url`
+(required), optional `api_key`, optional `model` (sent in chat completions
+when set), optional `reasoning_effort` (sent when set), `timeout_seconds`
+(default 120), `slots`, `retry_budget_seconds` (default 600), and
+`is_default` (alias `default`).
+
+**Response `201`:** the public endpoint record. `api_key` is never returned;
+`has_api_key` reports whether one is stored.
+
+```json
+{
+  "endpoint_id": "local-llm",
+  "base_url": "http://llm:8080/v1",
+  "model": "local-model",
+  "reasoning_effort": "low",
+  "timeout_seconds": 120,
+  "slots": 4,
+  "retry_budget_seconds": 600,
+  "is_default": true,
+  "available": true,
+  "status": "available",
+  "last_error": "",
+  "last_checked_at": "2026-12-25T00:00:00Z",
+  "has_api_key": true
+}
+```
+
+### Manage LLM endpoints
+
+- `GET /llm-endpoints` — list public (redacted) endpoints.
+- `GET /llm-endpoints/{endpoint_id}` — one public endpoint.
+- `PATCH /llm-endpoints/{endpoint_id}` (also `PUT`) — update fields,
+  including changing the active default with `{"is_default": true}`
+  (alias `default` / `active`).
+  Connection changes (`base_url`, `api_key`, `model`) re-probe the endpoint.
+- `POST /llm-endpoints/{endpoint_id}/activate` — make this endpoint the active
+  default.
+- `POST /llm-endpoints/{endpoint_id}/refresh` (alias `/probe`) — health check;
+  marks the endpoint `available` or `unavailable` (`model_unavailable` when a
+  declared model is missing from `/v1/models`).
+- `DELETE /llm-endpoints/{endpoint_id}` — remove; another endpoint is promoted
+  to default when the removed one was active.
+
+Swapping or updating the active endpoint takes effect on the next claimed job
+without restarting or re-installing worker nodes.
+
 ## Jobs
 
 ### Submit a prep job
@@ -150,6 +230,7 @@ Requires an **operator** key.
 | `metadata.page_range` | [int, int] | No | 1-based inclusive page range to process (e.g., `[1, 20]`) |
 | `metadata.normalization` | object | No | Per-job text normalization overrides. See [Tuning](../../worker/prep/TUNING.md). |
 | `debug` | boolean | No | Per-job debug mode (default `false`). When `true`, the worker uploads structured job logs and intermediate working files/checkpoints under the job's `debug/` prefix on success and failure; `GET /jobs/{job_id}` returns it as `debug_prefix` (also aliased as `debug_s3_prefix`). |
+| `llm_endpoint` | string | No | Optional LLM endpoint id override (also accepted as `metadata.llm_endpoint`); defaults to the coordinator's active/default endpoint. Submission fails fast with `400 llm_endpoint_unavailable` when no usable endpoint is configured. |
 
 **Normalization override fields** (all optional, defaults from host config):
 
@@ -205,6 +286,7 @@ Requires an **operator** key. A convert job references the book package by `prep
 | `metadata.performance_style` | string | No | Performance style (default `neutral`). Validated against the recipe's supported styles. |
 | `metadata.voice_recipe` | object | Yes | Recipe selection from the manifest, e.g. `{"name": "openai-tts", "voice": "alloy"}`. Resolved by the coordinator; the worker receives the recipe image and endpoint details on the authenticated claim response. |
 | `debug` | boolean | No | Per-job debug mode (default `false`). When `true`, the worker uploads structured job logs and intermediate working files/checkpoints under the job's `debug/` prefix on success and failure; `GET /jobs/{job_id}` returns it as `debug_prefix` (also aliased as `debug_s3_prefix`). |
+| `llm_endpoint` | string | No | Optional LLM endpoint id override (also accepted as `metadata.llm_endpoint`); defaults to the coordinator's active/default endpoint. Submission fails fast with `400 llm_endpoint_unavailable` when no usable endpoint is configured. |
 
 **Admission errors** (on top of the standard `400`/`401` errors):
 
@@ -270,6 +352,12 @@ Requires an **operator** key.
 ```
 
 For a convert job, `status` is `complete` and `output_url` is set when finished.
+
+Every job response includes `llm_endpoint` with the resolved non-secret
+metadata (`endpoint_id`, `base_url`, `model`, `reasoning_effort`, timeout/slot
+settings, `has_api_key`). `api_key` is omitted from `GET /jobs` and
+`GET /jobs/{job_id}`; only the authenticated node claim response returns the
+full resolved config including `api_key`.
 
 ### Get job attempt history
 
@@ -914,6 +1002,8 @@ All errors return a consistent format:
 | `hardware_gpu_vram_insufficient` | 409 | Node GPU VRAM is below the recipe `min_hardware.vram_gb` |
 | `hardware_ram_invalid` | 409 | Reported node RAM is unparseable |
 | `hardware_ram_insufficient` | 409 | Reported node RAM is below the recipe `min_hardware.ram_gb` |
-| `endpoint_probe_failed` | 502 | Announced TTS endpoint could not be interrogated |
-| `endpoint_not_found` | 404 | TTS endpoint id does not exist |
+| `endpoint_probe_failed` | 502 | Announced TTS or LLM endpoint could not be interrogated |
+| `endpoint_exists` | 409 | LLM endpoint id is already registered |
+| `endpoint_not_found` | 404 | TTS or LLM endpoint id does not exist |
+| `llm_endpoint_unavailable` | 400 | Job submission or claim found no usable/registered LLM endpoint |
 | `internal_error` | 500 | Unexpected server error |

@@ -69,11 +69,6 @@ class SupervisorSettings:
     redis_port: int
     redis_password: str
     redis_db: int
-    llm_base_url: str
-    llm_api_key: str
-    llm_model: str
-    llm_timeout_seconds: int
-    llm_slots: int
     probe_image: str
     prep_image: str
     tts_image: str
@@ -94,7 +89,6 @@ class SupervisorSettings:
     retry_initial_seconds: int = 2
     retry_max_seconds: int = 30
     offline_threshold_seconds: int = 120
-    llm_retry_budget_seconds: int = 600
 
 
 def load_settings(path: str | Path) -> SupervisorSettings:
@@ -102,7 +96,6 @@ def load_settings(path: str | Path) -> SupervisorSettings:
     node = data.get("node") or {}
     coordinator = data.get("coordinator") or {}
     redis_cfg = data.get("redis") or {}
-    llm = data.get("llm") or {}
     images = ((data.get("docker") or {}).get("images") or {})
     hours = data.get("working_hours") or {}
     queues = list(data.get("queues") or [])
@@ -122,21 +115,6 @@ def load_settings(path: str | Path) -> SupervisorSettings:
     prep_image = os.environ.get("PREP_IMAGE") or images.get("prep") or ""
     tts_image = os.environ.get("TTS_IMAGE") or images.get("tts") or ""
     probe_image = os.environ.get("PROBE_IMAGE") or images.get("probe") or "audiobook-probe:dev"
-    try:
-        llm_timeout = int(llm.get("timeout_seconds") or 120)
-    except (TypeError, ValueError):
-        llm_timeout = 120
-    try:
-        llm_slots = int(llm.get("slots") or 0)
-    except (TypeError, ValueError):
-        llm_slots = 0
-    try:
-        raw_budget = llm.get("retry_budget_seconds")
-        if raw_budget in (None, ""):
-            raw_budget = os.environ.get("LLM_RETRY_BUDGET_SECONDS") or 600
-        llm_retry_budget = int(raw_budget)
-    except (TypeError, ValueError):
-        llm_retry_budget = 600
     resilience = data.get("resilience") or {}
 
     def _retry_int(key: str, default: int) -> int:
@@ -155,14 +133,6 @@ def load_settings(path: str | Path) -> SupervisorSettings:
         redis_port=int(redis_cfg.get("port") or 6379),
         redis_password=str(redis_cfg.get("password") or ""),
         redis_db=int(redis_cfg.get("db") or 0),
-        # config/supervisor.yaml is the source of truth. LLM_* env only fills
-        # blanks (e.g. older installs that still inject env without editing YAML).
-        llm_base_url=str(llm.get("base_url") or "").strip() or str(os.environ.get("LLM_BASE_URL") or ""),
-        llm_api_key=str(llm.get("api_key") or "") if "api_key" in llm else str(os.environ.get("LLM_API_KEY") or ""),
-        llm_model=str(llm.get("model") or "").strip() or str(os.environ.get("LLM_MODEL") or ""),
-        llm_timeout_seconds=llm_timeout,
-        llm_slots=llm_slots,
-        llm_retry_budget_seconds=llm_retry_budget,
         probe_image=str(probe_image),
         prep_image=str(prep_image),
         tts_image=str(tts_image),

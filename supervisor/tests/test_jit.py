@@ -21,11 +21,6 @@ def settings(**overrides) -> SupervisorSettings:
         redis_port=6379,
         redis_password="pw",
         redis_db=0,
-        llm_base_url="http://llm:8080/v1",
-        llm_api_key="llm-secret",
-        llm_model="local-model",
-        llm_timeout_seconds=90,
-        llm_slots=4,
         probe_image="audiobook-probe:dev",
         prep_image="audiobook-prep:latest",
         tts_image="audiobook-tts:latest",
@@ -87,10 +82,7 @@ def test_docker_manager_starts_prep_worker():
     assert "audiobook-worker-prep" in runner.running_containers
     match = next(r for r in runner.runs if r[0] == "audiobook-worker-prep")
     assert match[1] == "audiobook-prep:latest"
-    assert match[2]["LLM_BASE_URL"] == "http://llm:8080/v1"
-    assert match[2]["LLM_API_KEY"] == "llm-secret"
-    assert match[2]["LLM_MODEL"] == "local-model"
-    assert match[2]["LLM_SLOTS"] == "4"
+    assert not any(key.startswith("LLM_") for key in match[2])
     assert match[2]["STORAGE_ROOT"] == "/var/lib/audiobook"
     assert "/var/lib/audiobook:/var/lib/audiobook" in match[4]
 

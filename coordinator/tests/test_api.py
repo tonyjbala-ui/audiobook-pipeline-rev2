@@ -1,7 +1,7 @@
 import pytest
 from uuid import uuid4
 
-pytestmark = pytest.mark.usefixtures("clean_db")
+pytestmark = pytest.mark.usefixtures("clean_db", "seed_llm_endpoint")
 
 HOURS = {"enabled": True, "start": "22:00", "end": "08:00", "timezone": "America/New_York"}
 OP = {"Authorization": "Bearer operator-secret"}

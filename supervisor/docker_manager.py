@@ -158,7 +158,6 @@ class DockerManager:
             "REDIS_HOST": self.settings.redis_host,
             "REDIS_PORT": str(self.settings.redis_port),
             "REDIS_PASSWORD": self.settings.redis_password,
-            **self._llm_env(),
         }
         code = self.runner.run(name, self.settings.probe_image, env, timeout=60)
         if code != 0:
@@ -187,7 +186,6 @@ class DockerManager:
             "REDIS_PASSWORD": self.settings.redis_password,
             "STORAGE_ROOT": "/var/lib/audiobook",
             "GPU_DEVICE": os.environ.get("GPU_DEVICE", ""),
-            **self._llm_env(),
         }
         volumes = ["/var/lib/audiobook:/var/lib/audiobook"]
         extra_devices: list[str] = []
@@ -201,16 +199,6 @@ class DockerManager:
         import time
 
         self.worker_started_at[name] = time.time()
-
-    def _llm_env(self) -> dict[str, str]:
-        return {
-            "LLM_BASE_URL": self.settings.llm_base_url,
-            "LLM_API_KEY": self.settings.llm_api_key,
-            "LLM_MODEL": self.settings.llm_model,
-            "LLM_TIMEOUT_SECONDS": str(self.settings.llm_timeout_seconds),
-            "LLM_SLOTS": str(self.settings.llm_slots),
-            "LLM_RETRY_BUDGET_SECONDS": str(self.settings.llm_retry_budget_seconds),
-        }
 
     def stop_worker(self, worker_type: str) -> None:
         name = f"audiobook-worker-{worker_type}"

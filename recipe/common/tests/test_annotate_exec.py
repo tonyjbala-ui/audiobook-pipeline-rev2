@@ -230,3 +230,71 @@ def test_segment_granularity_still_runs_the_serial_loop(monkeypatch):
         PROMPT_PATH, EXAMPLES_PATH,
     )
     assert len(calls) == 2                   # one call per segment, as before
+
+
+# --- #327 coordinator-delivered LLM config ---------------------------------
+
+
+def test_load_llm_settings_reads_reasoning_effort(monkeypatch):
+    monkeypatch.setenv("LLM_BASE_URL", "http://llm:8080/v1")
+    monkeypatch.setenv("LLM_MODEL", "coord-model")
+    monkeypatch.setenv("LLM_API_KEY", "coord-key")
+    monkeypatch.setenv("LLM_REASONING_EFFORT", "low")
+    settings = annotate_exec.load_llm_settings()
+    assert settings["base_url"] == "http://llm:8080/v1"
+    assert settings["model"] == "coord-model"
+    assert settings["api_key"] == "coord-key"
+    assert settings["reasoning_effort"] == "low"
+
+
+def test_load_llm_settings_allows_optional_model(monkeypatch):
+    monkeypatch.setenv("LLM_BASE_URL", "http://llm:8080/v1")
+    monkeypatch.setenv("LLM_MODEL", "")
+    monkeypatch.setenv("LLM_REASONING_EFFORT", "")
+    settings = annotate_exec.load_llm_settings()
+    assert settings["base_url"] == "http://llm:8080/v1"
+    assert settings["model"] == ""
+
+
+def test_llm_chat_sends_model_and_reasoning_effort(monkeypatch):
+    import httpx
+
+    captured = {}
+
+    class FakeResponse:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"choices": [{"message": {"content": "cues"}}]}
+
+    class FakeClient:
+        def __init__(self, timeout=None):
+            captured["timeout"] = timeout
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def post(self, url, headers=None, json=None):
+            captured["url"] = url
+            captured["headers"] = headers
+            captured["body"] = json
+            return FakeResponse()
+
+    monkeypatch.setattr(httpx, "Client", FakeClient)
+    settings = {
+        "base_url": "http://llm:8080/v1",
+        "api_key": "coord-key",
+        "model": "coord-model",
+        "reasoning_effort": "minimal",
+        "timeout": 5.0,
+        "slots": 1,
+    }
+    assert annotate_exec._llm_chat(settings, "prompt") == "cues"
+    assert captured["url"] == "http://llm:8080/v1/chat/completions"
+    assert captured["headers"]["Authorization"] == "Bearer coord-key"
+    assert captured["body"]["model"] == "coord-model"
+    assert captured["body"]["reasoning_effort"] == "minimal"

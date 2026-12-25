@@ -53,10 +53,8 @@ def resolve_llm_config(state: dict | None = None, existing: dict | None = None) 
     """LLM interface settings for config/*.yaml.
 
     Source order: install state `llm:` block, then any existing YAML llm block.
-    There is no default base_url: when neither declares one this raises
-    PolicyError so node/standalone install fails fast. The live source of
-    truth after install is config/supervisor.yaml; workers inherit it through
-    the LLM_* env the supervisor injects (#97).
+    Deprecated for install: #327 makes the coordinator the authoritative owner
+    of LLM endpoints. Kept as a helper for backwards-compatible callers.
     """
     state = state or {}
     existing = existing or {}
@@ -211,10 +209,14 @@ def apply_working_hours_to_config_yaml(text: str, state: dict | None) -> str:
 
 
 def render_node_env(state: dict, llm: dict | None = None) -> dict:
+    """Render node.env. LLM config is coordinator-owned (#327), never node env.
+
+    The ``llm`` argument is accepted for backwards-compatible callers and
+    ignored: credentials and endpoints are not written into node.env.
+    """
     hours = state.get("working_hours") or {}
     redis_cfg = state.get("redis") or {}
     gpu_images = bool(state.get("gpu_images"))
-    llm = llm if llm is not None else resolve_llm_config(state)
     return {
         "NODE_ID": state.get("node_id") or "local",
         "API_KEY": state.get("node_api_key") or "",
@@ -229,13 +231,6 @@ def render_node_env(state: dict, llm: dict | None = None) -> dict:
         "HOURS_END": str(hours.get("end") or ""),
         "HOURS_TIMEZONE": str(hours.get("timezone") or ""),
         "PROBE_IMAGE": state.get("probe_image") or "audiobook-probe:dev",
-        # Mirrored for containers; primary operator edit surface is config/*.yaml.
-        "LLM_BASE_URL": str(llm.get("base_url") or ""),
-        "LLM_API_KEY": str(llm.get("api_key") or ""),
-        "LLM_MODEL": str(llm.get("model") or ""),
-        "LLM_TIMEOUT_SECONDS": str(llm.get("timeout_seconds") or 120),
-        "LLM_SLOTS": str(llm.get("slots") or 0),
-        "LLM_RETRY_BUDGET_SECONDS": str(llm.get("retry_budget_seconds") or 600),
         # GPU recipe images are skipped by default; AUDIOBOOK_SKIP_GPU_IMAGES
         # reaches deploy/build-images.sh through this EnvironmentFile.
         "AUDIOBOOK_SKIP_GPU_IMAGES": "0" if gpu_images else "1",

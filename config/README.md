@@ -3,7 +3,7 @@
 YAML templates seeded into host configuration locations at install time. They contain placeholders only — real values and secrets live in host env files, never in this repository.
 
 - `coordinator.yaml` — Coordinator service, Redis, and storage settings.
-- `supervisor.yaml` — node identity and Coordinator connection settings.
+- `supervisor.yaml` — node identity and Coordinator connection settings. It carries no LLM or TTS endpoint configuration; both are coordinator-owned (#303, #327).
 - `worker-prep.yaml` — prep worker identity and queue settings.
 - `worker-tts.yaml` — TTS worker identity and queue settings. TTS endpoints, voices, and recipe selection belong to the coordinator (#303); nodes hold no TTS API config.
 

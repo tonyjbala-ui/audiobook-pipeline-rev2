@@ -24,7 +24,7 @@ from coordinator.services.jobs import (
 )
 from coordinator.services.reaper import run_reaper
 
-pytestmark = pytest.mark.usefixtures("clean_db")
+pytestmark = pytest.mark.usefixtures("clean_db", "seed_llm_endpoint")
 
 ORPHAN_1 = "11111111-1111-4111-8111-111111111111"
 ORPHAN_2 = "22222222-2222-4222-8222-222222222222"

@@ -172,6 +172,8 @@ The supervisor is a container started by `audiobook-supervisor.service`. The uni
 
 On startup the supervisor reads hardware and calls `POST /nodes/{node_id}/register`. The coordinator moves the row from `pending` to `commissioned`, stores the hardware JSON, and sets `effective_queues`. If the node has no GPU, `convert` is dropped from `effective_queues` unless the coordinator has a live TTS endpoint model for the GPU-less API recipes (#303); nodes hold no endpoint config. A GPU-less node with no live endpoint gets no TTS containers.
 
+LLM endpoints are also coordinator-owned (#327): register them at `POST /api/v1/llm-endpoints` and the coordinator resolves the active/default endpoint at job submission and delivers the full config (including `api_key`) on the authenticated claim response. Workers hold no LLM endpoint config, and `install.sh node` does not take an `--llm-url`.
+
 If register returns 401, the key is wrong or the node was decommissioned. Register is safe to repeat after a supervisor restart. A second supervisor using the same node key will also register. Do not share one node key across machines.
 
 ### Accept the node

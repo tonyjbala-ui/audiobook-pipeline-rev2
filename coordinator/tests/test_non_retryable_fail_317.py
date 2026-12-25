@@ -20,7 +20,7 @@ from test_job_claims import (
     _start_job,
 )
 
-pytestmark = pytest.mark.usefixtures("clean_db")
+pytestmark = pytest.mark.usefixtures("clean_db", "seed_llm_endpoint")
 
 
 def _queue(redis_client, name):

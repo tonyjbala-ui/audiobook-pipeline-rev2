@@ -50,13 +50,82 @@ def clean_db(app):
     pool = app.app.state.pool
     redis_client = app.app.state.redis
     with pool.connection() as conn:
-        conn.execute("TRUNCATE jobs, nodes, workers, probes CASCADE")
+        conn.execute("TRUNCATE jobs, nodes, workers, probes, llm_endpoints CASCADE")
         conn.commit()
     redis_client.flushdb()
     endpoints = getattr(app.app.state, "tts_endpoints", None)
     if endpoints is not None:
         endpoints.clear()
+    llm_endpoints = getattr(app.app.state, "llm_endpoints", None)
+    if llm_endpoints is not None:
+        llm_endpoints.clear()
     yield
+
+
+def insert_llm_endpoint(
+    app,
+    *,
+    endpoint_id: str = "local-llm",
+    base_url: str = "http://llm.local/v1",
+    api_key: str = "llm-secret",
+    model: str = "local-model",
+    reasoning_effort: str = "low",
+    timeout_seconds: int = 120,
+    slots: int = 4,
+    retry_budget_seconds: int = 600,
+    is_default: bool = True,
+    available: bool = True,
+):
+    """Insert a usable coordinator LLM endpoint directly for tests."""
+    status = "available" if available else "unavailable"
+    with app.app.state.pool.connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO llm_endpoints (
+                endpoint_id, base_url, api_key, model, reasoning_effort,
+                timeout_seconds, slots, retry_budget_seconds, is_default,
+                available, status, last_error, last_checked_at, extra
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, '', now(), '{}'::jsonb)
+            ON CONFLICT (endpoint_id) DO UPDATE SET
+                base_url = EXCLUDED.base_url,
+                api_key = EXCLUDED.api_key,
+                model = EXCLUDED.model,
+                reasoning_effort = EXCLUDED.reasoning_effort,
+                timeout_seconds = EXCLUDED.timeout_seconds,
+                slots = EXCLUDED.slots,
+                retry_budget_seconds = EXCLUDED.retry_budget_seconds,
+                is_default = EXCLUDED.is_default,
+                available = EXCLUDED.available,
+                status = EXCLUDED.status,
+                last_error = EXCLUDED.last_error,
+                last_checked_at = EXCLUDED.last_checked_at
+            """,
+            (
+                endpoint_id,
+                base_url,
+                api_key,
+                model,
+                reasoning_effort,
+                timeout_seconds,
+                slots,
+                retry_budget_seconds,
+                is_default,
+                available,
+                status,
+            ),
+        )
+        conn.commit()
+    registry = getattr(app.app.state, "llm_endpoints", None)
+    if registry is not None:
+        registry.reload()
+    return endpoint_id
+
+
+@pytest.fixture
+def seed_llm_endpoint(clean_db, app):
+    """Default usable LLM endpoint for pre-#327 job-flow tests."""
+    insert_llm_endpoint(app)
+    return "local-llm"
 
 
 @pytest.fixture

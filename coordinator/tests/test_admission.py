@@ -10,7 +10,7 @@ import uuid
 
 import pytest
 
-pytestmark = pytest.mark.usefixtures("clean_db")
+pytestmark = pytest.mark.usefixtures("clean_db", "seed_llm_endpoint")
 
 from coordinator.services.jobs import CONVERT_QUEUE
 

@@ -14,7 +14,7 @@ from coordinator.errors import ApiError
 from coordinator.services import storage
 from coordinator.services.rules import hash_key
 
-pytestmark = pytest.mark.usefixtures("clean_db")
+pytestmark = pytest.mark.usefixtures("clean_db", "seed_llm_endpoint")
 
 
 @pytest.fixture(autouse=True)

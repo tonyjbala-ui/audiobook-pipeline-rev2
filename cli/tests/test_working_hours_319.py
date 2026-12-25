@@ -48,7 +48,6 @@ def _node_state(**overrides):
         "working_hours": dict(STATE_WINDOW_OFF),
         "redis": {"host": "10.0.0.5", "port": 6379, "password": "redis-secret"},
         "probe_image": "audiobook-probe:dev",
-        "llm": {"base_url": "http://127.0.0.1:8081/v1"},
     }
     state.update(overrides)
     return state
@@ -117,7 +116,6 @@ def test_install_standalone_renders_disabled_working_hours():
         "queues": ["prep"],
         "probe_image": "audiobook-probe:dev",
         "working_hours": dict(STATE_WINDOW_OFF),
-        "llm": {"base_url": "http://127.0.0.1:8080/v1"},
     })
     result = install_standalone(host, state, _FakeApi(), [])
     assert result["code"] == EXIT_OK

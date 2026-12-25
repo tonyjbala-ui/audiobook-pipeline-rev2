@@ -22,7 +22,7 @@ from coordinator.services.jobs import (
 from coordinator.services.reaper import run_reaper
 from test_job_claims import _node_headers, _setup_claimed_prep, _start_job
 
-pytestmark = pytest.mark.usefixtures("clean_db")
+pytestmark = pytest.mark.usefixtures("clean_db", "seed_llm_endpoint")
 
 
 def _queue(redis_client, name):

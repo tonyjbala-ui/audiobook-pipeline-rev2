@@ -70,6 +70,7 @@ def submit_job(
         principal,
         recipe_catalog=request.app.state.recipe_catalog,
         endpoints=request.app.state.tts_endpoints,
+        llm_endpoints=request.app.state.llm_endpoints,
     )
     return Response(
         content=__import__("json").dumps(payload),
@@ -131,6 +132,7 @@ def claim_job(
         node_id,
         request.app.state.settings,
         recipe_catalog=request.app.state.recipe_catalog,
+        llm_endpoints=request.app.state.llm_endpoints,
     )
 
 

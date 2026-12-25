@@ -23,7 +23,7 @@ The worker reads `config/worker-prep.yaml` (path overridable via `PREP_WORKER_CO
 - `redis.*`: Redis connection for the job queue
 - `coordinator.url` and `coordinator.api_key`: for registration, heartbeats, completion reports, and fetching the coordinator-served voice manifest at `GET /api/v1/recipes` (#303); recommendations fail closed when that manifest is unavailable
 - `storage.root`: local storage root (default `/var/lib/audiobook`)
-- `LLM_*` env vars (`LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, ...): OpenAI-compatible LLM settings for book analysis, injected by the supervisor from `config/supervisor.yaml` (#97)
+- LLM config from the claimed job: the coordinator resolves the active/default (or per-job `llm_endpoint`) endpoint and the worker builds `LLMClient` from that claim payload, sending `model` and `reasoning_effort` when set (#327)
 
 ## Processing stages
 
@@ -34,7 +34,7 @@ The worker reads `config/worker-prep.yaml` (path overridable via `PREP_WORKER_CO
 5. **Classification**: classifies each page (body text, TOC, front matter, etc.)
 6. **Cover art**: extracts from source, searches Open Library, or generates a placeholder
 7. **Metadata**: extracts from source, scans for ISBN, enriches via Open Library
-8. **LLM analysis**: subject summary, tone analysis, style recommendations (required by default: `llm_required` defaults to true, so an unconfigured LLM fails the job; configure via the supervisor's `llm:` block / `LLM_*` env vars)
+8. **LLM analysis**: subject summary, tone analysis, style recommendations (required by default; register the endpoint on the coordinator with `POST /api/v1/llm-endpoints` — the coordinator fails job submission fast when no usable endpoint is configured)
 9. **Package assembly**: builds EPUB, script, ledger, and writes all files to `packages/{job_id}/`
 
 ## File layout

@@ -17,6 +17,7 @@ from coordinator.logging_setup import setup_logging
 from coordinator.routers import (
     health,
     jobs,
+    llm_endpoints,
     nodes,
     recipes,
     storage,
@@ -26,6 +27,7 @@ from coordinator.routers import (
 )
 from coordinator.services.reaper import run_reaper
 from coordinator.services.rules import hash_key as hash_key_fn
+from coordinator.services.llm_endpoints import LLMEndpointRegistry
 from coordinator.services.tts_endpoints import TTSEndpointRegistry
 from package_contract.recipe_catalog import load_recipe_catalog
 
@@ -56,6 +58,7 @@ def create_app(settings: Settings) -> FastAPI:
         catalog = load_recipe_catalog()
         app.state.recipe_catalog = catalog
         app.state.tts_endpoints = TTSEndpointRegistry()
+        app.state.llm_endpoints = LLMEndpointRegistry(pool=pool)
         if catalog:
             logger.info(
                 "Recipe catalog: %d recipe(s): %s",
@@ -92,6 +95,10 @@ def create_app(settings: Settings) -> FastAPI:
                     await asyncio.to_thread(app.state.tts_endpoints.refresh_all)
                 except Exception as e:  # noqa: BLE001 - keep the loop alive
                     logger.error("TTS endpoint refresh error: %s", e)
+                try:
+                    await asyncio.to_thread(app.state.llm_endpoints.refresh_all)
+                except Exception as e:  # noqa: BLE001 - keep the loop alive
+                    logger.error("LLM endpoint refresh error: %s", e)
 
         reaper_task = asyncio.create_task(reaper_loop())
         refresh_task = asyncio.create_task(endpoint_refresh_loop())
@@ -107,6 +114,7 @@ def create_app(settings: Settings) -> FastAPI:
                 except asyncio.CancelledError:
                     pass
             app.state.tts_endpoints.close()
+            app.state.llm_endpoints.close()
             client.close()
             pool.close()
 
@@ -117,6 +125,7 @@ def create_app(settings: Settings) -> FastAPI:
     app.include_router(jobs.router, prefix="/api/v1/jobs")
     app.include_router(recipes.router, prefix="/api/v1/recipes")
     app.include_router(tts_endpoints.router, prefix="/api/v1/tts-endpoints")
+    app.include_router(llm_endpoints.router, prefix="/api/v1/llm-endpoints")
     app.include_router(storage.router, prefix="/api/v1/jobs")
     app.include_router(uploads.router, prefix="/api/v1/uploads")
 

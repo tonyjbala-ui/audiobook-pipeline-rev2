@@ -40,6 +40,7 @@ The convert job takes the `package_url` from the prep job as its `input_url`.
 | `metadata.language` | string | No | Language code (e.g., `en`) |
 | `metadata.customer_id` | string | No | Customer identifier |
 | `debug` | boolean | No | Per-job debug mode (default `false`); uploads structured logs and intermediate working files/checkpoints under the job's `debug/` prefix on success and failure (#315) |
+| `llm_endpoint` | string | No | Optional coordinator LLM endpoint id override (also `metadata.llm_endpoint`); defaults to the active/default endpoint. Submission fails fast when no usable LLM endpoint is configured (#327) |
 
 ### Queue message
 
@@ -104,6 +105,7 @@ The job status moves to `prep_complete` and `package_url` is stored.
 | `metadata.performance_style` | string | No | Performance style (default `neutral`) |
 | `metadata.voice_recipe` | object | Yes (convert) | Recipe selection from the coordinator manifest, e.g. `{"name": "openai-tts", "voice": "alloy"}`; resolved by the coordinator and handed to the worker at claim time (#303). |
 | `debug` | boolean | No | Per-job debug mode (default `false`); uploads structured logs and intermediate working files/checkpoints under `audio/{job_id}/debug/` on success and failure (#315) |
+| `llm_endpoint` | string | No | Optional coordinator LLM endpoint id override (also `metadata.llm_endpoint`); defaults to the active/default endpoint. Submission fails fast when no usable LLM endpoint is configured (#327) |
 
 The coordinator copies `input_url` to `package_url` in the database and in the queue message so TTS workers can read the package without remapping.
 

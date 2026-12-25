@@ -160,7 +160,6 @@ def _node_state(**overrides):
         "working_hours": {"enabled": True, "start": "22:00", "end": "08:00", "timezone": "UTC"},
         "redis": {"host": "10.0.0.5", "port": 6379, "password": "***"},
         "probe_image": "audiobook-probe:dev",
-        "llm": {"base_url": "http://127.0.0.1:8081/v1"},
     }
     state.update(overrides)
     return state
@@ -196,7 +195,6 @@ def test_supported_distros_install_coordinator(distro):
 
 @pytest.mark.parametrize("distro", ["debian", "ubuntu", "arch", "fedora"])
 def test_supported_distros_install_node(distro, monkeypatch):
-    monkeypatch.setattr("cli.flows.probe_llm_endpoint", lambda url, timeout=2.0: True)
     host = MemoryHost(os_name="linux", distro=distro, ips=["10.0.0.5"])
     messages = []
     result = install_node(host, _node_state(), _FakeApi(), messages)

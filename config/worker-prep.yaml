@@ -18,12 +18,10 @@ coordinator:
 storage:
   root: "${STORAGE_ROOT}"
 
-# OpenAI-compatible LLM interface for book analysis (llm-analysis.json).
-# #97: the supervisor owns the LLM config (config/supervisor.yaml `llm:`)
-# and injects it into the worker as LLM_* env vars (LLM_BASE_URL,
-# LLM_API_KEY, LLM_MODEL, LLM_TIMEOUT_SECONDS, LLM_SLOTS,
-# LLM_RETRY_BUDGET_SECONDS). Workers running directly read the same LLM_*
-# env vars. Do not add an `llm:` block here; a worker-side copy drifts.
+# LLM endpoints are coordinator-owned (#327). Register them at
+# POST /api/v1/llm-endpoints; the full resolved config (base_url, api_key,
+# model, reasoning_effort, timeout/slots/retry) arrives in the authenticated
+# job claim response. Do not add an `llm:` block or LLM_* env here.
 
 queues:
   - "prep"

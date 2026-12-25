@@ -4,7 +4,7 @@ Daemon that runs on each worker node. Detects hardware, registers with the coord
 
 ## Purpose
 
-The supervisor is the node agent. It keeps the node registered with the coordinator, responds to heartbeat commands (run, drain, start_probe), and launches worker containers when there is work on the queues. It injects `LLM_*` and `STORAGE_ROOT` into worker environments and mounts `/var/lib/audiobook` and `/var/run/docker.sock` (TTS only). TTS endpoints, voices, and recipes are coordinator-owned and handed to the TTS worker at claim time (#303).
+The supervisor is the node agent. It keeps the node registered with the coordinator, responds to heartbeat commands (run, drain, start_probe), and launches worker containers when there is work on the queues. It injects `STORAGE_ROOT` into worker environments and mounts `/var/lib/audiobook` and `/var/run/docker.sock` (TTS only). It carries no LLM credentials or `LLM_*` env: LLM endpoints are coordinator-owned and arrive in the authenticated job claim response (#327), alongside coordinator-owned TTS endpoints, voices, and recipes (#303).
 
 ## Implementation status
 
@@ -12,7 +12,7 @@ Implemented. Runs as a Docker container managed by `audiobook-supervisor.service
 
 ## How it runs
 
-The supervisor reads `config/supervisor.yaml` (path overridable via `SUPERVISOR_CONFIG` env). The CLI copies this file to the node prefix at install and renders the install state into it: coordinator/Redis endpoints, the `llm:` block, and `working_hours` (#319). The installed copy is what the running supervisor reads.
+The supervisor reads `config/supervisor.yaml` (path overridable via `SUPERVISOR_CONFIG` env). The CLI copies this file to the node prefix at install and renders the install state into it: coordinator/Redis endpoints and `working_hours` (#319). The installed copy is what the running supervisor reads.
 
 ```bash
 # Inside the container
@@ -25,7 +25,6 @@ Key config values:
 - `coordinator.url`: coordinator API base URL
 - `coordinator.api_key`: node API key (from `API_KEY` env)
 - `redis.*`: Redis connection for queue depth checks
-- `llm.*`: OpenAI-compatible LLM settings injected into worker containers
 - `docker.images.*`: image tags for prep, tts, recipe, and probe containers
 - `working_hours.*`: when the node is allowed to run jobs; seeded from the install state's `working_hours` block at install, so a state with `enabled: false` installs a supervisor that runs any time (#319)
 - `idle.timeout_minutes`: how long a worker container stays up after its last job

@@ -24,7 +24,7 @@ The worker reads `config/worker-tts.yaml` (path overridable via `TTS_WORKER_CONF
 - `coordinator.url` and `coordinator.api_key`: for registration, heartbeats, and completion reports
 - `storage.root`: local storage root (default `/var/lib/audiobook`)
 - No `default_recipe_image`: the coordinator resolves the recipe image and endpoint details and hands them to the worker on the authenticated claim response (#303).
-- `LLM_*` env vars (`LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, ...): OpenAI-compatible LLM settings forwarded into the recipe container, injected by the supervisor from `config/supervisor.yaml` (#97)
+- LLM config from the claimed job: the worker forwards the coordinator-supplied `LLM_*` env (including `LLM_MODEL` and `LLM_REASONING_EFFORT` when configured) into the recipe container (#327)
 
 The TTS container mounts `/var/run/docker.sock` so it can launch recipe containers.
 

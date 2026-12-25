@@ -259,9 +259,9 @@ class LLMAnalyzer:
         if not self.client.settings.configured:
             if self.required:
                 raise LLMError(
-                    "LLM base_url is not configured. Set llm.base_url in "
-                    "config/supervisor.yaml (injected as LLM_BASE_URL), or set the "
-                    "LLM_BASE_URL env var when running the prep worker directly."
+                    "LLM base_url is not configured. Register an LLM endpoint on "
+                    "the coordinator (POST /api/v1/llm-endpoints); the resolved "
+                    "base_url rides the job claim response."
                 )
             return dict(EMPTY_ANALYSIS)
 
@@ -335,8 +335,9 @@ class LLMAnalyzer:
         return results
 
 
-def analyzer_from_settings(settings: dict, http=None) -> LLMAnalyzer:
-    llm = llm_settings_from_mapping(settings)
+def analyzer_from_settings(settings: dict, http=None, llm=None) -> LLMAnalyzer:
+    if llm is None:
+        llm = llm_settings_from_mapping(settings)
     nested = settings.get("llm") if isinstance(settings.get("llm"), dict) else {}
     required_raw = settings.get("llm_required", nested.get("required", True))
     if isinstance(required_raw, str):

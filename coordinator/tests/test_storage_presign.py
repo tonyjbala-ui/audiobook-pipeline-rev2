@@ -62,14 +62,42 @@ def s3_app():
         yield client
 
 
+def _insert_default_llm_endpoint(s3_app):
+    with s3_app.app.state.pool.connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO llm_endpoints (
+                endpoint_id, base_url, api_key, model, reasoning_effort,
+                timeout_seconds, slots, retry_budget_seconds, is_default,
+                available, status, last_error, last_checked_at, extra
+            ) VALUES (
+                'local-llm', 'http://llm.local/v1', 'llm-secret',
+                'local-model', 'low', 120, 4, 600, true, true,
+                'available', '', now(), '{}'::jsonb
+            )
+            """
+        )
+        conn.commit()
+    registry = getattr(s3_app.app.state, "llm_endpoints", None)
+    if registry is not None:
+        registry.reload()
+
+
 @pytest.fixture
 def clean_db(s3_app):
     pool = s3_app.app.state.pool
     redis_client = s3_app.app.state.redis
     with pool.connection() as conn:
-        conn.execute("TRUNCATE jobs, nodes, workers, probes CASCADE")
+        conn.execute("TRUNCATE jobs, nodes, workers, probes, llm_endpoints CASCADE")
         conn.commit()
     redis_client.flushdb()
+    endpoints = getattr(s3_app.app.state, "tts_endpoints", None)
+    if endpoints is not None:
+        endpoints.clear()
+    llm_endpoints = getattr(s3_app.app.state, "llm_endpoints", None)
+    if llm_endpoints is not None:
+        llm_endpoints.clear()
+    _insert_default_llm_endpoint(s3_app)
     yield
 
 

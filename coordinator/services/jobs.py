@@ -27,6 +27,7 @@ from coordinator.services.rules import (
     keys_equal,
     recipe_hardware_failure,
 )
+from coordinator.services.llm_endpoints import public_llm_config
 from coordinator.services.voice_manifest import public_resolved, resolve_convert
 from package_contract.recipe_catalog import MinHardware, load_recipe_catalog
 
@@ -366,12 +367,22 @@ def _require_artifact_owner(row: dict, principal: Principal) -> None:
     raise ApiError(404, "artifacts_not_found", "no artifacts available for this job")
 
 
+def _llm_wrapper(row: dict) -> dict:
+    raw = row.get("llm") if isinstance(row, dict) else None
+    if not isinstance(raw, dict):
+        return {}
+    if isinstance(raw.get("endpoint"), dict):
+        return raw
+    return {"requested": None, "endpoint": raw}
+
+
 def _public(row: dict) -> dict:
     metadata = row["metadata"] or {}
     convert = dict(row["convert"] or {})
     resolved = convert.pop("resolved_recipe", None)
     debug = bool(row.get("debug") or False)
     debug_prefix = row.get("debug_prefix") if debug else None
+    llm_endpoint = _llm_wrapper(row).get("endpoint")
     return {
         "job_id": str(row["job_id"]),
         "type": row["type"],
@@ -403,6 +414,7 @@ def _public(row: dict) -> dict:
         or metadata.get("performance_style")
         or "neutral",
         "resolved_recipe": public_resolved(resolved),
+        "llm_endpoint": public_llm_config(llm_endpoint),
         "created_at": iso(row["created_at"]),
         "updated_at": iso(row["updated_at"]),
     }
@@ -416,6 +428,7 @@ def submit_job(
     principal: Principal | None = None,
     recipe_catalog=None,
     endpoints=None,
+    llm_endpoints=None,
 ) -> dict:
     job_type = body.get("type")
     if job_type not in ("prep", "convert"):
@@ -478,6 +491,24 @@ def submit_job(
     debug = body.get("debug", False)
     if not isinstance(debug, bool):
         raise ApiError(400, "invalid_request", "debug must be a boolean")
+    # #327: every pipeline job needs the coordinator-owned LLM endpoint. Resolve
+    # (and fail fast on a missing/unavailable endpoint) before any row insert
+    # or queue push. Public job reads only ever see the redacted copy.
+    llm_requested = body.get("llm_endpoint")
+    if llm_requested is None:
+        llm_requested = metadata.get("llm_endpoint")
+    if llm_requested is not None:
+        if not isinstance(llm_requested, str) or not llm_requested.strip():
+            raise ApiError(400, "invalid_request", "llm_endpoint must be an endpoint_id string")
+        llm_requested = llm_requested.strip()
+    resolved_llm = None
+    if llm_endpoints is not None:
+        resolved_llm = llm_endpoints.resolve(llm_requested)
+    llm_phase = (
+        {"requested": llm_requested, "endpoint": resolved_llm}
+        if resolved_llm is not None
+        else None
+    )
     job_id = uuid4()
     now = utcnow()
     output_prefix = storage_service.output_prefix(settings, job_type, job_id)
@@ -515,11 +546,11 @@ def submit_job(
         """
         INSERT INTO jobs (
             job_id, type, status, owner, target_worker, bypass_constraints,
-            input_format, input_url, package_url, metadata,
+            input_format, input_url, package_url, metadata, llm,
             prep, convert, progress, error, retry_count, debug, debug_prefix,
             created_at, updated_at
         )
-        VALUES (%s, %s, 'submitted', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 0, %s, %s, %s, %s)
+        VALUES (%s, %s, 'submitted', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 0, %s, %s, %s, %s)
         """,
         (
             job_id,
@@ -531,6 +562,7 @@ def submit_job(
             input_url,
             package_url,
             Json(metadata),
+            Json(llm_phase) if llm_phase is not None else None,
             Json({}),
             Json(convert_phase),
             Json({}),
@@ -629,6 +661,7 @@ def claim_job(
     node_id: str,
     settings: Settings,
     recipe_catalog=None,
+    llm_endpoints=None,
 ) -> dict:
     """#125 P1: bind a job to its claiming worker with a durable leased claim.
 
@@ -755,10 +788,52 @@ def claim_job(
         worker["worker_type"],
         iso(lease),
     )
+    # #327: resolve the current LLM endpoint for the authenticated claim
+    # handoff. An explicit per-job override sticks to its endpoint id; a
+    # default job follows the coordinator's active endpoint, so swapping or
+    # updating the registered endpoint takes effect on the next claimed job.
+    wrapper = _llm_wrapper(row)
+    requested_llm = wrapper.get("requested")
+    stored_llm = wrapper.get("endpoint")
+    resolved_llm = stored_llm
+    if llm_endpoints is not None:
+        try:
+            resolved_llm = (
+                llm_endpoints.resolve(requested_llm)
+                if requested_llm
+                else llm_endpoints.resolve(None)
+            )
+        except ApiError as exc:
+            if requested_llm:
+                try:
+                    resolved_llm = llm_endpoints.resolve(None)
+                except ApiError as fallback_exc:
+                    raise ApiError(
+                        409,
+                        "llm_endpoint_unavailable",
+                        fallback_exc.message,
+                        fallback_exc.details,
+                    ) from exc
+            else:
+                raise ApiError(
+                    409,
+                    "llm_endpoint_unavailable",
+                    exc.message,
+                    exc.details,
+                ) from exc
+        if isinstance(resolved_llm, dict) and resolved_llm != stored_llm:
+            new_wrapper = {"requested": requested_llm, "endpoint": resolved_llm}
+            conn.execute(
+                "UPDATE jobs SET llm = %s, updated_at = %s WHERE job_id = %s",
+                (Json(new_wrapper), utcnow(), job_id),
+            )
     job = _public(row)
     if resolved is not None:
         # Authenticated node handoff: the only place endpoint credentials ride.
         job["resolved_recipe"] = resolved
+    if isinstance(resolved_llm, dict):
+        # Authenticated node handoff: full config including api_key.
+        job["llm_endpoint"] = resolved_llm
     return {
         "job": job,
         "claim_token": token,

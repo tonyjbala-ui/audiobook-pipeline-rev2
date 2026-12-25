@@ -14,6 +14,7 @@ import cli.flows as flows
 from cli._flows import config, install, uninstall, units, update
 from cli.flows import _coordinator_unit, _node_unit, probe_llm_endpoint
 from cli.hosts import MemoryHost, linux_paths
+from cli.state import parse_env
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -61,7 +62,7 @@ def test_implementation_lives_outside_the_facade():
     assert flows.render_node_env is config.render_node_env
 
 
-def test_probe_seam_stays_patchable_through_the_facade(monkeypatch):
+def test_node_install_does_not_probe_or_write_llm(monkeypatch):
     seen = []
     monkeypatch.setattr(flows, "probe_llm_endpoint", lambda url, timeout=2.0: seen.append(url) or True)
     host = MemoryHost(os_name="linux", distro="ubuntu", ips=["10.0.0.5"])
@@ -73,11 +74,11 @@ def test_probe_seam_stays_patchable_through_the_facade(monkeypatch):
         "operator_api_key": "operator-secret",
         "queues": ["prep"],
         "redis": {"host": "10.0.0.5", "port": 6379},
-        "llm": {"base_url": "http://127.0.0.1:8081/v1"},
     }
     result = flows.install_node(host, state, None, [])
     assert result["code"] == flows.EXIT_OK
-    assert seen == ["http://127.0.0.1:8081/v1"]
+    assert seen == []
+    assert not any(key.startswith("LLM_") for key in parse_env(host.read(linux_paths()["node_env"])))
 
 
 def test_git_and_run_seams_reach_the_split_update(monkeypatch, tmp_path):

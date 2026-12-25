@@ -1,11 +1,15 @@
-"""Supervisor LLM config stays YAML-first with env fallback; empty model is valid."""
+"""#327: supervisor config ignores endpoint-only LLM settings."""
+
+from __future__ import annotations
+
+from pathlib import Path
 
 import yaml
 
 from supervisor.config import load_settings
 
 
-def _write_config(tmp_path, model_value):
+def _write_config(tmp_path: Path, model_value):
     path = tmp_path / "supervisor.yaml"
     path.write_text(
         yaml.safe_dump(
@@ -20,18 +24,8 @@ def _write_config(tmp_path, model_value):
     return path
 
 
-def test_empty_yaml_model_is_valid_without_env(tmp_path, monkeypatch):
-    monkeypatch.delenv("LLM_MODEL", raising=False)
-    settings = load_settings(_write_config(tmp_path, ""))
-    assert settings.llm_model == ""
-    assert settings.llm_base_url == "http://llm:8080/v1"
-
-
-def test_env_fills_blank_yaml_model(tmp_path, monkeypatch):
+def test_legacy_llm_block_is_ignored(tmp_path, monkeypatch):
     monkeypatch.setenv("LLM_MODEL", "env-model")
-    assert load_settings(_write_config(tmp_path, "")).llm_model == "env-model"
-
-
-def test_yaml_model_still_wins_over_env(tmp_path, monkeypatch):
-    monkeypatch.setenv("LLM_MODEL", "env-model")
-    assert load_settings(_write_config(tmp_path, "yaml-model")).llm_model == "yaml-model"
+    settings = load_settings(_write_config(tmp_path, "yaml-model"))
+    assert not hasattr(settings, "llm_model")
+    assert not hasattr(settings, "llm_base_url")

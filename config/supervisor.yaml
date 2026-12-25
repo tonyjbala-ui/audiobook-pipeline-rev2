@@ -16,26 +16,11 @@ redis:
   password: "${REDIS_PASSWORD}"
   db: 0
 
-# OpenAI-compatible LLM interface (prep analysis + TTS recipe annotation).
-# Edit these values on the node. audiobookctl can also seed them from the
-# install state file `llm:` block into this file under /opt/audiobook/config/.
-# The supervisor injects them into worker/recipe containers as LLM_*.
-llm:
-  # Base URL of the chat-completions API (with or without trailing /v1).
-  base_url: "http://127.0.0.1:8080/v1"
-  # Bearer token when the endpoint requires one. Leave empty for open local servers.
-  api_key: ""
-  # Model id the endpoint expects (local name or provider model string).
-  model: "local-model"
-  timeout_seconds: 120
-  # Parallel annotation seats advertised on worker register. 0 = unset.
-  slots: 4
-  # Total wall clock for one chat call, retries included (busy endpoints).
-  retry_budget_seconds: 600
-
 # TTS endpoints belong to the coordinator (#303): announce them on the
 # coordinator API and resolve recipes/voices from GET /api/v1/recipes. Nodes
-# hold no endpoint or recipe-image config.
+# hold no endpoint or recipe-image config. LLM endpoints are also
+# coordinator-owned (#327): register them on the coordinator API and the full
+# resolved config arrives on each job claim; nodes hold no LLM credentials.
 
 docker:
   socket: "/var/run/docker.sock"

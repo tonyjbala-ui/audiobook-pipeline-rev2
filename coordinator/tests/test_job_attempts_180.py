@@ -25,7 +25,7 @@ from test_job_claims import (
     _valid_package_url,
 )
 
-pytestmark = pytest.mark.usefixtures("clean_db")
+pytestmark = pytest.mark.usefixtures("clean_db", "seed_llm_endpoint")
 
 
 def _start_convert(app, s, token=None):

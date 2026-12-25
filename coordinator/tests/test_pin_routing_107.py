@@ -20,7 +20,7 @@ from coordinator.auth import (
 from coordinator.errors import ApiError
 from coordinator.services.rules import hash_key
 
-pytestmark = pytest.mark.usefixtures("clean_db")
+pytestmark = pytest.mark.usefixtures("clean_db", "seed_llm_endpoint")
 
 OP = {"Authorization": "Bearer operator-secret"}
 AGENT = {"Authorization": "Bearer agent-secret"}

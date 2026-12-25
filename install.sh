@@ -9,7 +9,7 @@
 #   sudo sh install.sh coordinator [--advertise 10.0.0.5]
 #   sudo sh install.sh node --coordinator-url http://10.0.0.5:8000/api/v1 \
 #        --operator-api-key <key> --node-id gpu-study \
-#        --redis-password <password> --llm-url http://10.0.0.5:8080/v1
+#        --redis-password <password>
 #
 # The state file stays the source of truth for reconfiguration: after install,
 # edit /etc/audiobook/<role>.yaml and rerun this script (or the CLI directly).
@@ -48,9 +48,9 @@ common flags:
 standalone flags:
   --node-id <id>       local node id (default: local)
   --queues <list>      comma list (default: prep,convert with a GPU, else prep)
-  --llm-url <url>      OpenAI-compatible endpoint, required
-  --llm-api-key <key>  optional key for the LLM endpoint
-  --llm-slots <n>      advertised seat count (default: 4)
+  --llm-url <url>      deprecated/ignored; register LLM endpoints on the coordinator
+  --llm-api-key <key>  deprecated/ignored
+  --llm-slots <n>      deprecated/ignored
 
 coordinator flags:
   --advertise <ip>    private IP nodes use to reach this host
@@ -69,15 +69,16 @@ node flags:
   --queues <list>          default: prep
   --redis-host <ip>        default: host part of --coordinator-url
   --redis-password <pw>    required
-  --llm-url <url>           OpenAI-compatible endpoint, required
-  --llm-api-key <key>       optional
-  --llm-slots <n>           advertised seat count (default: 8)
+  --llm-url <url>           deprecated/ignored; register LLM endpoints on the coordinator
+  --llm-api-key <key>       deprecated/ignored
+  --llm-slots <n>           deprecated/ignored
 
 GPU flags (standalone and node only):
   --gpu-images             build the heavy GPU recipe images (default: skip)
 
 TTS endpoints are announced to the coordinator API (POST /api/v1/tts-endpoints);
-nodes hold no endpoint or voice config (#303).
+LLM endpoints are registered on the coordinator API (POST /api/v1/llm-endpoints).
+Nodes hold no endpoint, voice, or LLM credential config (#303, #327).
 EOF
 }
 
@@ -174,7 +175,6 @@ has_gpu() {
 
 case "$ROLE" in
   standalone)
-    [ -n "$LLM_URL" ] || die "--llm-url is required (install fails without an LLM endpoint)"
     : "${NODE_ID:=local}"
     if [ -z "$QUEUES" ]; then
       if has_gpu; then QUEUES="prep,convert"; else QUEUES="prep"; fi
@@ -192,7 +192,6 @@ case "$ROLE" in
     [ -n "$OPERATOR_API_KEY" ] || die "--operator-api-key is required"
     [ -n "$NODE_ID" ] || die "--node-id is required"
     [ -n "$REDIS_PASSWORD" ] || die "--redis-password is required"
-    [ -n "$LLM_URL" ] || die "--llm-url is required (install fails without an LLM endpoint)"
     if [ -z "$REDIS_HOST" ]; then
       REDIS_HOST="${COORDINATOR_URL#*://}"
       REDIS_HOST="${REDIS_HOST%%[:/]*}"
@@ -231,12 +230,6 @@ s3_endpoint: "$(yq "$S3_ENDPOINT")"
 s3_access_key: "$(yq "$S3_ACCESS_KEY")"
 s3_secret_key: "$(yq "$S3_SECRET_KEY")"
 operator_api_key: ""
-llm:
-  base_url: "$(yq "$LLM_URL")"
-  api_key: "$(yq "$LLM_API_KEY")"
-  model: ""
-  timeout_seconds: 120
-  slots: $LLM_SLOTS
 queues: [$(yq "$QUEUES")]
 gpu_images: $GPU_IMAGES_YAML
 working_hours:
@@ -286,12 +279,6 @@ redis:
   host: "$(yq "$REDIS_HOST")"
   port: 6379
   password: "$(yq "$REDIS_PASSWORD")"
-llm:
-  base_url: "$(yq "$LLM_URL")"
-  api_key: "$(yq "$LLM_API_KEY")"
-  model: ""
-  timeout_seconds: 120
-  slots: $LLM_SLOTS
 EOF
       ;;
   esac
@@ -419,10 +406,13 @@ Installed. Next steps:
 
   Firewall Redis so only this host and node addresses can reach port 6379.
 
+  Register the fleet LLM endpoint on the coordinator API:
+    POST /api/v1/llm-endpoints  (base_url, optional api_key/model/reasoning_effort)
+
   Add worker machines with:
     sudo sh install.sh node --coordinator-url http://$(yq "$ADVERTISE"):8000/api/v1 \\
       --operator-api-key <API_KEY_OPERATOR> --node-id <id> \\
-      --redis-password <REDIS_PASSWORD> --llm-url <llm endpoint>
+      --redis-password <REDIS_PASSWORD>
 EOF
 elif [ "$ROLE" = standalone ]; then
   cat <<EOF

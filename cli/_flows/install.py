@@ -20,13 +20,11 @@ from cli._flows.config import (
     WORKING_HOURS_OFF,
     _check_linux_coordinator,
     _distro_unsupported,
-    _existing_llm_block,
     _guard_urls,
     coordinator_packages,
     node_packages,
     render_coordinator_env,
     render_node_env,
-    resolve_llm_config,
 )
 from cli._flows.units import (
     _coordinator_unit,
@@ -107,13 +105,8 @@ def install_node(host, state: dict, api, messages: list[str], force: bool = Fals
             messages.append("coordinator_id does not match. Refusing to register.")
             return {"code": EXIT_PRECONDITION, "changed": False}
     paths = windows_paths() if windows else linux_paths()
-    try:
-        llm = resolve_llm_config(state, _existing_llm_block(host, paths["node_prefix"]))
-    except PolicyError as exc:
-        messages.append(str(exc))
-        return {"code": EXIT_PRECONDITION, "changed": False}
     env_path = paths["node_env"]
-    text = dump_env(render_node_env(state, llm))
+    text = dump_env(render_node_env(state))
     unit_name = paths.get("node_task") if windows else paths["node_unit"]
     # #319: an unchanged node.env can still hide a supervisor.yaml rendered
     # before state's working_hours reached it (an install from before the
@@ -133,10 +126,6 @@ def install_node(host, state: dict, api, messages: list[str], force: bool = Fals
         return {"code": EXIT_OK, "changed": False}
     if same and force:
         messages.append("node unchanged (forced redeploy)")
-    if not _facade().probe_llm_endpoint(llm["base_url"]):
-        messages.append(
-            f"warning: LLM endpoint {llm['base_url']} is unreachable; install continues"
-        )
     host.install_packages(packages)
     host.write(env_path, text)
     host.write(paths["node_prefix"] + "/REVISION", _deployed_revision())
@@ -181,13 +170,6 @@ def apply_node(host, state: dict, api, messages: list[str], force: bool = False)
 
 
 def install_standalone(host, state: dict, api, messages: list[str], force: bool = False) -> dict:
-    # Fail fast before the coordinator half is touched: same resolution the
-    # node step uses, so a rerun can never disagree with it.
-    try:
-        resolve_llm_config(state, _existing_llm_block(host, linux_paths()["node_prefix"]))
-    except PolicyError as exc:
-        messages.append(str(exc))
-        return {"code": EXIT_PRECONDITION, "changed": False}
     coordinator_state = dict(state)
     coordinator_state.setdefault("api_url", "http://127.0.0.1:8000/api/v1")
     coordinator_state.setdefault("redis_bind", "127.0.0.1")
@@ -216,7 +198,6 @@ def install_standalone(host, state: dict, api, messages: list[str], force: bool 
             "password": env["REDIS_PASSWORD"],
         },
         "probe_image": state.get("probe_image") or "audiobook-probe:dev",
-        "llm": state.get("llm") if isinstance(state.get("llm"), dict) else {},
         # GPU-less API path: the local node must see the same image-build
         # declarations as a separately invited node.
         "gpu_images": bool(state.get("gpu_images")),

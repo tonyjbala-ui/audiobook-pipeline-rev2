@@ -81,6 +81,10 @@ class JobSubmitIn(BaseModel):
         default=False,
         description="#315 per-job debug mode: persist structured logs and intermediate working files/checkpoints under the job's debug prefix on success and failure",
     )
+    llm_endpoint: str | None = Field(
+        default=None,
+        description="#327 optional endpoint_id override; defaults to the coordinator's active/default LLM endpoint (also accepted as metadata.llm_endpoint)",
+    )
 
 
 class JobProgressIn(BaseModel):
@@ -177,6 +181,78 @@ class TTSEndpointListOut(BaseModel):
 
 
 class TTSEndpointRemovedOut(BaseModel):
+    endpoint_id: str
+    removed: bool
+
+
+class LLMEndpointIn(BaseModel):
+    endpoint_id: str | None = Field(
+        default=None,
+        description="Stable endpoint id; generated when omitted",
+    )
+    base_url: str = Field(
+        description="OpenAI-compatible chat-completions API base URL (with or without trailing /v1)",
+    )
+    api_key: str = Field(default="", description="Bearer token for the endpoint")
+    model: str | None = Field(
+        default=None,
+        description="Optional model id sent in chat completion requests; discovered when omitted",
+    )
+    reasoning_effort: str | None = Field(
+        default=None,
+        description="Optional reasoning effort (for example low, medium, high) sent on chat completions",
+    )
+    timeout_seconds: int = Field(default=120, ge=1)
+    slots: int = Field(default=0, ge=0, description="Parallel annotation seats advertised for this endpoint")
+    retry_budget_seconds: int = Field(default=600, ge=0)
+    is_default: bool | None = Field(
+        default=None,
+        description="Make this the active/default LLM endpoint; the first registered endpoint is default",
+    )
+    default: bool | None = Field(
+        default=None,
+        description="Alias for is_default",
+    )
+    active: bool | None = Field(default=None, description="Alias for is_default")
+
+
+class LLMEndpointPatchIn(BaseModel):
+    base_url: str | None = None
+    api_key: str | None = None
+    model: str | None = None
+    reasoning_effort: str | None = None
+    timeout_seconds: int | None = Field(default=None, ge=1)
+    slots: int | None = Field(default=None, ge=0)
+    retry_budget_seconds: int | None = Field(default=None, ge=0)
+    is_default: bool | None = None
+    default: bool | None = None
+    active: bool | None = None
+
+
+class LLMEndpointOut(BaseModel):
+    endpoint_id: str
+    base_url: str
+    model: str
+    reasoning_effort: str
+    timeout_seconds: int
+    slots: int
+    retry_budget_seconds: int
+    is_default: bool
+    default: bool
+    active: bool
+    available: bool
+    status: str
+    last_error: str
+    last_checked_at: str | None
+    has_api_key: bool
+
+
+class LLMEndpointListOut(BaseModel):
+    endpoints: list[LLMEndpointOut]
+    total: int
+
+
+class LLMEndpointRemovedOut(BaseModel):
     endpoint_id: str
     removed: bool
 

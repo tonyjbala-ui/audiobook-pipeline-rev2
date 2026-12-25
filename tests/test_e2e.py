@@ -8,6 +8,8 @@ shortcut on the worker side.
 
 import hashlib
 import io
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 import pathlib
@@ -97,6 +99,61 @@ def _make_pdf() -> bytes:
     return buf.getvalue()
 
 
+_E2E_ANALYSIS = {
+    "subject_summary": "A short test book.",
+    "author_tone": "Measured.",
+    "narration_style_recommendations": [
+        {"style": "neutral", "reason": "Neutral delivery", "confidence": "high"},
+        {"style": "noir-mystery", "reason": "Mystery tone", "confidence": "medium"},
+        {"style": "childrens-story", "reason": "Simple prose", "confidence": "medium"},
+    ],
+    "suggested_voice_recipes": [],
+}
+
+
+class _FakeLLMHandler(BaseHTTPRequestHandler):
+    requests: list[dict] = []
+
+    def _send(self, status: int, payload: dict):
+        raw = json.dumps(payload).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_GET(self):
+        if self.path.endswith("/v1/models"):
+            self._send(200, {"data": [{"id": "e2e-model"}]})
+        else:
+            self._send(404, {"error": "not found"})
+
+    def do_POST(self):
+        length = int(self.headers.get("content-length") or 0)
+        body = json.loads(self.rfile.read(length) or b"{}")
+        type(self).requests.append(body)
+        content = json.dumps(_E2E_ANALYSIS)
+        self._send(200, {"choices": [{"message": {"content": content}}]})
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture(scope="module")
+def fake_llm():
+    _FakeLLMHandler.requests = []
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _FakeLLMHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{server.server_port}/v1"
+    try:
+        yield url, _FakeLLMHandler.requests
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
 @pytest.fixture(scope="module")
 def e2e_app():
     import psycopg
@@ -140,17 +197,41 @@ def e2e_app():
         shutil.rmtree(storage_dir, ignore_errors=True)
 
 
+def _seed_llm_endpoint(e2e_app, base_url: str) -> None:
+    with e2e_app.app.state.pool.connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO llm_endpoints (
+                endpoint_id, base_url, api_key, model, reasoning_effort,
+                timeout_seconds, slots, retry_budget_seconds, is_default,
+                available, status, last_error, last_checked_at, extra
+            ) VALUES (
+                'e2e-llm', %s, 'e2e-secret', 'e2e-model', 'low',
+                120, 2, 600, true, true, 'available', '', now(), '{}'::jsonb
+            )
+            """,
+            (base_url,),
+        )
+        conn.commit()
+    e2e_app.app.state.llm_endpoints.reload()
+
+
 @pytest.fixture
-def clean_e2e(e2e_app):
+def clean_e2e(e2e_app, fake_llm):
     pool = e2e_app.app.state.pool
     redis_client = e2e_app.app.state.redis
     with pool.connection() as conn:
-        conn.execute("TRUNCATE jobs, nodes, workers, probes CASCADE")
+        conn.execute("TRUNCATE jobs, nodes, workers, probes, llm_endpoints CASCADE")
         conn.commit()
     redis_client.flushdb()
     endpoints = getattr(e2e_app.app.state, "tts_endpoints", None)
     if endpoints is not None:
         endpoints.clear()
+    llm_endpoints = getattr(e2e_app.app.state, "llm_endpoints", None)
+    if llm_endpoints is not None:
+        llm_endpoints.clear()
+    base_url, _requests = fake_llm
+    _seed_llm_endpoint(e2e_app, base_url)
     yield
 
 

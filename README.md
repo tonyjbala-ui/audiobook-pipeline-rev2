@@ -52,7 +52,7 @@ Components: coordinator (FastAPI), Redis (queue), Postgres (state), supervisor (
 
 ```bash
 # one machine, coordinator plus one local node
-curl -fsSL https://raw.githubusercontent.com/TyTech99/audiobook-pipeline-rev2/main/install.sh | sudo sh -s standalone --llm-url http://127.0.0.1:8080/v1
+curl -fsSL https://raw.githubusercontent.com/TyTech99/audiobook-pipeline-rev2/main/install.sh | sudo sh -s standalone
 
 # coordinator host; other machines join as nodes
 curl -fsSL https://raw.githubusercontent.com/TyTech99/audiobook-pipeline-rev2/main/install.sh | sudo sh -s coordinator
@@ -61,7 +61,7 @@ curl -fsSL https://raw.githubusercontent.com/TyTech99/audiobook-pipeline-rev2/ma
 curl -fsSL https://raw.githubusercontent.com/TyTech99/audiobook-pipeline-rev2/main/install.sh | sudo sh -s node \
   --coordinator-url http://10.0.0.5:8000/api/v1 \
   --operator-api-key <API_KEY_OPERATOR> --node-id <id> \
-  --redis-password <REDIS_PASSWORD> --llm-url http://10.0.0.5:8080/v1
+  --redis-password <REDIS_PASSWORD>
 ```
 
 The script creates a small venv at `/opt/audiobook/venv` for the installer's own two Python dependencies; the pipeline itself runs in Docker containers and never uses it. Reconfigure by editing `/etc/audiobook/<role>.yaml` and rerunning the script. A rerun with an unchanged state is a no-op, same as the CLI.
@@ -131,23 +131,27 @@ Both commands sync into the layout the build actually reads (the coordinator and
 
 Lives in `/etc/audiobook/coordinator.env` as `API_KEY_OPERATOR`. Generated at install when the state file leaves `operator_api_key` empty. Use it as `Authorization: Bearer $API_KEY_OPERATOR` on job and node management endpoints.
 
-### LLM
+### LLM endpoints
 
-The `llm:` block in `config/supervisor.yaml` is the single source of truth (#97). The supervisor reads it and injects `LLM_*` env vars into worker and recipe containers; the worker YAML files carry no `llm:` block.
+The coordinator is the single authoritative owner of LLM endpoint configuration (#327). Register one OpenAI-compatible chat-completions endpoint on the coordinator API; every worker receives the full resolved config (including any API key) in its authenticated job claim response. Nodes hold no LLM credentials, and `install.sh node` needs no `--llm-url`.
 
-```yaml
-llm:
-  base_url: "http://127.0.0.1:8080/v1"
-  api_key: ""
-  model: "local-model"
-  timeout_seconds: 120
-  slots: 4
-  # Total wall clock for one chat call, retries included. A shared/busy
-  # endpoint is retried within this budget; 600s covers several 120s slots.
-  retry_budget_seconds: 600
+```bash
+curl -s -X POST http://127.0.0.1:8000/api/v1/llm-endpoints \
+  -H "Authorization: Bearer $API_KEY_OPERATOR" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "endpoint_id": "local-llm",
+    "base_url": "http://127.0.0.1:8080/v1",
+    "api_key": "",
+    "model": "local-model",
+    "reasoning_effort": "low",
+    "timeout_seconds": 120,
+    "slots": 4,
+    "retry_budget_seconds": 600
+  }'
 ```
 
-The endpoint must speak OpenAI-compatible chat completions. At install, an optional `llm:` block in the state file seeds these YAML files. After install, edit the YAML files directly.
+The endpoint must speak OpenAI-compatible chat completions and `GET /v1/models` for health probes. Register, list (redacted), update, refresh, and remove endpoints under `POST/GET/PATCH/DELETE /api/v1/llm-endpoints`; a job may select a non-default endpoint with `llm_endpoint` (or `metadata.llm_endpoint`). Swapping or updating the active endpoint takes effect on the next claimed job without re-installing any worker node. Public job reads never include `api_key`. See [docs/reference/coordinator-api.md](docs/reference/coordinator-api.md).
 
 ### Storage root
 

@@ -38,23 +38,21 @@ def state_yaml(proc: subprocess.CompletedProcess) -> dict:
 
 
 def test_standalone_defaults() -> None:
-    proc = dry_run(["standalone", "--llm-url", "http://127.0.0.1:8080/v1"])
+    proc = dry_run(["standalone"])
     assert proc.returncode == 0, proc.stderr
     state = state_yaml(proc)
     assert state["role"] == "standalone"
     assert state["node_id"] == "local"
     assert state["api_url"] == "http://127.0.0.1:8000/api/v1"
     assert state["redis_bind"] == "127.0.0.1"
-    assert state["llm"]["base_url"] == "http://127.0.0.1:8080/v1"
-    assert state["llm"]["slots"] == 4
+    assert "llm" not in state
     assert state["queues"] == ["prep"]  # test hosts have no GPU
 
 
-def test_standalone_requires_llm_url() -> None:
+def test_standalone_does_not_require_llm_url() -> None:
     proc = dry_run(["standalone"])
-    assert proc.returncode != 0
-    assert "--llm-url is required" in proc.stderr
-    assert "File a GitHub issue" in proc.stderr
+    assert proc.returncode == 0, proc.stderr
+    assert "llm" not in state_yaml(proc)
 
 
 def test_coordinator_advertise_shapes_urls() -> None:
@@ -80,8 +78,6 @@ def test_node_state_from_flags() -> None:
             "gpu-1",
             "--redis-password",
             "pw",
-            "--llm-url",
-            "http://10.0.0.5:8080/v1",
             "--queues",
             "prep,convert",
         ]
@@ -94,7 +90,7 @@ def test_node_state_from_flags() -> None:
     # Redis host is derived from the coordinator URL when not given.
     assert state["redis"] == {"host": "10.0.0.5", "port": 6379, "password": "pw"}
     assert state["queues"] == ["prep", "convert"]
-    assert state["llm"]["slots"] == 8
+    assert "llm" not in state
     # The invite has not run in a dry run; the one-time fields are empty.
     assert state["node_api_key"] == ""
     assert state["coordinator_id"] == ""
@@ -122,8 +118,6 @@ def test_special_characters_survive_yaml_quoting() -> None:
             'we"ird',
             "--redis-password",
             password,
-            "--llm-url",
-            "http://10.0.0.5:8080/v1",
         ]
     )
     assert proc.returncode == 0, proc.stderr
@@ -171,8 +165,6 @@ def test_s3_flags_rejected_for_node() -> None:
             "n1",
             "--redis-password",
             "pw",
-            "--llm-url",
-            "http://10.0.0.5:8080/v1",
             "--s3-endpoint",
             "http://x:9000",
             "--s3-access-key",
@@ -198,13 +190,13 @@ def test_no_role_rejected() -> None:
 
 
 def test_gpu_images_off_by_default() -> None:
-    proc = dry_run(["standalone", "--llm-url", "http://127.0.0.1:8080/v1"])
+    proc = dry_run(["standalone"])
     assert proc.returncode == 0, proc.stderr
     assert state_yaml(proc)["gpu_images"] is False
 
 
 def test_gpu_images_opt_in() -> None:
-    proc = dry_run(["standalone", "--llm-url", "http://127.0.0.1:8080/v1", "--gpu-images"])
+    proc = dry_run(["standalone", "--gpu-images"])
     assert proc.returncode == 0, proc.stderr
     assert state_yaml(proc)["gpu_images"] is True
 
@@ -213,7 +205,6 @@ def test_tts_api_install_flags_are_removed() -> None:
     proc = dry_run(
         [
             "standalone",
-            "--llm-url", "http://127.0.0.1:8080/v1",
             "--tts-api-url", "http://tts.example:9000/v1",
         ]
     )
@@ -222,7 +213,7 @@ def test_tts_api_install_flags_are_removed() -> None:
 
 
 def test_standalone_without_gpu_queues_prep_only_and_has_no_tts_api_block() -> None:
-    proc = dry_run(["standalone", "--llm-url", "http://127.0.0.1:8080/v1"])
+    proc = dry_run(["standalone"])
     assert proc.returncode == 0, proc.stderr
     state = state_yaml(proc)
     assert state["queues"] == ["prep"]
@@ -233,7 +224,6 @@ def test_gpu_less_convert_queues_are_allowed_in_state() -> None:
     proc = dry_run(
         [
             "standalone",
-            "--llm-url", "http://127.0.0.1:8080/v1",
             "--queues", "prep,convert",
         ]
     )

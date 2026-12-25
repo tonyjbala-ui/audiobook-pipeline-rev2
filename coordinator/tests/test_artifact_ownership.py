@@ -6,7 +6,7 @@ import pytest
 
 from coordinator.auth import hash_key
 
-pytestmark = pytest.mark.usefixtures("clean_db")
+pytestmark = pytest.mark.usefixtures("clean_db", "seed_llm_endpoint")
 
 OP = {"Authorization": "Bearer operator-secret"}
 AGENT = {"Authorization": "Bearer agent-secret"}

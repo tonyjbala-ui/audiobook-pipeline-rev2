@@ -20,6 +20,28 @@ CREATE TABLE IF NOT EXISTS nodes (
     updated_at timestamptz NOT NULL DEFAULT now()
 );
 
+-- #327: coordinator-authoritative LLM endpoints. Persisted so registrations
+-- survive a coordinator restart; the full config (including api_key) is only
+-- handed to an authenticated worker on job claim, never on public reads.
+CREATE TABLE IF NOT EXISTS llm_endpoints (
+    endpoint_id text PRIMARY KEY,
+    base_url text NOT NULL,
+    api_key text NOT NULL DEFAULT '',
+    model text NOT NULL DEFAULT '',
+    reasoning_effort text NOT NULL DEFAULT '',
+    timeout_seconds integer NOT NULL DEFAULT 120,
+    slots integer NOT NULL DEFAULT 0,
+    retry_budget_seconds integer NOT NULL DEFAULT 600,
+    is_default boolean NOT NULL DEFAULT false,
+    available boolean NOT NULL DEFAULT false,
+    status text NOT NULL DEFAULT 'pending',
+    last_error text NOT NULL DEFAULT '',
+    last_checked_at timestamptz,
+    extra jsonb NOT NULL DEFAULT '{}'::jsonb,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+
 CREATE INDEX IF NOT EXISTS nodes_key_hash_idx ON nodes (key_hash);
 CREATE INDEX IF NOT EXISTS nodes_previous_key_hash_idx ON nodes (previous_key_hash);
 
@@ -60,6 +82,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     package_url text,
     output_url text,
     metadata jsonb,
+    llm jsonb,
     prep jsonb,
     convert jsonb,
     progress jsonb,
@@ -90,6 +113,7 @@ ALTER TABLE jobs ADD COLUMN IF NOT EXISTS owner text;
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS target_worker text;
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS bypass_constraints jsonb;
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS debug boolean NOT NULL DEFAULT false;
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS llm jsonb;
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS debug_prefix text;
 ALTER TABLE nodes ADD COLUMN IF NOT EXISTS mode text NOT NULL DEFAULT 'production';
 

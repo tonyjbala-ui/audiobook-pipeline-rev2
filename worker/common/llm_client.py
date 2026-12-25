@@ -40,6 +40,7 @@ class LLMSettings:
     base_url: str
     api_key: str = ""
     model: str = ""
+    reasoning_effort: str = ""
     timeout_seconds: float = 120.0
     slots: int = 0
     # Overall wall clock allowed for one chat call, retries included.
@@ -112,6 +113,12 @@ def llm_settings_from_mapping(settings: dict | None, environ: dict | None = None
         nested.get("model"),
     )
     model = "" if model == _EXPLICIT_EMPTY else model
+    reasoning_effort = first(
+        data.get("llm_reasoning_effort"),
+        env_value("LLM_REASONING_EFFORT"),
+        nested.get("reasoning_effort"),
+    )
+    reasoning_effort = "" if reasoning_effort == _EXPLICIT_EMPTY else reasoning_effort
     timeout_raw = first(
         data.get("llm_timeout_seconds"),
         env.get("LLM_TIMEOUT_SECONDS"),
@@ -146,10 +153,61 @@ def llm_settings_from_mapping(settings: dict | None, environ: dict | None = None
         base_url=base_url.strip(),
         api_key=api_key.strip(),
         model=model.strip(),
+        reasoning_effort=reasoning_effort.strip(),
         timeout_seconds=timeout,
         slots=slots,
         retry_budget_seconds=retry_budget,
     )
+
+
+def llm_settings_from_endpoint(endpoint: dict | None) -> LLMSettings:
+    """Build settings from the coordinator-supplied claim snapshot (#327).
+
+    The coordinator is authoritative: no process env or stale local YAML may
+    override the endpoint, key, model, or reasoning effort it handed over.
+    """
+    data = endpoint if isinstance(endpoint, dict) else {}
+
+    def _float(key: str, default: float) -> float:
+        try:
+            value = data.get(key)
+            return float(default if value is None or value == "" else value)
+        except (TypeError, ValueError):
+            return default
+
+    def _int(key: str, default: int) -> int:
+        try:
+            value = data.get(key)
+            return int(default if value is None or value == "" else value)
+        except (TypeError, ValueError):
+            return default
+
+    return LLMSettings(
+        base_url=str(data.get("base_url") or "").strip(),
+        api_key=str(data.get("api_key") or "").strip(),
+        model=str(data.get("model") or "").strip(),
+        reasoning_effort=str(data.get("reasoning_effort") or "").strip(),
+        timeout_seconds=_float("timeout_seconds", 120.0),
+        slots=_int("slots", 0),
+        retry_budget_seconds=_float("retry_budget_seconds", 600.0),
+    )
+
+
+def llm_settings_from_job(
+    job: dict | None,
+    fallback_settings: dict | None = None,
+    environ: dict | None = None,
+) -> LLMSettings:
+    """Resolve LLM settings from a claimed job's coordinator config (#327).
+
+    Falls back to the legacy local/env mapping only when the job carries no
+    coordinator-resolved endpoint (older coordinator or direct unit tests).
+    """
+    job = job if isinstance(job, dict) else {}
+    endpoint = job.get("llm_endpoint")
+    if isinstance(endpoint, dict) and str(endpoint.get("base_url") or "").strip():
+        return llm_settings_from_endpoint(endpoint)
+    return llm_settings_from_mapping(fallback_settings or {}, environ)
 
 
 def llm_env(settings: LLMSettings) -> dict[str, str]:
@@ -158,6 +216,7 @@ def llm_env(settings: LLMSettings) -> dict[str, str]:
         "LLM_BASE_URL": settings.base_url,
         "LLM_API_KEY": settings.api_key,
         "LLM_MODEL": settings.model,
+        "LLM_REASONING_EFFORT": settings.reasoning_effort,
         "LLM_TIMEOUT_SECONDS": str(int(settings.timeout_seconds)),
         "LLM_SLOTS": str(settings.slots),
         "LLM_RETRY_BUDGET_SECONDS": str(int(settings.retry_budget_seconds)),
@@ -292,6 +351,8 @@ class LLMClient:
         }
         if self.settings.model:
             body["model"] = self.settings.model
+        if self.settings.reasoning_effort:
+            body["reasoning_effort"] = self.settings.reasoning_effort
         if max_tokens:
             body["max_tokens"] = max_tokens
         if json_mode:

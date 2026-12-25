@@ -33,18 +33,7 @@ sudo awk -F= '/^(COORDINATOR_ID|API_KEY_OPERATOR|REDIS_PASSWORD)=/ {print}' /etc
 
 ### LLM
 
-The `llm:` block in `config/supervisor.yaml`, `config/worker-prep.yaml`, and `config/worker-tts.yaml`. The supervisor reads its own copy and injects `LLM_*` env vars into worker and recipe containers.
-
-```yaml
-llm:
-  base_url: "http://127.0.0.1:8080/v1"
-  api_key: ""
-  model: "local-model"
-  timeout_seconds: 120
-  slots: 4
-```
-
-The endpoint must speak OpenAI-compatible chat completions. At install, an optional `llm:` block in the state file seeds these YAML files under the node prefix. After install, edit the YAML files directly.
+LLM endpoints are coordinator-owned (#327): register them with `POST /api/v1/llm-endpoints` on the coordinator (fields `base_url`, optional `api_key`, `model`, `reasoning_effort`, `timeout_seconds`, `slots`, `retry_budget_seconds`). The coordinator probes `GET /v1/models`, persists the registry in PostgreSQL, and hands the full resolved endpoint to the claiming worker on each job claim. Nodes and `config/supervisor.yaml` hold no LLM credentials or `llm:` block.
 
 ### Storage
 
@@ -169,7 +158,6 @@ sudo cp deploy/examples/node.example.yaml /etc/audiobook/node.yaml
    - `operator_api_key` to `API_KEY_OPERATOR`, so a later uninstall can drain the node
    - `redis.host` to the coordinator's private IP
    - `redis.password` to `REDIS_PASSWORD`
-   - optional `llm:` block to seed `config/supervisor.yaml` and `config/worker-*.yaml`
    - optional `working_hours` block, seeded into `config/supervisor.yaml`
      (the file the supervisor reads); omitted or `enabled: false` installs
      no working-hours gate (#319)
@@ -249,7 +237,7 @@ What each command does:
    - `node update` restarts `audiobook-supervisor.service`; the unit's `ExecStartPre` rebuilds the supervisor, worker, and recipe images and recreates the supervisor container. Running worker containers self-replace on the next supervisor heartbeat once their image tag moves.
 4. Exits non-zero with a message on any failed build, failed recreate, or image mismatch.
 
-What update never touches: `config/*.yaml`, the env files, and the installed `docker-compose.dev.yml` are owned by `coordinator/node install` and `apply`. Operator edits there (LLM endpoints, working hours, the Redis bind rewrite) survive an update. Changing the compose file or unit definitions is an install/apply change, not an update.
+What update never touches: `config/*.yaml`, the env files, and the installed `docker-compose.dev.yaml` are owned by `coordinator/node install` and `apply`. Operator edits there (working hours, the Redis bind rewrite) survive an update; coordinator-owned LLM endpoints live in PostgreSQL and also survive updates and restarts. Changing the compose file or unit definitions is an install/apply change, not an update.
 
 The update commands refuse to run on Windows, without root, against a source that is not the repo checkout, or on a host where the role was never installed.
 

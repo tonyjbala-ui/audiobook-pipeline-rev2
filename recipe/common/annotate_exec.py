@@ -37,7 +37,7 @@ def load_llm_settings() -> dict[str, Any] | None:
     """
     base_url = os.environ.get("LLM_BASE_URL", "").strip()
     model = os.environ.get("LLM_MODEL", "").strip()
-    if not base_url or not model:
+    if not base_url:
         return None
     try:
         slots = int(os.environ.get("LLM_SLOTS", "2"))
@@ -47,6 +47,7 @@ def load_llm_settings() -> dict[str, Any] | None:
         "base_url": base_url,
         "api_key": os.environ.get("LLM_API_KEY", "").strip(),
         "model": model,
+        "reasoning_effort": os.environ.get("LLM_REASONING_EFFORT", "").strip(),
         "timeout": float(os.environ.get("LLM_TIMEOUT_SECONDS", "120")),
         "slots": max(1, slots),
     }
@@ -63,7 +64,6 @@ def _llm_chat(llm_settings: dict[str, Any], user_prompt: str) -> str:
     if llm_settings["api_key"]:
         headers["Authorization"] = f"Bearer {llm_settings['api_key']}"
     body = {
-        "model": llm_settings["model"],
         "temperature": 0.3,
         "messages": [
             {
@@ -76,6 +76,10 @@ def _llm_chat(llm_settings: dict[str, Any], user_prompt: str) -> str:
             {"role": "user", "content": user_prompt},
         ],
     }
+    if llm_settings.get("model"):
+        body["model"] = llm_settings["model"]
+    if llm_settings.get("reasoning_effort"):
+        body["reasoning_effort"] = llm_settings["reasoning_effort"]
     with httpx.Client(timeout=llm_settings["timeout"]) as client:
         resp = client.post(url, headers=headers, json=body)
         resp.raise_for_status()

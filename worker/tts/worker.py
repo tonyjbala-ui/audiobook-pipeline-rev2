@@ -15,7 +15,7 @@ import redis
 
 from worker.common.debug import JobDebugRecorder
 from worker.common.errors import NonRetryableError, failure_details
-from worker.common.llm_client import llm_env, llm_settings_from_mapping
+from worker.common.llm_client import llm_env, llm_settings_from_job, llm_settings_from_mapping
 from worker.common.settings import flatten_worker_settings
 from worker.common.storage import (
     _s3_key,
@@ -644,7 +644,7 @@ class TTSWorker:
                 "COVER_ART": "/input/cover.jpg",
                 "CHECKPOINT_DIR": "/checkpoint",
             }
-            env.update(llm_env(llm_settings_from_mapping(self.settings)))
+            env.update(llm_env(llm_settings_from_job(job, self.settings)))
             if isinstance(endpoint, dict):
                 env.update(
                     {

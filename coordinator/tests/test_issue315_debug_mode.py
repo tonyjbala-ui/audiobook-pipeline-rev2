@@ -12,7 +12,7 @@ from coordinator.config import Settings
 from coordinator.services import jobs as job_service
 from coordinator.services import storage as storage_service
 
-pytestmark = pytest.mark.usefixtures("clean_db")
+pytestmark = pytest.mark.usefixtures("clean_db", "seed_llm_endpoint")
 
 OP = {"Authorization": "Bearer operator-secret"}
 OPERATOR = Principal(name="operator", key_class="operator")

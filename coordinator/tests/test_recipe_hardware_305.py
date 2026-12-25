@@ -10,7 +10,7 @@ import pytest
 from coordinator.services.tts_endpoints import TTSEndpointRegistry
 from test_admission import insert_prep_job, write_package
 
-pytestmark = pytest.mark.usefixtures("clean_db")
+pytestmark = pytest.mark.usefixtures("clean_db", "seed_llm_endpoint")
 
 OP = {"Authorization": "Bearer operator-secret"}
 HOURS = {"enabled": False, "start": "00:00", "end": "23:59", "timezone": "UTC"}

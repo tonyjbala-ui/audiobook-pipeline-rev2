@@ -15,11 +15,8 @@ from cli._flows.base import (
     _write_node_build_files,
 )
 from cli._flows.config import (
-    _existing_llm_block,
     apply_endpoints_to_config_yaml,
-    apply_llm_to_config_yaml,
     apply_working_hours_to_config_yaml,
-    resolve_llm_config,
     working_hours_from_state,
 )
 
@@ -65,7 +62,6 @@ def _install_supervisor_files(host, prefix: str, state: dict | None = None) -> N
     _copy_tree(host, root / "worker", prefix + "/worker")
     # #126: worker images COPY package_contract (the prep worker imports it).
     _copy_tree(host, root / "package_contract", prefix + "/package_contract")
-    llm = resolve_llm_config(state, _existing_llm_block(host, prefix))
     coordinator_url = (state or {}).get("coordinator_url") or ""
     redis_cfg = (state or {}).get("redis") or {}
     if isinstance(redis_cfg, str):
@@ -84,12 +80,13 @@ def _install_supervisor_files(host, prefix: str, state: dict | None = None) -> N
     # not rendered (dispatch is gated by the coordinator's allowed_queues;
     # the rest are reported for follow-up), so working_hours is the only
     # block applied here.
+    # #327: LLM endpoints are coordinator-owned and delivered on job claim;
+    # neither supervisor.yaml nor node.env carries LLM credentials.
     host.write(
         prefix + "/config/supervisor.yaml",
-        apply_working_hours_to_config_yaml(apply_llm_to_config_yaml(supervisor_yaml, llm), state),
+        apply_working_hours_to_config_yaml(supervisor_yaml, state),
     )
-    # #97: workers inherit the LLM config from the supervisor via LLM_* env;
-    # the worker YAML copies carry no `llm:` block.
+    # Worker YAML copies carry no `llm:` block.
     host.write(prefix + "/config/worker-prep.yaml", prep_yaml)
     host.write(prefix + "/config/worker-tts.yaml", tts_yaml)
     _copy_tree(host, root / "recipe", prefix + "/recipe")

@@ -27,7 +27,7 @@ from package_contract import (
 )
 from worker.common.debug import JobDebugRecorder
 from worker.common.errors import NonRetryableError, failure_details
-from worker.common.llm_client import llm_settings_from_mapping
+from worker.common.llm_client import llm_settings_from_job, llm_settings_from_mapping
 from worker.common.settings import flatten_worker_settings, job_output_prefix
 from worker.common.storage import (
     _s3_key,
@@ -264,7 +264,9 @@ class PrepWorker:
         # Sharing self.http here cut Fable off at exactly 30s mid-generation
         # (#126 D8 UAT smoke); LLMClient builds a client honoring the setting
         # when no client is passed.
+        self._analyzer_override = analyzer
         self.analyzer = analyzer if analyzer is not None else analyzer_from_settings(settings)
+        self._default_analyzer = self.analyzer
         self._heartbeat_thread: threading.Thread | None = None
         self._heartbeat_stop = threading.Event()
         self._heartbeat_interval = int(settings.get("heartbeat_interval_seconds", 30))
@@ -280,6 +282,22 @@ class PrepWorker:
         self._stage_started: dict[str, float] = {}
         self._last_reported_stage: str | None = None
         self._debug_recorder: JobDebugRecorder | None = None
+
+    def _configure_analyzer(self, job: dict) -> None:
+        """Build this job's analyzer from the coordinator-supplied LLM config (#327).
+
+        A constructor-injected analyzer or one a caller assigned after init is
+        preserved as a test seam; the worker-owned analyzer is rebuilt per job.
+        """
+        if not hasattr(self, "_default_analyzer"):
+            self._default_analyzer = self.analyzer
+        if self.analyzer is not self._default_analyzer:
+            return
+        if self._analyzer_override is not None:
+            return
+        llm = llm_settings_from_job(job, self.settings)
+        self.analyzer = analyzer_from_settings(self.settings, llm=llm)
+        self._default_analyzer = self.analyzer
 
     def _frontmatter_llm_fallback(self, llm_client):
         """Ask-callback for the pre-TOC frontmatter fallback (#316), or
@@ -608,6 +626,7 @@ class PrepWorker:
         # #125 P5: /start and /progress carry the coordinator-issued claim
         # token obtained in claim_job.
         self._active_claim_token = job.get("_claim_token")
+        self._configure_analyzer(job)
         recorder = JobDebugRecorder(
             job,
             self.settings,

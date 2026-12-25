@@ -78,7 +78,6 @@ def node_state(**overrides):
         "working_hours": {"enabled": True, "start": "22:00", "end": "08:00", "timezone": "UTC"},
         "redis": {"host": "10.0.0.5", "port": 6379, "password": "redis-secret"},
         "probe_image": "audiobook-probe:dev",
-        "llm": {"base_url": "http://127.0.0.1:8081/v1"},
     }
     base.update(overrides)
     return base
@@ -597,13 +596,6 @@ def test_standalone_invites_a_local_node_and_checks_its_key():
         "node_id": "local",
         "queues": ["prep"],
         "probe_image": "audiobook-probe:dev",
-        "llm": {
-            "base_url": "http://127.0.0.1:8080/v1",
-            "api_key": "llm-key",
-            "model": "qwen-local",
-            "timeout_seconds": 90,
-            "slots": 4,
-        },
     })
     result = install_standalone(host, state, api, [])
     assert result["code"] == EXIT_OK
@@ -615,15 +607,9 @@ def test_standalone_invites_a_local_node_and_checks_its_key():
     assert node_env["REDIS_HOST"] == "127.0.0.1"
     assert node_env["API_KEY"] == "node-secret"
     assert node_env["API_KEY"] != coordinator_env["API_KEY_OPERATOR"]
-    assert node_env["LLM_BASE_URL"] == "http://127.0.0.1:8080/v1"
-    assert node_env["LLM_API_KEY"] == "llm-key"
-    assert node_env["LLM_MODEL"] == "qwen-local"
-    assert node_env["LLM_TIMEOUT_SECONDS"] == "90"
-    assert node_env["LLM_SLOTS"] == "4"
+    assert not any(key.startswith("LLM_") for key in node_env)
     supervisor = yaml.safe_load(host.read(linux_paths()["node_prefix"] + "/config/supervisor.yaml"))
-    assert supervisor["llm"]["base_url"] == "http://127.0.0.1:8080/v1"
-    assert supervisor["llm"]["model"] == "qwen-local"
-    assert supervisor["llm"]["api_key"] == "llm-key"
+    assert "llm" not in supervisor
     assert ("health", "http://127.0.0.1:8000/api/v1") in api.calls
     # Standalone install must align working_hours and allowed_queues with the
     # state file even if the node row already existed.
@@ -644,7 +630,6 @@ def test_standalone_gpu_less_node_env_carries_skip_and_no_tts_api():
         "queues": ["prep", "convert"],
         "probe_image": "audiobook-probe:dev",
         "gpu_images": False,
-        "llm": {"base_url": "http://100.64.0.9:8081/v1", "api_key": "", "model": ""},
     })
     result = install_standalone(host, state, api, [])
     assert result["code"] == EXIT_OK
@@ -653,7 +638,7 @@ def test_standalone_gpu_less_node_env_carries_skip_and_no_tts_api():
     assert not any(key.startswith("TTS_API_") for key in node_env)
 
 
-def test_standalone_fails_fast_before_installing_coordinator_without_llm():
+def test_standalone_installs_without_llm_config():
     host = MemoryHost(gpu=False)
     api = FakeApi()
     state = coordinator_state()
@@ -664,16 +649,15 @@ def test_standalone_fails_fast_before_installing_coordinator_without_llm():
     })
     messages = []
     result = install_standalone(host, state, api, messages)
-    assert result["code"] == EXIT_PRECONDITION
-    assert result["changed"] is False
-    assert any("llm.base_url" in line for line in messages)
-    # Fail-fast: nothing was installed, coordinator half included.
-    assert host.read(linux_paths()["coordinator_env"]) is None
-    assert "audiobook-coordinator.service" not in host.units
-    assert ("health", "http://127.0.0.1:8000/api/v1") not in api.calls
+    assert result["code"] == EXIT_OK
+    node_env = parse_env(host.read(linux_paths()["node_env"]))
+    assert not any(key.startswith("LLM_") for key in node_env)
+    supervisor = yaml.safe_load(host.read(linux_paths()["node_prefix"] + "/config/supervisor.yaml"))
+    assert "llm" not in supervisor
+    assert ("health", "http://127.0.0.1:8000/api/v1") in api.calls
 
 
-def test_node_install_writes_llm_into_config_yaml():
+def test_node_install_ignores_legacy_llm_and_writes_no_llm_config():
     host = MemoryHost(ips=["10.0.0.5"])
     state = node_state(
         llm={
@@ -689,61 +673,42 @@ def test_node_install_writes_llm_into_config_yaml():
     supervisor = yaml.safe_load(host.read(prefix + "/config/supervisor.yaml"))
     prep = yaml.safe_load(host.read(prefix + "/config/worker-prep.yaml"))
     tts = yaml.safe_load(host.read(prefix + "/config/worker-tts.yaml"))
-    assert supervisor["llm"]["base_url"] == "http://127.0.0.1:8080/v1"
-    assert supervisor["llm"]["model"] == "local-model"
-    assert supervisor["llm"]["api_key"] == "secret-llm"
-    assert int(supervisor["llm"]["slots"]) == 8
-    assert int(supervisor["llm"]["timeout_seconds"]) == 90
-    # #97: the supervisor owns the llm block; worker YAML copies carry none.
+    assert "llm" not in supervisor
     assert "llm" not in prep
     assert "llm" not in tts
     env = parse_env(host.read(linux_paths()["node_env"]))
-    assert env["LLM_BASE_URL"] == "http://127.0.0.1:8080/v1"
-    assert env["LLM_MODEL"] == "local-model"
-    assert env["LLM_SLOTS"] == "8"
+    assert not any(key.startswith("LLM_") for key in env)
 
 
-def test_node_install_fails_fast_without_declared_llm_base_url():
+def test_node_install_succeeds_without_declared_llm_base_url():
     host = MemoryHost(ips=["10.0.0.5"])
     messages = []
     result = install_node(host, node_state(llm={}), FakeApi(), messages)
-    assert result["code"] == EXIT_PRECONDITION
-    assert result["changed"] is False
-    assert any("llm.base_url" in line for line in messages)
-    # Refusing before any write: no env file, no prefix files, no unit.
-    assert host.files == {}
-    assert host.units == {}
+    assert result["code"] == EXIT_OK
+    assert result["changed"] is True
+    assert linux_paths()["node_unit"] in host.units
+    env = parse_env(host.read(linux_paths()["node_env"]))
+    assert not any(key.startswith("LLM_") for key in env)
 
 
-def test_node_install_keeps_existing_yaml_llm_when_state_omits_it():
+def test_node_install_ignores_legacy_yaml_llm_block():
     host = MemoryHost(ips=["10.0.0.5"])
     install_node(host, node_state(), FakeApi(), [])
     prefix = linux_paths()["node_prefix"]
-    # The operator moved the endpoint by editing the installed YAML; a rerun
-    # install whose state file has no llm block must honor that, not fail.
     host.write(prefix + "/config/supervisor.yaml", "llm:\n  base_url: http://127.0.0.1:8082/v1\n")
     result = install_node(host, node_state(llm={}), FakeApi(), [])
     assert result["code"] == EXIT_OK
     env = parse_env(host.read(linux_paths()["node_env"]))
-    assert env["LLM_BASE_URL"] == "http://127.0.0.1:8082/v1"
-    supervisor = yaml.safe_load(host.read(prefix + "/config/supervisor.yaml"))
-    assert supervisor["llm"]["base_url"] == "http://127.0.0.1:8082/v1"
+    assert not any(key.startswith("LLM_") for key in env)
 
 
-def test_node_install_warns_but_proceeds_when_llm_endpoint_unreachable():
-    # A loopback port that is guaranteed closed: the probe refuses instantly.
-    sock = socket.socket()
-    sock.bind(("127.0.0.1", 0))
-    port = sock.getsockname()[1]
-    sock.close()
+def test_node_install_does_not_probe_llm_endpoint(monkeypatch):
+    seen = []
+    monkeypatch.setattr(flows, "probe_llm_endpoint", lambda url, timeout=2.0: seen.append(url) or True)
     host = MemoryHost(ips=["10.0.0.5"])
-    messages = []
-    state = node_state(llm={"base_url": f"http://127.0.0.1:{port}/v1"})
-    result = install_node(host, state, FakeApi(), messages)
+    result = install_node(host, node_state(), FakeApi(), [])
     assert result["code"] == EXIT_OK
-    assert result["changed"] is True
-    assert any("unreachable" in line for line in messages)
-    # A warning, never a block: the install completed.
+    assert seen == []
     assert linux_paths()["node_unit"] in host.units
 
 
