@@ -767,7 +767,8 @@ def _locate_toc_entry_aligned(
     """Find (unit_index, line, title_end) for a TOC entry at printed_page + delta.
 
     Searches a ±2-page window for the fuzzy title, then a section break, then
-    falls back to the top of the aligned page if the heading is unreadable.
+    falls back to the top of the mapped target page when the target is in the
+    extracted range and the heading is unreadable.
     """
     printed = entry.get("page")
     if not isinstance(printed, int):
@@ -795,8 +796,13 @@ def _locate_toc_entry_aligned(
         brk = _find_section_break_in_unit(units[ui])
         if brk:
             return ui, brk[0], brk[1]
-    # 3. Top of the aligned page (or nearest page in the window).
-    ui = page_to_ui[pages[0]]
+    # 3. Top of the aligned page, only when the exact mapped target exists in
+    # the extracted range and is not already claimed (issue #329). Falling
+    # back to the nearest boundary page fabricates phantom chapters for TOC
+    # entries that lie outside a partial page range.
+    if target not in pages:
+        return None
+    ui = page_to_ui[target]
     lines = (units[ui].get("text") or "").split("\n")
     first_line = next((i for i, ln in enumerate(lines) if ln.strip()), 0)
     return ui, first_line, first_line
