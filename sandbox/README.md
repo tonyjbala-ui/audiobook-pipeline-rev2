@@ -11,7 +11,7 @@ worker VM pairs.
 - [`incus/network-sandbox-net.yaml`](incus/network-sandbox-net.yaml) — bridge
   network used by sandbox VMs.
 - [`incus/profile-sandbox.yaml`](incus/profile-sandbox.yaml) — the `sandbox`
-  profile: 3 CPUs, 2 GiB RAM, 8 GiB root disk, cloud-init disk, `sandbox-net`
+  profile: 3 CPUs, 2 GiB RAM, 20 GiB root disk, cloud-init disk, `sandbox-net`
   NIC, DHCP4 on `enp5s0`.
 - [`golden/cloud-init.yaml.tmpl`](golden/cloud-init.yaml.tmpl) — generic base
   image build cloud-init. Render the `__SANDBOX_SSH_PUBLIC_KEY__` placeholder
@@ -58,7 +58,7 @@ certificate private material never go in this repo or an environment card.
 Dev agents request VMs from VM-Manager and never SSH into `5060` or call Incus.
 
 Project limits on `sandbox`: 19 CPUs, 14 GiB RAM, 7 virtual machines. Each
-lease VM uses 3 CPUs, 2 GiB RAM, and an 8 GiB root disk; the storage VM uses
+lease VM uses 3 CPUs, 2 GiB RAM, and a 20 GiB root disk; the storage VM uses
 1 CPU, 2 GiB RAM, and a 20 GiB root disk. With storage running, the project
 fits three concurrent pairs (6×3 + 1 = 19 CPUs, 7×2 = 14 GiB RAM) at full
 saturation, unless limits are raised. The CPU quota is a cap on exposed CPUs,
@@ -152,6 +152,7 @@ long-term key, and show:
 - `sudo sshd -T` with `permitrootlogin no`, `passwordauthentication no`,
   `pubkeyauthentication yes`, `allowusers agent`
 - fresh machine-id and SSH host keys after first boot
+- `df -h /` shows a 20 GiB root filesystem
 - `docker network inspect bridge --format '{{json .IPAM.Config}}'` shows an IPv6 subnet, and `docker run --rm python:3.11-slim python -c "import urllib.request; print(urllib.request.urlopen('https://pypi.org/simple/fastapi/', timeout=10).status)"` prints `200` (`#300`: the default bridge must reach PyPI, or `install.sh` image builds fail)
 - a default `docker build` whose `RUN pip install --no-cache-dir --retries 0 --timeout 5 fastapi` step exits 0, with no `--network host` flag
 
