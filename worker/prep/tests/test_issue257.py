@@ -190,7 +190,6 @@ def test_non_spoken_pages_kept_in_epub_and_excluded_from_script():
         expected_sections = {
             "frontmatter-title": "THE GREAT ADVENTURE",
             "frontmatter-copyright": "All rights reserved",
-            "frontmatter-toc": "Chapter Three",
             "frontmatter-dedication": "For my wife, who understood",
             "section-preface": "I wrote this preface",
             "chapter-1": "The ship left harbor at dawn",
@@ -211,7 +210,6 @@ def test_non_spoken_pages_kept_in_epub_and_excluded_from_script():
         assert hrefs == [
             "frontmatter-title.xhtml",
             "frontmatter-copyright.xhtml",
-            "frontmatter-toc.xhtml",
             "frontmatter-dedication.xhtml",
             "section-preface.xhtml",
             "chapter-1.xhtml",
@@ -221,11 +219,17 @@ def test_non_spoken_pages_kept_in_epub_and_excluded_from_script():
             "backmatter-colophon.xhtml",
             "backmatter-glossary.xhtml",
         ]
+        # #337: the OCR'd printed contents page is not shipped; nav.xhtml and
+        # toc.ncx are the single contents facility.
+        assert "frontmatter-toc.xhtml" not in hrefs
+        assert "OEBPS/frontmatter-toc.xhtml" not in names
         nav = zf.read("OEBPS/nav.xhtml").decode("utf-8")
-        for href in hrefs:
-            assert href in nav
+        nav_hrefs = re.findall(r'href="([^"]+\.xhtml)"', nav)
         ncx = zf.read("OEBPS/toc.ncx").decode("utf-8")
-        assert ncx.count("<navPoint ") == len(hrefs)
+        for href in hrefs:
+            assert href in nav_hrefs
+            assert href in ncx
+        assert ncx.count("<navPoint ") == len(nav_hrefs)
 
 
 def test_spoken_frontmatter_and_chapters_only_no_catch_all_frontmatter():

@@ -70,6 +70,14 @@ def test_chat_json_without_model_uses_endpoint_and_omits_model(stub_endpoint):
     assert bodies[0]["response_format"] == {"type": "json_object"}
 
 
+def test_llama_cpp_json_prefills_content_channel_when_thinking_disabled(stub_endpoint):
+    base_url, bodies = stub_endpoint
+    client = LLMClient(LLMSettings(base_url=base_url, model="model.gguf", reasoning_effort="none"))
+    assert client.chat_json(system="s", user="u") == {"ok": True}
+    assert bodies[0]["add_generation_prompt"] is False
+    assert bodies[0]["messages"][-1] == {"role": "assistant", "content": "{"}
+
+
 def test_missing_base_url_is_still_rejected(stub_endpoint):
     _, bodies = stub_endpoint
     client = LLMClient(LLMSettings(base_url="", model=""))

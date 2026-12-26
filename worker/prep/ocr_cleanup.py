@@ -42,6 +42,10 @@ class OcrQualitySettings:
     # Verify-and-revert (#65): accept only defect-attributed repairs.
     # False restores verbatim acceptance of the model output.
     llm_cleanup_verify: bool = True
+    # #339: one batched chat_json call over enumerated damage sites instead
+    # of one chat_text call per gate-flagged page. The three per-page inference
+    # loops stand down when this is true.
+    site_batched: bool = True
 
     @classmethod
     def from_config(cls, config: dict) -> "OcrQualitySettings":
@@ -60,6 +64,7 @@ class OcrQualitySettings:
             llm_cleanup_max_tokens=int(llm_cleanup.get("max_tokens", 4096)),
             llm_cleanup_system_prompt=str(llm_cleanup.get("system_prompt", "")).strip(),
             llm_cleanup_verify=bool(llm_cleanup.get("verify", True)),
+            site_batched=bool(llm_cleanup.get("site_batched", True)),
         )
 
 
@@ -297,8 +302,13 @@ def _repair_class(
             and not any(c in flagged_words for c in new_cores)
         ):
             def _is_dict(core: str) -> bool:
+                # The raster adjudication pass owns content truth; the judge
+                # only attributes the damage class, so any alphabetic/digit
+                # replacement is provisionally accepted here.
+                if core.isalpha() or core.isdigit():
+                    return True
                 if dictionary is None:
-                    return core.isalpha()
+                    return False
                 return core in dictionary or core.split("'")[0] in dictionary
 
             if all(_is_dict(c) for c in new_cores):
@@ -359,6 +369,7 @@ def verify_cleanup(
     settings: OcrQualitySettings,
     flagged_words: set[str] | None = None,
     failure_reason: str | None = None,
+    languages: list[str] | None = None,
 ) -> tuple[str, dict]:
     """Filter an LLM cleanup result down to defect-attributed repairs (#65).
 
@@ -407,11 +418,15 @@ def verify_cleanup(
 
     flagged_lower = {str(w).lower() for w in (flagged_words or set()) if str(w).strip()}
     dictionary = None
-    if flagged_lower:
+    if flagged_lower or languages:
         try:
             from worker.prep import dicts
 
-            dictionary = dicts.words(settings.language)
+            langs = languages or [settings.language]
+            words = set()
+            for lang in langs:
+                words.update(dicts.words(dicts.normalize_language(lang)))
+            dictionary = frozenset(words)
         except (OSError, ValueError):
             dictionary = None
 

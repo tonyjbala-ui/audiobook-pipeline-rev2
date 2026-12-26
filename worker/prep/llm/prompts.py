@@ -17,6 +17,9 @@ copied exactly from the styles those recipes declare, and every "recipe" must
 be copied exactly from those declared recipe names; never invent styles or
 recipe ids. If it says no recipe declarations are available, recommend styles
 freely as before.
+The narration_style_recommendations array must contain at least 3 objects.
+Include a recommendation for every declared style; if a style is a poor fit,
+still include it with confidence "low" and explain why in reason.
 Do not include markdown. Do not include keys outside that schema.
 """
 

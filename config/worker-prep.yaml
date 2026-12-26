@@ -38,7 +38,7 @@ pdf:
 
 ocr:
   enabled: true
-  dpi: 300
+  dpi: 200
   language: "eng"
   # Quality thresholds — pages below these are flagged for LLM cleanup
   min_confidence: 85.0
@@ -51,6 +51,8 @@ ocr:
     # (digit-letter misreads, clipped-line fragments). Everything else
     # reverts to the OCR text. false = verbatim acceptance (old behavior).
     verify: true
+    # #339: collapse the per-page inference loops into one site-batched call.
+    site_batched: true
     temperature: 0.26  # TurkuNLP ACL-2025 optimum for English OCR post-correction
     max_tokens: 4096
     system_prompt: |
@@ -110,6 +112,12 @@ validation:
   page_parity: true
   epub_valid: true
   script_valid: true
+  # Publication bar (#340): PRINCIPLES.md:10 allows at most 3 minor typos
+  # per book, and no chapter, front-matter, OCR or scanner-garbage defect.
+  # The gate consumes declared-inventory.json and adjudication.json.
+  quality_bar:
+    max_minor_typos: 3
+    allow_garbage: false
 
 logging:
   level: "INFO"

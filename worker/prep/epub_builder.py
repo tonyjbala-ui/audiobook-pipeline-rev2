@@ -13,6 +13,7 @@ non-spoken pages that the narrator script omits.
 from __future__ import annotations
 
 import io
+import re
 import uuid
 import zipfile
 from datetime import datetime, timezone
@@ -36,6 +37,92 @@ _SECTION_EPUB_TYPES = {
     "backmatter-publisher-ad": "advertisement",
 }
 
+# Printed-page furniture that is not the author's text (#337). Every rule
+# below is line-local and requires a full-line match, so an ambiguous line
+# or a line carrying prose is kept.
+_ROMAN_FOLIO_RE = re.compile(
+    r"m{0,3}(?:cm|cd|d?c{0,3})(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})"
+)
+_ROMAN_CHARS_RE = re.compile(r"[ivxlcdmIVXLCDM]+")
+_ARABIC_FOLIO_RE = re.compile(r"\d{1,4}")
+_PUBLICATION_YEAR_RE = re.compile(r"(?:1[89]\d{2}|20\d{2}|2100)")
+_RUNNING_HEADER_FOLIO_RE = re.compile(
+    r"(?P<header>(?:[A-Z][A-Z'\u2019\-]*\s+)+[A-Z][A-Z'\u2019\-]*)"
+    r"\s+(?P<folio>[ivxlcdmIVXLCDM]+)"
+)
+_DOT_LEADER_RUN_RE = re.compile(r"[.\u2026\u2025\s\d]+")
+_REGISTERED_MARK_RE = re.compile(r"[\u00ae\u24c7]")
+
+
+def _is_roman_folio(token: str) -> bool:
+    """True only for a canonical roman numeral, never a roman-looking word."""
+    token = token.lower().rstrip(".")
+    return bool(token) and _ROMAN_FOLIO_RE.fullmatch(token) is not None
+
+
+def _is_running_header_folio(line: str) -> bool:
+    """'HISTORIAN'S TESTAMENT xxvii' / 'UNFINISHED VICTORY xxxiv'."""
+    match = _RUNNING_HEADER_FOLIO_RE.fullmatch(line)
+    if match is None:
+        return False
+    return len(match.group("header").split()) <= 5 and _is_roman_folio(match.group("folio"))
+
+
+def _is_dot_leader_run(line: str) -> bool:
+    """A detached run of dot leaders, with or without a stray folio."""
+    leaders = sum(1 for char in line if char in ".\u2026\u2025")
+    return (
+        leaders >= 3
+        and not any(char.isalpha() for char in line)
+        and _DOT_LEADER_RUN_RE.fullmatch(line) is not None
+    )
+
+
+def _is_page_number_line(line: str) -> bool:
+    """A lone folio stranded inside a paragraph by OCR line ordering."""
+    token = line.rstrip(".")
+    if _ARABIC_FOLIO_RE.fullmatch(token):
+        # A four-digit publication year is not a folio; keep it.
+        return len(token) < 4 or _PUBLICATION_YEAR_RE.fullmatch(token) is None
+    return (
+        _ROMAN_CHARS_RE.fullmatch(token) is not None
+        and _is_roman_folio(token)
+        and (len(token) > 1 or token.islower())
+    )
+
+
+def strip_garbage_lines(text: str) -> str:
+    """Strip printed-page furniture from one paragraph, line by line (#337).
+
+    Drops running-header folios, detached dot leaders, standalone folios and
+    registered-mark OCR noise on the line that carries it. Prose lines are
+    never dropped, so a paragraph with prose left always survives.
+    """
+    kept: list[str] = []
+    for raw in text.split("\n"):
+        probe = raw.strip()
+        if not probe:
+            continue
+        if (
+            _is_running_header_folio(probe)
+            or _is_dot_leader_run(probe)
+            or _is_page_number_line(probe)
+        ):
+            continue
+        line = _REGISTERED_MARK_RE.sub("", raw)
+        if line.strip():
+            kept.append(line)
+    return "\n".join(kept)
+
+
+def nav_sections(sections: list[dict]) -> list[dict]:
+    """Sections that belong in the EPUB's navigation documents (#337).
+
+    The OCR'd printed contents page is dropped from the book; nav.xhtml and
+    toc.ncx are the single contents facility.
+    """
+    return [s for s in sections if s.get("section") != "frontmatter-toc"]
+
 
 def build_epub(
     title: str,
@@ -45,10 +132,24 @@ def build_epub(
     chapters: list[dict],
     cover: bytes | None = None,
     fm_sections: dict[int, str] | None = None,
+    title_override: dict[str, str] | None = None,
 ) -> bytes:
-    """Build a valid EPUB 3 from parsed pages, chapters and frontmatter labels."""
+    """Build a valid EPUB 3 from parsed pages, chapters and frontmatter labels.
+
+    title_override maps section names to adjudicated chapter titles when a
+    cleaner reading than the OCR title is available.
+    """
     identifier = _identifier(title, author, language)
-    sections = _build_sections(pages, chapters, fm_sections or {})
+    sections = [
+        section
+        for section in _build_sections(pages, chapters, fm_sections or {})
+        if section.get("section") != "frontmatter-toc"
+    ]
+    if title_override:
+        for section in sections:
+            override = title_override.get(section["section"])
+            if isinstance(override, str) and override.strip():
+                section["title"] = override
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         # mimetype must be the first, uncompressed entry.
@@ -197,7 +298,7 @@ def _content_opf(identifier: str, title: str, author: str, language: str, sectio
 
 def _nav_xml(title: str, sections: list[dict]) -> str:
     entries = []
-    for section in sections:
+    for section in nav_sections(sections):
         entries.append(f'<li><a href="{section["section"]}.xhtml">{_esc(section["title"])}</a></li>')
     return f"""<?xml version="1.0" encoding="UTF-8"?>
 <html xmlns="{NS}" xmlns:epub="{EPUB_NS}">
@@ -217,7 +318,7 @@ def _nav_xml(title: str, sections: list[dict]) -> str:
 def _ncx_xml(identifier: str, title: str, sections: list[dict]) -> str:
     """EPUB 2 table of contents for Kindle compatibility."""
     points = []
-    for i, section in enumerate(sections, 1):
+    for i, section in enumerate(nav_sections(sections), 1):
         points.append(
             f'<navPoint id="navpoint-{i}" playOrder="{i}">'
             f"<navLabel><text>{_esc(section['title'])}</text></navLabel>"
@@ -260,7 +361,7 @@ def _section_xml(section: dict, pages: list[dict]) -> str:
         if page is None or not page["text"]:
             continue
         for para in page["text"].split("\n\n"):
-            para = para.strip()
+            para = strip_garbage_lines(para.strip())
             if para:
                 paragraphs.append(f"<p>{_esc(para)}</p>")
 

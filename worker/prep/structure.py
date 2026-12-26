@@ -902,14 +902,20 @@ def _llm_align_toc(
     )
     raw = None
     try:
+        # Prefer the JSON path: real endpoints get json_object + the
+        # bounded/prefilled content-channel call instead of an unbounded raw
+        # text completion on reasoning models.
+        if hasattr(llm_client, "chat_json"):
+            try:
+                data = llm_client.chat_json(system=system, user=user, temperature=0.0)
+                return _apply_llm_toc_data(data, toc_entries, units, existing_heads)
+            except TypeError:
+                pass
         if hasattr(llm_client, "chat_text"):
             try:
                 raw = llm_client.chat_text(system=system, user=user, temperature=0.0)
             except TypeError:
                 raw = llm_client.chat_text(system=system, user=user)
-        elif hasattr(llm_client, "chat_json"):
-            data = llm_client.chat_json(system=system, user=user, temperature=0.0)
-            return _apply_llm_toc_data(data, toc_entries, units, existing_heads)
         else:
             return []
     except Exception as exc:

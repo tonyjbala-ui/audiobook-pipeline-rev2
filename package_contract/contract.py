@@ -67,7 +67,7 @@ QUALITY_PROFILES: dict[str, dict] = {
             "abbyy_quality": ("validation.abbyy_used", True),
             "ocr_quality": ("validation.ocr_used", True),
         },
-        "optional": ("fidelity_report", "pronunciations"),
+        "optional": ("fidelity_report", "pronunciations", "declared_inventory", "adjudication"),
     },
 }
 
@@ -87,6 +87,8 @@ ARTIFACT_LOGICAL_NAMES: dict[str, str] = {
     "fidelity-report.json": "fidelity_report",
     "ocr-quality.json": "ocr_quality",
     "pronunciations.json": "pronunciations",
+    "declared-inventory.json": "declared_inventory",
+    "adjudication.json": "adjudication",
 }
 
 # Violation codes (issue #126 deliverable 7 categories + acceptance).

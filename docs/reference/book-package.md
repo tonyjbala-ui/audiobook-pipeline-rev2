@@ -212,6 +212,16 @@ recipe-suggestion endpoint.
 - `ocr-quality.json` — per-page OCR quality records.
 - `abbyy-quality.json` — ABBYY quality summaries, written conditionally when
   ABBYY OCR was used.
+- `declared-inventory.json` — every distinct non-dictionary site in the
+  shipped text, with page, token, occurrence positions, damage class and
+  per-word OCR confidence where the source exposes it. Digit-mixed tokens are
+  visible. Words found in any declared language's list are excluded, so the
+  author's British spellings and foreign-language passages never enter the
+  damage queue.
+- `adjudication.json` — two independent Tesseract readings of each declared
+  site and kept repair, and the resulting `confirmed`, `contradicted` or
+  `unknown` verdict. A contradicted repair is reverted and logged in
+  `cleanup-log.json`.
 
 ## EPUB Requirements
 
@@ -222,6 +232,9 @@ The EPUB in the book package must be:
 - Clean structure (proper `<nav>`, `<section>`, headings)
 - No scanner artifacts or garbage content
 - Table of contents matching the actual chapter structure
+- One contents facility: `nav.xhtml` and `toc.ncx` list the sections. The
+  OCR'd printed contents page is not shipped; its dot leaders, running
+  headers, folios and registered-mark noise never reach rendered paragraphs.
 
 Non-narrated frontmatter/backmatter sections remain in the EPUB as proper
 sections even though they are absent from `script.json` (issue #257).
@@ -248,6 +261,7 @@ package-contract gate validate:
    - Kept non-narrated frontmatter/backmatter pages/items are accounted for by the page ledger and EPUB; they need not appear in `script.json`.
 5. **Chapter consistency**: Narrated chapter count, order, and titles agree across `book.epub`, `script.json`, and `page-ledger.json`. Non-narrated frontmatter/backmatter sections in `book.epub` and the ledger are expected and excluded from parity with `script.json`.
 6. **Manifest/artifact integrity**: Required/conditional artifacts for the quality profile are present, listed in `artifacts`, and match their recorded SHA-256 checksums; JSON artifacts parse.
+7. **Publication quality bar**: `quality_gate.evaluate` reads `book.epub`, `declared-inventory.json`, `adjudication.json` and `cleanup-log.json`. It computes `unattributed_changes` from kept repairs without a confirmed verdict, counts declared sites with no verdict or a contradicted/unknown verdict as typos, and scans the XHTML for scanner debris. A book fails with `quality_bar_failed` when typos exceed `validation.quality_bar.max_minor_typos` (3), when garbage is present and `allow_garbage` is false, when a kept repair has no verdict, or when a contradicted proposal was not reverted. Errors name the failing sites. The prep worker runs this gate before any upload and before `/complete`; it is not part of convert admission.
 
 If any validation fails, the job is marked `failed` with detailed error
 messages, nothing is uploaded, and the coordinator's admission gate rejects

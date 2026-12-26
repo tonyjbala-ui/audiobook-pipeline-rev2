@@ -960,7 +960,9 @@ class TestQualityProfileArtifactClasses:
             "epub", "script", "page_ledger", "cover", "metadata", "llm_analysis",
         }
         assert set(profile["conditional"]) == {"abbyy_quality", "ocr_quality"}
-        assert set(profile["optional"]) == {"fidelity_report", "pronunciations"}
+        assert set(profile["optional"]) == {
+            "fidelity_report", "pronunciations", "declared_inventory", "adjudication",
+        }
 
     def test_undeclared_conditions_do_not_require_conditional_artifacts(self):
         files = make_package_files()

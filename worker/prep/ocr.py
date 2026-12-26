@@ -169,6 +169,9 @@ def ocr_page(page, dpi: int = 300, language: str = "eng", clip=None) -> dict:
               word box is usable (COS ask A33, #175). The parser attaches it
               to the page so an OCR'd page gets the same font-size and
               vertical-position evidence as an embedded-text page.
+            - word_conf: per-word confidence for the routing inventory:
+              [{"word", "conf", "bbox"}, ...] where bbox is the pytesseract
+              box (left, top, width, height) in image pixels.
     """
     try:
         import pytesseract
@@ -181,11 +184,17 @@ def ocr_page(page, dpi: int = 300, language: str = "eng", clip=None) -> dict:
 
         # Run Tesseract OCR with data output for confidence scores and structure
         tesseract_lang = normalize_tesseract_language(language)
-        data = pytesseract.image_to_data(img, lang=tesseract_lang, output_type=pytesseract.Output.DICT)
+        data = pytesseract.image_to_data(
+            img,
+            lang=tesseract_lang,
+            config=f"--dpi {dpi}",
+            output_type=pytesseract.Output.DICT,
+        )
 
         # Collect words with their structural identifiers
         words = []
         confidences = []
+        word_conf = []
         low_conf_count = 0
 
         for i, text in enumerate(data["text"]):
@@ -196,6 +205,8 @@ def ocr_page(page, dpi: int = 300, language: str = "eng", clip=None) -> dict:
             confidences.append(conf)
             if conf < 60:
                 low_conf_count += 1
+            box = (data["left"][i], data["top"][i], data["width"][i], data["height"][i])
+            word_conf.append({"word": text, "conf": float(conf), "bbox": box})
             words.append({
                 "text": text,
                 "block": data["block_num"][i],
@@ -215,6 +226,7 @@ def ocr_page(page, dpi: int = 300, language: str = "eng", clip=None) -> dict:
                 "words": 0,
                 "low_conf_words": 0,
                 "geom": None,
+                "word_conf": word_conf,
             }
 
         # Scratch/tear marks read as pipes are not prose (#46)
@@ -226,6 +238,7 @@ def ocr_page(page, dpi: int = 300, language: str = "eng", clip=None) -> dict:
                 "words": 0,
                 "low_conf_words": low_conf_count,
                 "geom": None,
+                "word_conf": word_conf,
             }
 
         # Group words by (block, par, line) — Tesseract's own line detection.
@@ -274,6 +287,7 @@ def ocr_page(page, dpi: int = 300, language: str = "eng", clip=None) -> dict:
             # OCR'd page carries the same font-size / vertical-position
             # evidence as an embedded-text page (pdf_parser._page_line_geom).
             "geom": _ocr_line_geom(sorted_lines, dpi),
+            "word_conf": word_conf,
         }
     except Exception as e:
         logger.warning("OCR failed for page %d: %s", page.number + 1, e)
@@ -283,6 +297,7 @@ def ocr_page(page, dpi: int = 300, language: str = "eng", clip=None) -> dict:
             "words": 0,
             "low_conf_words": 0,
             "geom": None,
+            "word_conf": [],
         }
 
 

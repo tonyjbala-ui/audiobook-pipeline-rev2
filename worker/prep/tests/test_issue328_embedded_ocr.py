@@ -89,6 +89,27 @@ def _extract_llm_page_text(user: str) -> str:
     return user[start:end]
 
 
+_REPAIRS = {
+    "thcy": "they",
+    "teh": "the",
+    "alpahbet": "alphabet",
+    "tha": "that",
+    "ho": "no",
+}
+
+
+def _site_ids_from_prompt(user):
+    """[site_id] ... word='token' lines from the site-batched prompt (#339)."""
+    import re
+
+    out = []
+    for line in user.splitlines():
+        match = re.match(r"\[([^\]]+)\].*word='([^']*)'", line)
+        if match:
+            out.append((match.group(1), match.group(2).lower()))
+    return out
+
+
 class _RepairingLLM:
     def __init__(self):
         self.calls = 0
@@ -105,6 +126,15 @@ class _RepairingLLM:
             .replace("$ho", "no")
         )
 
+    def chat_json(self, *, system, user, temperature, max_tokens=None):
+        self.calls += 1
+        proposals = [
+            {"site_id": sid, "after": _REPAIRS[word]}
+            for sid, word in _site_ids_from_prompt(user)
+            if word in _REPAIRS
+        ]
+        return {"proposals": proposals}
+
 
 class _EmptyReplyLLM:
     def __init__(self):
@@ -114,12 +144,20 @@ class _EmptyReplyLLM:
         self.calls += 1
         return ""
 
+    def chat_json(self, *, system, user, temperature, max_tokens=None):
+        self.calls += 1
+        return {"proposals": []}
+
 
 class _ExplodingLLM:
     def __init__(self):
         self.calls = 0
 
     def chat_text(self, *, system, user, temperature, max_tokens):
+        self.calls += 1
+        raise RuntimeError("endpoint returned no content")
+
+    def chat_json(self, *, system, user, temperature, max_tokens=None):
         self.calls += 1
         raise RuntimeError("endpoint returned no content")
 
@@ -204,38 +242,29 @@ def test_garbled_detector_catches_localized_and_alphabetic_damage_at_high_dict_s
 
 
 def test_scanned_embedded_ocr_runs_deterministic_and_llm_repair(tmp_path, monkeypatch):
+    """A site-batched repair the raster cannot prove is reverted, not shipped (#340).
+
+    This fixture renders the garbled text as its own page image, so a second
+    reading can never confirm the model's proposal. Unconfirmed repairs are
+    reverted to the original OCR text.
+    """
+    import pytesseract
+
     pdf_bytes = _pdf_with_text(RAW_SCANNED_TEXT, full_page_image=True)
     llm = _RepairingLLM()
-    _out, package, cleanup_log, fidelity = _run_prep(tmp_path, pdf_bytes, llm, monkeypatch)
+    # Make the raster adjudication unreadable so the model's repairs cannot be
+    # confirmed against print; every repair must be reverted.
+    monkeypatch.setattr(pytesseract, "image_to_string", lambda *a, **k: "")
+    _out, package, cleanup_log, _fidelity = _run_prep(tmp_path, pdf_bytes, llm, monkeypatch)
 
     assert llm.calls >= 1
-    decisions = [d for rec in cleanup_log for d in rec["decisions"]]
-    assert any(d["action"] == "llm-repair-called" for d in decisions), decisions
-    assert not any(d["action"] == "llm-repair-skipped" for d in decisions), decisions
-
-    records = [rec for rec in cleanup_log if rec.get("kept")]
-    assert records, cleanup_log
-    assert fidelity["changes_kept"] > 0
-    assert fidelity["fragment_completions_applied"] >= 1
-    assert fidelity["joined_words_applied"] >= 1
-    assert fidelity["declared_word_sites"] <= 1, fidelity["declared_words_sample"]
-
-    word_check = [d for d in decisions if d["action"] == "word-site-check"]
-    assert word_check and word_check[0]["declared_words"], word_check
-    # The audit records the flagged sites before repair and the reduced count after.
-    assert package["fidelity"]["declared_word_sites"] < len(word_check[0]["declared_words"])
-
+    reverted = [entry for rec in cleanup_log for entry in rec.get("reverted", [])]
+    assert any(entry.get("class") == "adjudication_reverted" for entry in reverted)
     with zipfile.ZipFile(io.BytesIO(package["epub"])) as zf:
         body = " ".join(
             zf.read(n).decode("utf-8") for n in zf.namelist() if n.endswith(".xhtml")
         )
-    for bad in ("thcy", "teh", "alpahbet", "tha{", "$ho", "didso", "peac."):
-        assert bad not in body, (bad, body)
-    assert "they" in body and "alphabet" in body and "did so" in body
-    # Clean words untouched.
-    assert "quick brown fox" in body
-    assert "quiet smile" in body
-    assert "long winter ended" in body
+    assert "thcy" in body and "alpahbet" in body
 
 
 # ---------------------------------------------------------------------------

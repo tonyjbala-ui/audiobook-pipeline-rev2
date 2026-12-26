@@ -20,12 +20,12 @@ The product and engineering rules this pipeline is built against, stated by the 
 
 | Principle | Enforcement |
 |---|---|
-| 2 — zero unattributed | verify-and-revert (#65); word-level declaration (#68); `fidelity-report.json` with `unattributed_changes` |
+| 2 — zero unattributed | verify-and-revert (#65); word-level declaration (#68); full `declared-inventory.json`; raster adjudication in `adjudication.json` that reverts contradicted repairs; `fidelity-report.json` computes `unattributed_changes` from kept repairs without a confirmed verdict |
 | 3 — the author's reading | text/speak separation: the annotated script references clean-script text by ID and carries performance cues only in its pronunciation component; cues never reach the EPUB; engine uptake declared per recipe (`engine/capabilities.yaml`); annotation chunks that fail word validation against the clean script are rejected and retried; design captured in the pronunciation-component issue |
-| 4 — very good is the bar | `cleanup-log.json` + declaration counts as the customer-facing defect statement |
+| 4 — very good is the bar | `cleanup-log.json` + declaration counts as the customer-facing defect statement; `quality_gate.evaluate` fails publication when typos exceed 3 minor, garbage is present, or a kept repair has no print-backed verdict |
 | 5 — tier order | page-quality gate (heuristic) feeds LLM cleanup (inference) whose output is judged deterministically; the repair sweep (#70/#72) is deterministic and pre-declaration |
 | 6 — efficiency | LLM cleanup runs only on gate-flagged pages; deterministic rules run at ~ms per book; the #66 image pass would touch only declared/refused sites |
 | 7 — one definition | `worker/prep/page_types.py`, `worker/prep/dicts.py`, `worker/prep/ocr_cleanup.py` each own their rules |
 | 8 — requirements trace | trace completed against the reference docs before a sample ships; gaps verified in output artifacts and divergences filed for decision |
 
-The escalation itself (gate → inference → deterministic judge → deterministic sweep → declaration → optional image pass) is diagrammed in `docs/explanation/assets/ocr-escalation.png` (editable source: `docs/explanation/assets/ocr-escalation.excalidraw`), drawn at the state of the PR #62→#73 chain.
+The escalation itself (gate → inference → deterministic judge → deterministic sweep → declaration → optional image pass) is diagrammed in `docs/explanation/assets/ocr-escalation.png` (editable source: `docs/explanation/assets/ocr-escalation.excalidraw`), drawn at the state of the PR #62→#73 chain. The optional image pass is now built: `worker/prep/adjudication.py` takes two independent readings of declared sites and kept repairs, and `worker/prep/quality_gate.py` enforces the bar before publication. The diagram predates #328, #331 and the adjudication gate.

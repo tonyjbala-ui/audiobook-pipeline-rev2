@@ -35,7 +35,7 @@ _TWO_UP_ASPECT_RATIO = 1.15
 _GARBLED_DICT_SHARE_THRESHOLD = 0.88
 _GARBLED_JUNK_RATIO_THRESHOLD = 0.05
 _GARBLED_SHORT_LINE_RATIO_THRESHOLD = 0.35
-_GARBLED_MIN_TOKENS = 15
+_GARBLED_MIN_TOKENS = 5
 
 # A scanned PDF page is backed by a raster image covering at least this share
 # of the page area. Born-digital PDFs with small figures/logos stay below it.
@@ -149,6 +149,12 @@ def is_garbled_embedded_text(text: str, language: str = "eng") -> bool:
             corrupt_run = 0
         plain = ocr_signals._plain_word(tok)
         if (
+            len(plain) == 2
+            and plain.isalpha()
+            and not ocr_signals.is_dictionary_word(tok, dictionary)
+        ):
+            return True
+        if (
             len(plain) >= 2
             and plain.isalpha()
             and not ocr_signals.is_dictionary_word(tok, dictionary)
@@ -183,6 +189,15 @@ def _is_better_text(candidate: str, original: str, language: str = "eng") -> boo
         orig_share = dicts.share(original, language)
         if abs(cand_share - orig_share) >= 0.03:
             return cand_share > orig_share
+        # A garbled embedded layer often improves by only a few points of
+        # dictionary share because the scanner's proper names and folios stay
+        # intact. Accept a modest improvement when the candidate is not
+        # noisier than the original; a clean image re-OCR jumps 2-3 points.
+        if (
+            cand_share > orig_share
+            and _junk_token_ratio(candidate) <= _junk_token_ratio(original) + 0.01
+        ):
+            return True
     except (FileNotFoundError, ValueError, PermissionError, OSError):
         pass
     return _junk_token_ratio(candidate) < _junk_token_ratio(original)
@@ -345,7 +360,7 @@ def _extract_logical_outline(doc, slices, pages: list[dict]) -> list[dict]:
     return outline
 
 
-def parse_pdf(data: bytes, use_ocr: bool = True, ocr_dpi: int = 300, progress_callback=None, llm_client=None, language: str = "eng", ocr_settings=None, checkpoint_dir: str | None = None, start_page: int | None = None, end_page: int | None = None) -> dict:
+def parse_pdf(data: bytes, use_ocr: bool = True, ocr_dpi: int = 300, progress_callback=None, llm_client=None, language: str = "eng", ocr_settings=None, checkpoint_dir: str | None = None, start_page: int | None = None, end_page: int | None = None, ocr_language: str | None = None) -> dict:
     """Parse PDF bytes into a structured document representation.
 
     Args:
@@ -481,7 +496,11 @@ def parse_pdf(data: bytes, use_ocr: bool = True, ocr_dpi: int = 300, progress_ca
             from worker.prep import ocr
             from worker.prep import ocr_cleanup
 
-            ocr_kwargs: dict = {"dpi": ocr_dpi, "language": language}
+            from worker.prep.ocr import normalize_tesseract_language
+            ocr_kwargs: dict = {
+                "dpi": ocr_dpi,
+                "language": normalize_tesseract_language(ocr_language or language),
+            }
             if clip is not None:
                 ocr_kwargs["clip"] = clip
             candidate = ocr.ocr_page(page, **ocr_kwargs)
@@ -504,7 +523,9 @@ def parse_pdf(data: bytes, use_ocr: bool = True, ocr_dpi: int = 300, progress_ca
                 ocr_quality = ocr_cleanup.judge_ocr_quality(ocr_result, ocr_settings)
 
                 # If quality is poor and we have an LLM client, try cleanup
-                if not ocr_quality["passed"] and llm_client and ocr_settings.llm_cleanup_enabled:
+                if (not ocr_quality["passed"] and llm_client
+                        and ocr_settings.llm_cleanup_enabled
+                        and not ocr_settings.site_batched):
                     logger.info(
                         "Page %d OCR quality poor (%s), attempting LLM cleanup",
                         logical_page_num,
@@ -592,6 +613,10 @@ def parse_pdf(data: bytes, use_ocr: bool = True, ocr_dpi: int = 300, progress_ca
             "ocr_quality": ocr_quality,
             "cleanup": cleanup_record,
             "low_conf_words": (ocr_result or {}).get("low_conf_words", 0),
+            # Per-word OCR confidence for the declared inventory's
+            # confidence router (#336/#339). Embedded scan OCR layers carry
+            # no word confidences; the list stays empty there.
+            "word_conf": (ocr_result or {}).get("word_conf", []),
             # Scanned-embedded-OCR classification (#328): full-page raster
             # backing plus an embedded text layer is never born-digital.
             "source": text_source,
@@ -637,7 +662,8 @@ def parse_pdf(data: bytes, use_ocr: bool = True, ocr_dpi: int = 300, progress_ca
     # Scanned PDFs with an embedded OCR layer (#328): when the page carries
     # quality-gate signals or word-site-check flags, run LLM repair with
     # verify-and-revert. Born-digital text-layer pages never enter here.
-    if llm_client is not None and ocr_settings.llm_cleanup_enabled:
+    if (llm_client is not None and ocr_settings.llm_cleanup_enabled
+            and not ocr_settings.site_batched):
         for p in pages:
             if not p.get("embedded_ocr") or p.get("cleanup"):
                 continue

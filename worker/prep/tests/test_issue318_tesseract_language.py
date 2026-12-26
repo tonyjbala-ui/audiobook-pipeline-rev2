@@ -87,7 +87,7 @@ def test_ocr_page_passes_normalized_lang_to_tesseract(monkeypatch, language):
 
     langs = []
 
-    def fake_image_to_data(_img, lang=None, output_type=None):
+    def fake_image_to_data(_img, lang=None, config=None, output_type=None):
         langs.append(lang)
         assert output_type == pytesseract.Output.DICT
         return _fake_image_data()
@@ -105,7 +105,7 @@ def test_ocr_pages_passes_normalized_lang_to_tesseract(monkeypatch):
 
     langs = []
 
-    def fake_image_to_data(_img, lang=None, output_type=None):
+    def fake_image_to_data(_img, lang=None, config=None, output_type=None):
         langs.append(lang)
         return _fake_image_data()
 
@@ -149,7 +149,7 @@ def test_prep_job_with_iso_639_1_language_uses_eng_traineddata(monkeypatch):
     langs = []
     real_image_to_data = pytesseract.image_to_data
 
-    def spy_image_to_data(img, lang=None, output_type=None):
+    def spy_image_to_data(img, lang=None, config=None, output_type=None):
         langs.append(lang)
         return real_image_to_data(img, lang=lang, output_type=output_type)
 

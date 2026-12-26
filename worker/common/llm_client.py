@@ -316,12 +316,13 @@ class LLMClient:
         system: str,
         user: str,
         temperature: float = 0.2,
+        max_tokens: int | None = None,
     ) -> dict[str, Any]:
         return self._chat(
             system=system,
             user=user,
             temperature=temperature,
-            max_tokens=None,
+            max_tokens=max_tokens,
             json_mode=True,
         )
 
@@ -353,10 +354,25 @@ class LLMClient:
             body["model"] = self.settings.model
         if self.settings.reasoning_effort:
             body["reasoning_effort"] = self.settings.reasoning_effort
+        if json_mode and max_tokens is None:
+            # Every JSON call has a hard cap so a reasoning model cannot
+            # burn the whole context window and stall a job for 30 minutes.
+            max_tokens = 4096
         if max_tokens:
             body["max_tokens"] = max_tokens
         if json_mode:
             body["response_format"] = {"type": "json_object"}
+        # llama.cpp reasoning models (Inkling) open the thinking channel by
+        # default and can spend the whole reply budget there. Prefilling an
+        # assistant JSON prefix with generation prompts disabled starts the
+        # reply in the content channel and returns the JSON directly.
+        if (
+            json_mode
+            and self.settings.reasoning_effort.lower() == "none"
+            and self.settings.model.lower().endswith(".gguf")
+        ):
+            body["add_generation_prompt"] = False
+            body["messages"] = list(body["messages"]) + [{"role": "assistant", "content": "{"}]
 
         content = self._post_with_retry(headers=headers, body=body)
         if not json_mode:

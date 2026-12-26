@@ -67,6 +67,10 @@ def flatten_worker_settings(raw: dict) -> dict:
         storage.get("root") or os.environ.get("STORAGE_ROOT", "/var/lib/audiobook")
     ).rstrip("/")
 
+    def section(name: str) -> dict:
+        value = raw.get(name)
+        return value if isinstance(value, dict) else {}
+
     return {
         "node_id": node_id,
         "worker_type": worker_type,
@@ -79,6 +83,11 @@ def flatten_worker_settings(raw: dict) -> dict:
         "llm": llm,
         "output_prefix": output_prefix,
         "storage_root": storage_root,
+        "ocr": section("ocr"),
+        "normalization": section("normalization"),
+        "validation": section("validation"),
+        "pdf": section("pdf"),
+        "epub": section("epub"),
     }
 
 

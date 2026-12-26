@@ -179,6 +179,118 @@ def residual_footer_debris(pages: list[dict]) -> list[str]:
     return found
 
 
+def author_intent_truth(
+    pdf_bytes: bytes,
+    is_pdf: bool,
+    pages: list[dict],
+    raw_pages: list[dict],
+    declared_sites: list[dict],
+    cleanup_records: list[dict],
+    language: str,
+    metadata: dict,
+    excluded_pages: set[int] | None = None,
+) -> tuple[dict, dict, list[dict], list[dict], list[str]]:
+    """Declared inventory, raster adjudication and reverted repairs (#334-#340).
+
+    Detection runs over the distinct declared vocabulary, so a secondary
+    language is found without scanning the book twice (#338). Adjudication
+    takes two independent raster readings of every declared site and kept
+    repair, then reverts the repairs the print contradicts (#335). Callers run
+    this before the ledger, narrator script and EPUB so every artifact sees
+    the same adjudicated text.
+    """
+    from worker.prep import dicts
+    from worker.prep.adjudication import adjudicate, apply_verdicts
+    from worker.prep.inventory import declared_inventory, inventory_sites
+    from worker.prep.ocr import normalize_tesseract_language
+
+    excluded = set(excluded_pages or ())
+    inventory_pages = [p for p in pages if int(p.get("page", 0)) not in excluded]
+    cleanup_records = [
+        r for r in cleanup_records if int(r.get("page", 0)) not in excluded
+    ]
+    vocabulary = sorted({str(s.get("word") or "").lower() for s in declared_sites} - {""})
+    languages = dicts.detect_languages(vocabulary, default=language, metadata=metadata)
+    word_conf = {p["page"]: p.get("word_conf") or [] for p in raw_pages}
+    inventory = declared_inventory(inventory_pages, languages, word_conf=word_conf)
+
+    proposals = []
+    for record in cleanup_records:
+        for entry in record.get("kept") or []:
+            if isinstance(entry, dict) and entry.get("after"):
+                proposals.append({
+                    "page": int(record.get("page", 0)),
+                    "before": str(entry.get("before") or ""),
+                    "after": str(entry.get("after") or ""),
+                    "class": entry.get("class"),
+                })
+
+    sites = list(inventory_sites(inventory))
+    for proposal in proposals:
+        for token in dict.fromkeys(re.findall(r"[^\W_]+", proposal["after"].lower())):
+            sites.append({
+                "page": proposal["page"],
+                "word": token,
+                "proposal": proposal["after"],
+            })
+
+    spec_parts = []
+    for code in languages:
+        normalized = normalize_tesseract_language(code)
+        spec_parts.extend("eng" if part.startswith("eng") else part for part in normalized.split("+"))
+    ocr_language = "+".join(dict.fromkeys(spec_parts)) or "eng"
+
+    if is_pdf and pdf_bytes:
+        adjudication = adjudicate(pdf_bytes, sites, dpi=200, language=ocr_language)
+    else:
+        adjudication = {"version": "0.1", "verdicts": [], "unreadable": 0}
+
+    out_pages, reverted = apply_verdicts(pages, adjudication["verdicts"], proposals)
+    if reverted:
+        by_page = {int(r.get("page", 0)): r for r in cleanup_records}
+        for proposal in reverted:
+            record = by_page.get(proposal["page"])
+            if record is None:
+                record = {
+                    "page": proposal["page"],
+                    "kept": [],
+                    "reverted": [],
+                    "verify": True,
+                }
+                cleanup_records.append(record)
+                by_page[proposal["page"]] = record
+            kept = record.get("kept") or []
+            for i, entry in enumerate(kept):
+                if (
+                    isinstance(entry, dict)
+                    and str(entry.get("before") or "") == str(proposal.get("before") or "")
+                    and str(entry.get("after") or "") == str(proposal.get("after") or "")
+                ):
+                    kept.pop(i)
+                    break
+            # The undo is logged in the orientation the quality gate checks:
+            # before is the shipped repair, after is the original word.
+            record.setdefault("reverted", []).append({
+                "class": "adjudication_reverted",
+                "before": proposal["after"],
+                "after": proposal["before"],
+            })
+        logger.info("Raster adjudication reverted %d wrong-content repair(s)", len(reverted))
+    # The inventory is the shipped text's declared-word list; drop sites whose
+    # repair was reverted back to the author's/OCR original.
+    final_words = {}
+    for page in out_pages:
+        pno = int(page.get("page", 0))
+        if pno in excluded:
+            continue
+        final_words[pno] = {token for token, _ in dicts.site_tokens(str(page.get("text") or ""))}
+    inventory["sites"] = [
+        site for site in inventory.get("sites") or []
+        if str(site.get("word", "")).lower() in final_words.get(int(site.get("page", 0)), set())
+    ]
+    return inventory, adjudication, out_pages, cleanup_records, languages
+
+
 def page_source_label(page: dict) -> str:
     """The page's text origin: Tesseract OCR, embedded scan OCR, or born-digital."""
     if page.get("ocr_quality"):
@@ -753,8 +865,23 @@ class PrepWorker:
                         error_code="invalid_page_range",
                     )
                 start_page, end_page = bounds
+            from worker.prep.ocr import normalize_tesseract_language
+
+            declared_ocr_languages = (job.get("metadata") or {}).get("languages")
+            if isinstance(declared_ocr_languages, str):
+                declared_ocr_languages = [p for p in declared_ocr_languages.split(",") if p.strip()]
+            ocr_language = None
+            if isinstance(declared_ocr_languages, (list, tuple)) and declared_ocr_languages:
+                ocr_language = "+".join(
+                    dict.fromkeys(
+                        normalize_tesseract_language(item)
+                        for item in declared_ocr_languages
+                        if str(item).strip()
+                    )
+                )
             doc = parse_pdf(
                 data,
+                ocr_dpi=int((self.settings.get("ocr") or {}).get("dpi") or 300),
                 progress_callback=lambda page, total: self._ocr_progress(job_id, page, total),
                 llm_client=llm_client,
                 language=job.get("metadata", {}).get("language") or "eng",
@@ -762,6 +889,7 @@ class PrepWorker:
                 checkpoint_dir=checkpoint_dir,
                 start_page=start_page,
                 end_page=end_page,
+                ocr_language=ocr_language,
             )
             logger.info("Parsed %d pages", doc["total_pages"])
             ocr_used = (doc.get("ocr_count") or 0) > 0
@@ -927,7 +1055,8 @@ class PrepWorker:
             # word-site flags (or a failed quality gate) get LLM repair with
             # verify-and-revert here if parse_pdf did not already handle the
             # page. Born-digital text-layer pages are never eligible.
-            if llm_client is not None and ocr_settings.llm_cleanup_enabled:
+            if (llm_client is not None and ocr_settings.llm_cleanup_enabled
+                    and not ocr_settings.site_batched):
                 from worker.prep import ocr_cleanup
 
                 for p in doc["pages"]:
@@ -1012,6 +1141,42 @@ class PrepWorker:
                             len(record.get("kept", [])),
                             len(record.get("reverted", [])),
                         )
+
+            # #339: one batched chat_json call over deterministically
+            # enumerated damage sites. The three per-page inference loops
+            # above stand down when site_batched is on.
+            if ocr_settings.site_batched:
+                from worker.prep import dicts as prep_dicts
+                from worker.prep import site_cleanup
+
+                site_vocabulary = {
+                    s["word"] for sites in declared_by_page.values() for s in sites
+                }
+                site_languages = prep_dicts.detect_languages(
+                    sorted(site_vocabulary),
+                    default=job_language,
+                    metadata=job.get("metadata", {}),
+                )
+                doc["pages"], site_result = site_cleanup.run_site_cleanup(
+                    llm_client, doc["pages"], ocr_settings, languages=site_languages
+                )
+                for p in doc["pages"]:
+                    declared_by_page[p["page"]] = declare_page_words(
+                        p["page"], p.get("text", ""), job_language
+                    )
+                site_stats = site_result["stats"]
+                logger.info(
+                    "Site-batched cleanup: sites=%d inference_sites=%d routed=%d "
+                    "calls=%d prompt_chars=%d kept=%d reverted=%d failure=%s",
+                    site_stats["sites"],
+                    site_stats["inference_sites"],
+                    site_stats["routed"],
+                    site_stats["calls"],
+                    site_stats["prompt_chars"],
+                    site_stats.get("kept", 0),
+                    site_stats.get("reverted", 0),
+                    site_stats["failure_reason"],
+                )
 
             declared_sites = [s for sites in declared_by_page.values() for s in sites]
             # Per-page audit of the word-site check and of the LLM repair
@@ -1162,6 +1327,38 @@ class PrepWorker:
         # raw_pages before normalization (issue #218 reopened).
         # Per-page decisions replace the empty cleanup log (#226).
         cleanup_records = page_decision_records(doc["pages"])
+        # Author-intent truth pass (#334, #336, #338, #335): detect secondary
+        # languages, persist the full declared inventory, adjudicate against
+        # the page image and revert wrong-content repairs. This runs before
+        # the ledger, script, EPUB and fidelity report so every artifact is
+        # built from the same adjudicated text.
+        (
+            inventory,
+            adjudication,
+            doc["pages"],
+            cleanup_records,
+            book_languages,
+        ) = author_intent_truth(
+            data,
+            fmt == "pdf",
+            doc["pages"],
+            raw_pages,
+            declared_sites,
+            cleanup_records,
+            job.get("metadata", {}).get("language") or "eng",
+            job.get("metadata", {}),
+            excluded_pages={
+                page for page, section in (fm_sections or {}).items()
+                if section == "frontmatter-toc"
+            },
+        )
+        logger.info(
+            "Author-intent truth: languages=%s declared_sites=%d verdicts=%d unreadable=%d",
+            book_languages,
+            len(inventory["sites"]),
+            len(adjudication["verdicts"]),
+            adjudication["unreadable"],
+        )
         recorded = {q["page"] for q in ocr_quality_pages}
         for page in doc["pages"]:
             if page["page"] not in recorded:
@@ -1287,6 +1484,22 @@ class PrepWorker:
                 error_code="epub_invalid",
             )
 
+        # Publication bar (#340): the quality gate consumes the declared
+        # inventory and the raster verdicts. A dirty book fails here, before
+        # any artifact is uploaded and before /complete is called.
+        from worker.prep import quality_gate
+
+        quality_limits = (self.settings.get("validation") or {}).get("quality_bar") or {}
+        quality = quality_gate.evaluate(
+            epub_data, inventory, adjudication, cleanup_records, limits=quality_limits
+        )
+        logger.info("%s", quality_gate.describe(quality))
+        if not quality["passed"]:
+            raise NonRetryableError(
+                "prep quality bar failed: " + "; ".join(quality["errors"]),
+                error_code="quality_bar_failed",
+            )
+
         # Cleanup fidelity report (#65): K/U/R per book — the customer-facing
         # quality statement. Zero unattributed changes is the mechanism
         # invariant: verify-and-revert accepts only defect-attributed repairs,
@@ -1312,8 +1525,11 @@ class PrepWorker:
             # Declared unknowns (#68): non-dictionary words in the shipped
             # text — damage the signals cannot see AND the author's own
             # rare words, both counted, never silently shipped.
-            "declared_word_sites": len(declared_sites),
-            "declared_words_sample": declared_sites[:20],
+            "declared_word_sites": len(inventory["sites"]),
+            "declared_words_sample": inventory["sites"][:20],
+            "declared_languages": book_languages,
+            "adjudicated_sites": quality["adjudicated"],
+            "verdicts_unknown": quality["verdicts_unknown"],
             # Fragment completions (#70): deterministic tail-extension
             # repairs — unique dictionary completion, book-witnessed.
             "fragment_completions_applied": len(fragment_repair_records),
@@ -1322,7 +1538,7 @@ class PrepWorker:
             # unique full decomposition into book-witnessed dictionary words.
             "joined_words_applied": len(joined_repair_records),
             "joined_words": joined_repair_records[:50],
-            "unattributed_changes": 0,
+            "unattributed_changes": quality["unattributed_changes"],
             # Engine-flagged unknowns (#81 phase 1): declared words the
             # archive's recognizing engine itself read uncertainly (low
             # confidence or flagged suspicious) — the damage side of the
@@ -1333,7 +1549,7 @@ class PrepWorker:
         }
         logger.info(
             "Cleanup fidelity: kept=%d reverted=%d structural_reverts=%d low_conf_sites=%d "
-            "declared_words=%d fragment_completions=%d joined_words=%d engine_flagged=%d unattributed=0",
+            "declared_words=%d fragment_completions=%d joined_words=%d engine_flagged=%d unattributed=%d",
             fidelity["changes_kept"],
             fidelity["changes_reverted"],
             fidelity["structural_reverts"],
@@ -1342,6 +1558,7 @@ class PrepWorker:
             fidelity["fragment_completions_applied"],
             fidelity["joined_words_applied"],
             fidelity["engine_flagged_sites"],
+            fidelity["unattributed_changes"],
         )
 
         package = {
@@ -1355,6 +1572,8 @@ class PrepWorker:
             "fidelity": fidelity,
             "ocr_quality_pages": ocr_quality_pages,
             "abbyy_quality": abbyy_summaries,
+            "declared_inventory": inventory,
+            "adjudication": adjudication,
         }
 
         # #124: the coordinator chose the backend for this job; the queue
@@ -1370,6 +1589,8 @@ class PrepWorker:
             "llm-analysis.json": json.dumps(package["llm_analysis"]),
             "cleanup-log.json": json.dumps(package["cleanup_log"]),
             "fidelity-report.json": json.dumps(package["fidelity"]),
+            "declared-inventory.json": json.dumps(package["declared_inventory"]),
+            "adjudication.json": json.dumps(package["adjudication"]),
             "ocr-quality.json": json.dumps(package["ocr_quality_pages"]),
             "cover.jpg": package["cover"],
         }
@@ -1402,6 +1623,9 @@ class PrepWorker:
                     "joined_words_applied": fidelity["joined_words_applied"],
                     "engine_flagged_sites": fidelity["engine_flagged_sites"],
                     "unattributed_changes": fidelity["unattributed_changes"],
+                    "declared_languages": fidelity["declared_languages"],
+                    "adjudicated_sites": fidelity["adjudicated_sites"],
+                    "verdicts_unknown": fidelity["verdicts_unknown"],
                 },
             },
             validation=compute_validation_flags(
