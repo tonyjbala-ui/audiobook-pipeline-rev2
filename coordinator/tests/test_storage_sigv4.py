@@ -14,11 +14,8 @@ It skips cleanly when the S3 test environment is absent.
 
 from __future__ import annotations
 
-import os
 import uuid
 from urllib.parse import parse_qs, urlparse
-
-import pytest
 
 from coordinator.config import Settings
 from coordinator.services import storage as storage_service
@@ -61,32 +58,24 @@ def test_presigned_urls_are_sigv4():
     assert "Expires" not in query
 
 
-_LIVE_VARS = ("S3_ENDPOINT", "S3_BUCKET", "S3_ACCESS_KEY", "S3_SECRET_KEY")
-
-skip_without_live_s3 = pytest.mark.skipif(
-    not all(os.environ.get(name) for name in _LIVE_VARS),
-    reason="live S3 test environment is not configured",
-)
-
-
-@skip_without_live_s3
-def test_live_s3_presign_put_get_round_trip():
+def test_live_s3_presign_put_get_round_trip(live_s3_config, s3_cleanup):
     """A job's package object round-trips through the configured store."""
     import httpx
 
     settings = _settings(
-        endpoint=os.environ["S3_ENDPOINT"],
-        bucket=os.environ["S3_BUCKET"],
+        endpoint=live_s3_config.endpoint,
+        bucket=live_s3_config.bucket,
     )
-    settings.s3_access_key = os.environ["S3_ACCESS_KEY"]
-    settings.s3_secret_key = os.environ["S3_SECRET_KEY"]
-    settings.s3_region = os.environ.get("S3_REGION") or "us-east-1"
+    settings.s3_access_key = live_s3_config.access_key
+    settings.s3_secret_key = live_s3_config.secret_key
+    settings.s3_region = live_s3_config.region
 
     job_id = str(uuid.uuid4())
     key = f"packages/{job_id}/sigv4-probe.json"
+    s3_cleanup.track_key(key)
     payload = b'{"probe": "sigv4"}'
 
-    with httpx.Client(timeout=15) as http:
+    with httpx.Client(timeout=30) as http:
         put_url = storage_service.presign_objects(
             settings, job_id, "prep", [{"key": key, "method": "put"}]
         )["urls"][0]["url"]

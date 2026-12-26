@@ -6,8 +6,11 @@ assigned prefixes; the coordinator's service credential never leaves the
 coordinator.
 
 Tests run against a loopback PG/Redis (same harness as the rest of the
-coordinator suite) with S3 configured in the settings. boto3's
-generate_presigned_url is offline — no live MinIO is needed.
+coordinator suite) with S3 configured in the settings. Most URL-shape checks
+are offline (boto3's generate_presigned_url signs locally). The round-trip
+test talks to the deployment's live S3 store through the standard S3_* test
+env vars (see tests/s3_test_env.py); it skips when that env is not configured and
+cleans up its own job-prefixed objects.
 """
 
 import json
@@ -657,107 +660,42 @@ def test_presign_convert_job_prefixes(s3_app, clean_db, tmp_path):
     assert "audio/" in urls[1]["url"]
 
 
-def _free_port() -> int:
-    import socket
+def test_presigned_put_then_get_round_trip_against_configured_s3(live_s3_config, s3_cleanup):
+    """#124 P3/P4: a presigned PUT is readable via a presigned GET, no worker keys.
 
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
-
-
-@pytest.fixture(scope="module")
-def minio_s3_settings(tmp_path_factory):
-    """Real loopback MinIO; #124's test strategy calls for a real S3 server."""
-    import os
-    import pathlib
-    import subprocess
-    import time
-    import urllib.request
-
-    binary = pathlib.Path(
-        os.environ.get("MINIO_BIN") or pathlib.Path.home() / ".local/share/audiobook-test/minio/minio"
-    )
-    if not binary.is_file():
-        pytest.fail(f"MinIO server binary not found at {binary}; set MINIO_BIN to a minio server binary")
-    port = _free_port()
-    data_dir = tmp_path_factory.mktemp("minio-data")
-    env = dict(os.environ)
-    env["MINIO_ROOT_USER"] = "minioadmin"
-    env["MINIO_ROOT_" + "PASSWORD"] = "test-only-345678"
-    log_path = data_dir / "minio.log"
-    with log_path.open("wb") as log:
-        proc = subprocess.Popen(
-            [str(binary), "server", str(data_dir), "--address", f"127.0.0.1:{port}"],
-            env=env,
-            stdout=log,
-            stderr=subprocess.STDOUT,
-        )
-        endpoint = f"http://127.0.0.1:{port}"
-        healthy = False
-        deadline = time.time() + 30
-        while time.time() < deadline:
-            if proc.poll() is not None:
-                break
-            try:
-                with urllib.request.urlopen(f"{endpoint}/minio/health/live", timeout=1) as resp:
-                    healthy = resp.status == 200
-                    if healthy:
-                        break
-            except Exception:
-                time.sleep(0.25)
-        if not healthy:
-            proc.terminate()
-            pytest.fail(f"MinIO did not become healthy at {endpoint}; log tail:\n{log_path.read_text(errors='replace')[-2000:]}")
-    try:
-        import boto3
-
-        client = boto3.client(
-            "s3",
-            endpoint_url=endpoint,
-            region_name="us-east-1",
-            aws_access_key_id="minioadmin",
-            aws_secret_access_key=env["MINIO_ROOT_" + "PASSWORD"],
-        )
-        client.create_bucket(Bucket="test-bucket")
-        yield Settings(
-            coordinator_id="test-minio",
-            operator_api_keys=["operator-secret"],
-            postgres_dsn="postgresql://unused",
-            redis_host="127.0.0.1",
-            redis_port=6379,
-            redis_password="",
-            redis_db=0,
-            s3_endpoint=endpoint,
-            s3_bucket="test-bucket",
-            s3_access_key="minioadmin",
-            s3_secret_key=env["MINIO_ROOT_" + "PASSWORD"],
-        )
-    finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-
-
-def test_presigned_put_then_get_round_trip_against_minio(minio_s3_settings):
-    """#124 P3/P4: a presigned PUT is readable via a presigned GET, no worker keys."""
+    Writes under a unique packages/{job_id}/ prefix in the deployment's test
+    bucket and removes the object in fixture teardown.
+    """
     import httpx
 
-    settings = minio_s3_settings
+    settings = Settings(
+        coordinator_id="coord-test-live-s3",
+        operator_api_keys=["operator-secret"],
+        postgres_dsn="postgresql://unused",
+        redis_host="127.0.0.1",
+        redis_port=6379,
+        redis_password="",
+        redis_db=0,
+        **live_s3_config.settings_kwargs(),
+    )
     job_id = str(uuid.uuid4())
     key = f"packages/{job_id}/manifest.json"
+    s3_cleanup.track_key(key)
     payload = b'{"artifacts": ["audio.m4b"]}'
 
-    put_url = storage_service.presign_objects(
-        settings, job_id, "prep", [{"key": key, "method": "put"}]
-    )["urls"][0]["url"]
-    assert httpx.put(put_url, content=payload).status_code == 200
+    with httpx.Client(timeout=30) as http:
+        put_url = storage_service.presign_objects(
+            settings, job_id, "prep", [{"key": key, "method": "put"}]
+        )["urls"][0]["url"]
+        put = http.put(put_url, content=payload)
+        assert put.status_code == 200, put.text
 
-    get_url = storage_service.presign_objects(
-        settings, job_id, "prep", [{"key": key, "method": "get"}]
-    )["urls"][0]["url"]
-    assert httpx.get(get_url).content == payload
+        get_url = storage_service.presign_objects(
+            settings, job_id, "prep", [{"key": key, "method": "get"}]
+        )["urls"][0]["url"]
+        got = http.get(get_url)
+        assert got.status_code == 200, got.text
+        assert got.content == payload
 
     listed = storage_service.list_objects(settings, f"s3://{settings.s3_bucket}/{key.rsplit('/', 1)[0]}/")
     assert any(item["key"] == key and item["size_bytes"] == len(payload) for item in listed)

@@ -7,6 +7,11 @@ from psycopg.rows import dict_row
 
 from coordinator.config import Settings
 from coordinator.main import create_app
+from tests.s3_test_env import (
+    S3Cleanup,
+    build_s3_client,
+    require_s3_test_config,
+)
 from tests.db_url import require_test_database_url
 
 
@@ -36,6 +41,29 @@ def settings():
         heartbeat_timeout_seconds=120,
         probe_timeout_seconds=90,
     )
+
+
+@pytest.fixture(scope="session")
+def live_s3_config():
+    """Deployment-supplied live S3 connection data from the S3_* env vars.
+
+    Skips when no S3 test env is configured and fails on a partial one; see
+    tests/s3_test_env.py.
+    """
+    return require_s3_test_config()
+
+
+@pytest.fixture(scope="session")
+def live_s3_client(live_s3_config):
+    return build_s3_client(live_s3_config)
+
+
+@pytest.fixture
+def s3_cleanup(live_s3_config, live_s3_client):
+    """Track objects written by a test; delete them in teardown."""
+    tracker = S3Cleanup(live_s3_client, live_s3_config.bucket)
+    yield tracker
+    tracker.cleanup()
 
 
 @pytest.fixture(scope="session")

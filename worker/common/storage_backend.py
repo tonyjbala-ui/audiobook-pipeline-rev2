@@ -6,8 +6,8 @@ to any S3-compatible object store (MinIO is the reference implementation);
 the coordinator issues scoped credentials (P2) and workers move blobs
 directly — the coordinator never proxies blob traffic.
 
-Worker-side module; tests run against a real loopback MinIO started by
-worker/common/tests/conftest.py.
+Worker-side module; tests run against the deployment's live S3 store
+configured through the standard S3_* test env vars (see tests/s3_test_env.py).
 """
 
 from abc import ABC, abstractmethod

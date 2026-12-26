@@ -65,6 +65,25 @@ install inside the VM pair, checking the installed build. A failing install
 step is drafted for approval under `docs/process/issue-sop.md`, never something
 to work around by hand.
 
+### Live S3 test environment
+
+Coordinator S3 integration tests (`test_storage_presign.py`,
+`test_uploads_s3_213.py`, `test_storage_sigv4.py`) read S3 connection data
+dynamically from the deployment's standard env vars: `S3_ENDPOINT`,
+`S3_BUCKET`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, and optional `S3_REGION`
+(default `us-east-1`). In the sandbox VM, source the sandbox deployment's own
+`sandbox/storage/s3.env` from the checkout server-side (never print or commit
+values):
+
+```bash
+set -a; . sandbox/storage/s3.env; set +a
+```
+
+Other deployments feed their test store through the same five names. With the
+required vars unset, live S3 tests skip with a clear message; a partial
+configuration fails. Objects use unique job/upload prefixes and are deleted in
+teardown.
+
 ## Finish
 
 - Commit on the branch, push it, and open a PR against `main`.

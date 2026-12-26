@@ -187,6 +187,15 @@ They are sandbox-only credentials for disposable test VMs and are never used
 in production. Shared bucket state persists across leases; use unique job IDs
 or prefixes and clean up your own objects.
 
+Coordinator S3 integration tests and worker common live S3 tests read
+connection data dynamically from the standard env vars (`S3_ENDPOINT`,
+`S3_BUCKET`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, optional `S3_REGION`); any
+deployment feeds its own test store through those same names. In a lease VM,
+source `sandbox/storage/s3.env` from the checkout server-side
+(`set -a; . sandbox/storage/s3.env; set +a`) before running `coordinator/tests`
+or `worker/common/tests`; no local MinIO binary is required. See
+[`.opencode/skills/audiobook-issue/SKILL.md`](../.opencode/skills/audiobook-issue/SKILL.md).
+
 ### Storage golden image
 
 `audiobook-sandbox-storage` is built on top of `audiobook-sandbox-base` with

@@ -9,17 +9,14 @@ with a coordinator-issued presigned GET (#124). A ``file://`` pointer names
 the COORDINATOR's disk, which the worker host cannot read: that is the #213
 defect (the UAT job failed at stage ``downloading``).
 
-S3 tests run against a real loopback MinIO server (the #124 test strategy,
-same pattern as worker/common/tests/conftest.py). They skip cleanly when the
-MinIO binary is absent.
+These tests use the deployment's live S3 store through the standard S3_* test
+env vars (see tests/s3_test_env.py); they skip cleanly when no S3 test env is
+configured and fail on a partial one. Every upload lands under its own
+``submissions/{upload_id}/`` prefix and is deleted in fixture teardown.
 """
 
 import os
 import pathlib
-import socket
-import subprocess
-import time
-import urllib.request
 import uuid
 from io import BytesIO
 
@@ -29,90 +26,21 @@ from coordinator.config import Settings
 from coordinator.main import create_app
 from coordinator.services import storage as storage_service
 from fastapi.testclient import TestClient
+from tests.s3_test_env import list_keys
 from tests.db_url import require_test_database_url
-
-# Test-only credentials for the loopback MinIO instance (never production).
-MINIO_ROOT_USER = "minioadmin"
-MINIO_ROOT_PASSWORD = "test-onl…8934"
-TEST_BUCKET = "test-bucket"
-DEFAULT_MINIO_BIN = pathlib.Path.home() / ".local/share/audiobook-test/minio/minio"
 
 OP = {"Authorization": "Bearer operator-secret"}
 PAYLOAD = b"%PDF-1.4 test source for #213"
 
 
-def _free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
-
-
-def _minio_binary() -> str | None:
-    bin_path = os.environ.get("MINIO_BIN") or str(DEFAULT_MINIO_BIN)
-    return bin_path if pathlib.Path(bin_path).is_file() else None
+@pytest.fixture(scope="module")
+def s3_client(live_s3_client):
+    return live_s3_client
 
 
 @pytest.fixture(scope="module")
-def minio_endpoint(tmp_path_factory):
-    bin_path = _minio_binary()
-    if bin_path is None:
-        pytest.skip("MinIO server binary not found; #213 upload tests need a real S3 endpoint")
-    port = _free_port()
-    data_dir = tmp_path_factory.mktemp("minio-data-213")
-    env = dict(os.environ)
-    env["MINIO_ROOT_USER"] = MINIO_ROOT_USER
-    env["MINIO_ROOT_PASSWORD"] = MINIO_ROOT_PASSWORD
-    log_path = data_dir / "minio.log"
-    with log_path.open("wb") as log:
-        proc = subprocess.Popen(
-            [bin_path, "server", str(data_dir), "--address", f"127.0.0.1:{port}"],
-            env=env,
-            stdout=log,
-            stderr=subprocess.STDOUT,
-        )
-        endpoint = f"http://127.0.0.1:{port}"
-        healthy = False
-        deadline = time.time() + 30
-        while time.time() < deadline:
-            if proc.poll() is not None:
-                break
-            try:
-                with urllib.request.urlopen(f"{endpoint}/minio/health/live", timeout=1) as resp:
-                    if resp.status == 200:
-                        healthy = True
-                        break
-            except Exception:
-                time.sleep(0.25)
-        if not healthy:
-            proc.terminate()
-            tail = log_path.read_text(errors="replace")[-2000:]
-            pytest.fail(f"MinIO did not become healthy at {endpoint}; log tail:\n{tail}")
-        yield endpoint
-        proc.terminate()
-        try:
-            proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-
-
-@pytest.fixture(scope="module")
-def s3_client(minio_endpoint):
-    import boto3
-
-    client = boto3.client(
-        "s3",
-        endpoint_url=minio_endpoint,
-        region_name="us-east-1",
-        aws_access_key_id=MINIO_ROOT_USER,
-        aws_secret_access_key=MINIO_ROOT_PASSWORD,
-    )
-    client.create_bucket(Bucket=TEST_BUCKET)
-    return client
-
-
-@pytest.fixture(scope="module")
-def s3_app(minio_endpoint, tmp_path_factory):
-    """Coordinator app with S3 configured against the loopback MinIO."""
+def s3_app(live_s3_config, tmp_path_factory):
+    """Coordinator app with S3 configured against the deployment's test store."""
     import psycopg
 
     dsn = require_test_database_url()
@@ -133,11 +61,7 @@ def s3_app(minio_endpoint, tmp_path_factory):
         redis_port=6379,
         redis_password=os.environ.get("REDIS_PASSWORD", "audiobook-test"),
         redis_db=0,
-        s3_endpoint=minio_endpoint,
-        s3_bucket=TEST_BUCKET,
-        s3_access_key=MINIO_ROOT_USER,
-        s3_secret_key=MINIO_ROOT_PASSWORD,
-        s3_region="us-east-1",
+        **live_s3_config.settings_kwargs(),
         heartbeat_timeout_seconds=120,
         probe_timeout_seconds=90,
     )
@@ -162,13 +86,18 @@ def clean_uploads(s3_app):
     yield
 
 
-def test_upload_with_s3_configured_returns_s3_pointer(s3_app, s3_client, clean_uploads):
+def _bucket(client) -> str:
+    return client.app.state.settings.s3_bucket
+
+
+def test_upload_with_s3_configured_returns_s3_pointer(s3_app, s3_client, clean_uploads, s3_cleanup):
     """The #213 defect: the response must not name the coordinator's disk.
 
     A ``file://`` input_url is unreadable by a prep worker on another host
     (the UAT failure). With S3 configured the upload goes to the bucket and
     the pointer is ``s3://``.
     """
+    bucket = _bucket(s3_app)
     response = s3_app.put(
         "/api/v1/uploads",
         headers=OP,
@@ -177,16 +106,17 @@ def test_upload_with_s3_configured_returns_s3_pointer(s3_app, s3_client, clean_u
     assert response.status_code == 200, response.text
     body = response.json()
     input_url = body["input_url"]
+    s3_cleanup.track_uri(input_url)
     assert not input_url.startswith("file://"), (
         "#213: a file:// input_url names the coordinator's disk; the prep "
         "worker on another host cannot read it"
     )
-    assert input_url.startswith(f"s3://{TEST_BUCKET}/submissions/")
+    assert input_url.startswith(f"s3://{bucket}/submissions/")
     assert input_url.endswith("/book.pdf")
 
     # The object is on the configured bucket, byte-identical.
-    key = input_url[len(f"s3://{TEST_BUCKET}/"):]
-    stored = s3_client.get_object(Bucket=TEST_BUCKET, Key=key)["Body"].read()
+    key = input_url[len(f"s3://{bucket}/"):]
+    stored = s3_client.get_object(Bucket=bucket, Key=key)["Body"].read()
     assert stored == PAYLOAD
 
     # Attribution row still recorded.
@@ -201,7 +131,7 @@ def test_upload_with_s3_configured_returns_s3_pointer(s3_app, s3_client, clean_u
     assert row["size_bytes"] == len(PAYLOAD)
 
 
-def test_upload_with_s3_configured_leaves_no_local_copy(s3_app, s3_client, clean_uploads):
+def test_upload_with_s3_configured_leaves_no_local_copy(s3_app, s3_client, clean_uploads, s3_cleanup):
     """S3 is primary: the coordinator does not also stage a host-local copy."""
     response = s3_app.put(
         "/api/v1/uploads",
@@ -209,6 +139,7 @@ def test_upload_with_s3_configured_leaves_no_local_copy(s3_app, s3_client, clean
         files={"file": ("book.pdf", BytesIO(PAYLOAD), "application/pdf")},
     )
     assert response.status_code == 200, response.text
+    s3_cleanup.track_uri(response.json()["input_url"])
     local_uploads = pathlib.Path(s3_app.app.state.test_storage_dir) / "uploads"
     assert not local_uploads.exists() or not list(local_uploads.glob("*/*"))
 
@@ -216,32 +147,33 @@ def test_upload_with_s3_configured_leaves_no_local_copy(s3_app, s3_client, clean
 def test_upload_with_s3_configured_enforces_size_cap(s3_app, s3_client, clean_uploads, monkeypatch):
     """The streamed cap holds on the S3 path too (no oversized object)."""
     monkeypatch.setattr(s3_app.app.state.settings, "max_upload_bytes", 8)
+    filename = f"oversize-{uuid.uuid4()}.pdf"
     response = s3_app.put(
         "/api/v1/uploads",
         headers=OP,
-        files={"file": ("book.pdf", BytesIO(PAYLOAD), "application/pdf")},
+        files={"file": (filename, BytesIO(PAYLOAD), "application/pdf")},
     )
     assert response.status_code == 413, response.text
     assert response.json()["error"]["code"] == "upload_too_large"
-    keys = s3_client.list_objects_v2(Bucket=TEST_BUCKET).get("Contents") or []
-    assert all("/submissions/" not in obj["Key"] for obj in keys)
+    keys = list_keys(s3_client, _bucket(s3_app), "submissions/")
+    assert all(not key.endswith(f"/{filename}") for key in keys)
 
 
 def test_upload_with_s3_configured_rejects_disallowed_format(s3_app, s3_client, clean_uploads):
+    filename = f"notes-{uuid.uuid4()}.txt"
     response = s3_app.put(
         "/api/v1/uploads",
         headers=OP,
-        files={"file": ("notes.txt", BytesIO(PAYLOAD), "text/plain")},
+        files={"file": (filename, BytesIO(PAYLOAD), "text/plain")},
     )
     assert response.status_code == 400, response.text
     assert response.json()["error"]["code"] == "invalid_format"
-    # The rejected upload must not leave an object behind (earlier tests in
-    # this module leave their book.pdf objects; check the rejected name).
-    keys = s3_client.list_objects_v2(Bucket=TEST_BUCKET).get("Contents") or []
-    assert all(not obj["Key"].endswith(".txt") for obj in keys)
+    # The rejected upload must not leave an object behind.
+    keys = list_keys(s3_client, _bucket(s3_app), "submissions/")
+    assert all(not key.endswith(f"/{filename}") for key in keys)
 
 
-def test_submitted_upload_is_readable_via_presigned_get(s3_app, s3_client, clean_uploads):
+def test_submitted_upload_is_readable_via_presigned_get(s3_app, s3_client, clean_uploads, s3_cleanup):
     """The claim-time read path: the coordinator presigns the uploaded key.
 
     The prep worker asks the coordinator for a presigned GET on the job's
@@ -250,6 +182,7 @@ def test_submitted_upload_is_readable_via_presigned_get(s3_app, s3_client, clean
     worker never holds S3 credentials and never touches the coordinator's
     disk.
     """
+    bucket = _bucket(s3_app)
     response = s3_app.put(
         "/api/v1/uploads",
         headers=OP,
@@ -257,7 +190,8 @@ def test_submitted_upload_is_readable_via_presigned_get(s3_app, s3_client, clean
     )
     assert response.status_code == 200, response.text
     input_url = response.json()["input_url"]
-    key = input_url[len(f"s3://{TEST_BUCKET}/"):]
+    s3_cleanup.track_uri(input_url)
+    key = input_url[len(f"s3://{bucket}/"):]
 
     import httpx
 
@@ -282,7 +216,8 @@ def test_unrelated_s3_key_is_not_presignable(s3_app, clean_uploads):
 
     job_id = str(uuid.uuid4())
     settings = s3_app.app.state.settings
-    input_url = f"s3://{TEST_BUCKET}/submissions/{uuid.uuid4()}/book.pdf"
+    bucket = settings.s3_bucket
+    input_url = f"s3://{bucket}/submissions/{uuid.uuid4()}/book.pdf"
     with pytest.raises(ApiError) as exc:
         storage_service.presign_objects(
             settings, job_id, "prep", [{"key": "packages/other-job/manifest.json", "method": "get"}],
