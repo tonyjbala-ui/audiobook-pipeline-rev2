@@ -686,7 +686,7 @@ def main() -> int:
     ap.add_argument("--out", type=Path, required=True, help="Output folder (failures go to <out>/quarantine/)")
     ap.add_argument("--config", type=Path, default=REPO_ROOT / "config" / "worker-prep.yaml")
     ap.add_argument("--report", type=Path, help="Manifest CSV path (default: <out>/prep_manifest.csv)")
-    ap.add_argument("--lexicon", type=Path, help="Optional pronunciation_lexicon.json whitelist for spell gate")
+    ap.add_argument("--lexicon", type=Path, default=REPO_ROOT / "config" / "pronunciation_lexicon.json", help="Pronunciation/whitelist lexicon JSON for spell gate")
     ap.add_argument("--title", help="Override title (single-PDF mode)")
     ap.add_argument("--author", help="Override author (single-PDF mode)")
     ap.add_argument("--language", default="en")
