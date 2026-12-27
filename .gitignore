@@ -39,3 +39,5 @@ htmlcov/
 
 # Worktrees
 .worktrees/
+
+.local_dict/
