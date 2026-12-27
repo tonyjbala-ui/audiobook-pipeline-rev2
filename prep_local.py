@@ -249,6 +249,40 @@ def maybe_run_ocrmypdf(pdf_path: Path, triage_mode: str, allow_ocr: bool) -> tup
 # Layer 2 extra: HTML entity unescape + broken space-hyphen repair
 # ---------------------------------------------------------------------------
 
+# Full-page digitization cover-sheet markers (Google Books / Internet Archive / HathiTrust).
+# Any page matching these is dropped in full before chapter detection / EPUB assembly.
+DIGITIZATION_PAGE_RE = re.compile(
+    r"(?:"
+    r"make\s+the\s+world.?s\s+books\s+discoverable\s+online"
+    r"|preserved\s+for\s+generations\s+on\s+library\s+shelves"
+    r"|public\s+domain\s+books\s+are\s+our\s+gateways\s+to\s+the\s+past"
+    r"|marks,\s+notations\s+and\s+other\s+marginalia\s+present\s+in\s+the\s+original"
+    r"|about\s+google\s+book\s+search"
+    r"|google\s+is\s+proud\s+to\s+partner\s+with\s+libraries"
+    r"|usage\s+guidelines\s+we\s+proudly"
+    r"|there\s+are\s+no\s+known\s+copyright\s+restrictions\s+in\s+the\s+united\s+states"
+    r"|this\s+is\s+a\s+digital\s+copy\s+of\s+a\s+book"
+    r"|digitized\s+by\s+(?:google|the\s+internet\s+archive)"
+    r"|generated\s+(?:on|at)\s+\d{4}-\d{2}-\d{2}.*hathitrust"
+    r"|https?://books\.google\.com"
+    r")",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def strip_digitization_pages(pages: list[dict]) -> int:
+    """Mark entire Google Books / Internet Archive / HathiTrust cover-sheet pages as skipped."""
+    dropped = 0
+    for p in pages:
+        txt = p.get("text") or ""
+        if txt and DIGITIZATION_PAGE_RE.search(txt):
+            p["text"] = ""
+            p["action"] = "skipped"
+            p["reason"] = "digitization_boilerplate_page"
+            dropped += 1
+    return dropped
+
+
 def polish_page_texts(pages: list[dict], vocab: set[str]) -> None:
     """Fix residual HTML entities (&quot;/&gt;) and broken space-hyphens ('speci- mens')."""
     space_hyphen_re = re.compile(r"\b([A-Za-z]{2,})-\s+([a-z]{2,})\b")
@@ -463,8 +497,8 @@ def prep_one_pdf(
     allow_ocr: bool = True,
     write_package: bool = False,
     min_words: int = 2000,
-    max_issue_pct: float = 6.0,
-    max_ocr_pct: float = 1.0,
+    max_issue_pct: float = 1.0,
+    max_ocr_pct: float = 0.15,
 ) -> dict:
     t0 = time.perf_counter()
     job_id = str(uuid.uuid4())[:8]
@@ -510,7 +544,14 @@ def prep_one_pdf(
         title = (title_override or metadata.get("title") or path_title or "Unknown Title").strip()
         author = (author_override or metadata.get("author") or path_author or "Unknown Author").strip()
 
+        # Scrub entire Google Books / Internet Archive / HathiTrust curation pages first
+        dropped_boiler_pages = strip_digitization_pages(doc["pages"])
+        if dropped_boiler_pages:
+            logger.info("Stripped %d digitization boilerplate page(s)", dropped_boiler_pages)
+
         for page in doc["pages"]:
+            if page.get("action") == "skipped":
+                continue
             action, reason = classify_page(page)
             page["action"] = action
             page["reason"] = reason
@@ -654,8 +695,8 @@ def main() -> int:
     ap.add_argument("--package", action="store_true", help="Also write script.json + page-ledger.json folder")
     ap.add_argument("--resume", action="store_true", help="Skip PDFs already marked PASS in --report")
     ap.add_argument("--min-words", type=int, default=2000)
-    ap.add_argument("--max-issue-pct", type=float, default=6.0)
-    ap.add_argument("--max-ocr-pct", type=float, default=1.0)
+    ap.add_argument("--max-issue-pct", type=float, default=1.0)
+    ap.add_argument("--max-ocr-pct", type=float, default=0.15)
     ap.add_argument("--skip-dir", action="append", default=["Sumerian Swindle"])
     args = ap.parse_args()
 
