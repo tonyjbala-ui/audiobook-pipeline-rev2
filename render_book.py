@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""
+r"""
 Standalone Tool 2 CLI: Clean EPUB 3.0 -> High-Quality, Resumable Audiobook (.m4b + chapter MP3s).
 
 Completely decoupled from PDF/OCR (Tool 1). Consumes any clean EPUB 3.0 in <spine> order:
