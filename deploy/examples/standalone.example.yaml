@@ -24,8 +24,10 @@ api_url: http://127.0.0.1:8000/api/v1
 redis_bind: 127.0.0.1
 redis_advertise: 127.0.0.1
 
-# S3 endpoint. Leave empty until you have one.
+# S3 endpoint and bucket. Leave both empty for local file storage, or set
+# both together (with s3_access_key and s3_secret_key) for external S3.
 s3_endpoint: ""
+s3_bucket: ""
 
 # Leave empty to let the CLI generate the operator API key.
 operator_api_key: ""

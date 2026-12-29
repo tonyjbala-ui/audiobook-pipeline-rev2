@@ -234,9 +234,12 @@ What the code does today:
    storage is valid only when the Coordinator and workers share one
    host/filesystem, and multi-host environments require externally
    provisioned S3. `deploy/README.md` carried the same "No S3 required"
-   sentence until this pass removed it. The code-side remainder — the
-   install CLI collecting only `s3_endpoint` — is unchanged and flagged in
-   [contradiction 3](#contradictions-with-177-beyond-the-two-known-defects).
+   sentence until this pass removed it. The install CLI now collects
+   `s3_endpoint`, `s3_bucket`, and the S3 keys from state (`install.sh`:
+   `--s3-endpoint`, `--s3-bucket`, `--s3-access-key`, `--s3-secret-key`),
+   and rejects a half-configured endpoint XOR bucket pair at install (#356);
+   region remains a YAML literal, flagged in
+   [defect (b)](#defect-b-region-literal-in-configcoordinatoryaml).
 
 So the explicit opt-in rule is **not implemented**: the code runs local by
 default and never asks. Documenting reality: today an installer gets local
@@ -252,8 +255,10 @@ coordinator and worker probe S3 at the right moment and stop/report loudly.
 What the code does today, step by step:
 
 1. **Config expansion is silent.** Unset `${VAR}` expands to the empty
-   string (`coordinator/config.py:14-16`), so a missing `S3_ENDPOINT` yields
-   `s3_endpoint=""` with no error at load time.
+   string (`coordinator/config.py:14-16`), so a missing `S3_ENDPOINT` or
+   `S3_BUCKET` yields an empty string with no error at load time. Install
+   rejects an endpoint XOR bucket pair before writing the env (#356), but
+   direct YAML/env edits are not validated at load.
 2. **The coordinator starts anyway.** The lifespan probes Postgres and Redis
    only (`coordinator/main.py:25-70`); there is **no S3 probe at startup**.
 3. **`/health` reports a flag, not a probe.** `s3_status = "configured" if
@@ -295,7 +300,7 @@ expands), and the bundled MinIO services and their `MINIO_ROOT_*` plumbing
 are removed entirely — installs never deploy storage (#289); the
 coordinator connects to an operator-provided external S3 endpoint, with the
 values delivered by `render_coordinator_env` from the state file's
-`s3_endpoint` / `s3_access_key` / `s3_secret_key`. The original mismatch,
+`s3_endpoint` / `s3_bucket` / `s3_access_key` / `s3_secret_key`. The original mismatch,
 verified at commit `f7d45be`, was:
 
 ```yaml
@@ -308,38 +313,31 @@ access/secret keys, and `presign_objects` raised `503 storage_disabled`
 ("S3 credentials are not configured", `coordinator/services/storage.py:66-67`)
 even though the compose file supplied credentials under different names.
 
-### Defect (b): hardcoded bucket and region in config/coordinator.yaml
+### Defect (b): region literal in config/coordinator.yaml
 
-`config/coordinator.yaml:23-28`:
+~~The bucket and region were both literals in `config/coordinator.yaml`.~~
+**Bucket resolved with #356:** `config/coordinator.yaml` now expands
+`bucket: "${S3_BUCKET}"`, `deploy/docker-compose.dev.yml` passes
+`S3_BUCKET: ${S3_BUCKET}` with no default, and `render_coordinator_env`
+reads the bucket from the state file's `s3_bucket` into `coordinator.env`
+(alongside the existing `S3_ENDPOINT` and `S3_ACCESS_KEY` / `S3_SECRET_KEY`
+keys). `install.sh` collects `--s3-bucket`; S3-disabled installs record no
+bucket, reruns preserve a hand-edited `S3_BUCKET` like the keys, and an
+endpoint XOR bucket pair fails at install instead of surfacing as a runtime
+503.
 
-```yaml
-s3:
-  endpoint: "${S3_ENDPOINT}"
-  bucket: "audiobook-pipeline"
-  access_key: "${S3_ACCESS_KEY}"
-  secret_key: "${S3_SECRET_KEY}"
-  region: "us-east-1"
-```
-
-The bucket (`:25`) and region (`:28`) are literals — only endpoint and
-credentials are env-expandable. An installer who provisions a different
-bucket name or a non-`us-east-1` region cannot configure it without editing
-the YAML (and the CLI never collects bucket/region/credentials at all:
-`render_coordinator_env` writes only `S3_ENDPOINT`,
-`cli/_flows/config.py:35-45`). Verified at commit `f7d45be`.
+The region remains a literal (`config/coordinator.yaml:28`,
+`"us-east-1"`): an installer who needs a different region must still edit
+the installed `config/coordinator.yaml` `s3:` block.
 
 ### Contradictions with #177 beyond the two known defects
 
-1. **MinIO still in the product stack.** #177 requirement 2: "Remove `minio`
-   and `minio-init` from the product stack; the product never creates the
-   backend." At this commit both services are still in
-   `deploy/docker-compose.dev.yml:24-48`, and the coordinator's
-   `S3_ENDPOINT` defaults to `http://minio:9000` with bucket default
-   `audiobook-pipeline` (`deploy/docker-compose.dev.yml:59-60`) — a silent
-   default that means "local MinIO", the exact pattern #177 requirement 1
-   forbids. Docs reinforce it: "MinIO is fine for the dev stand"
-   (`docs/explanation/commissioning.md:106`), "one real prep job using a
-   local MinIO bucket" (`docs/explanation/commissioning.md:218`).
+1. **MinIO still in the product stack — resolved.** #177 requirement 2:
+   "Remove `minio` and `minio-init` from the product stack; the product never
+   creates the backend." Both services and their `MINIO_ROOT_*` plumbing were
+   removed with #236/#289; `deploy/docker-compose.dev.yml` now passes
+   `S3_ENDPOINT` and `S3_BUCKET` through with no defaults (#356), so installs
+   connect only to the operator-provisioned external store.
 2. **No startup probe, no real `/health` probe, no worker claim probe.**
    #177 requirement 9 wants all three; the code has none — see
    [What happens when S3 is unconfigured](#what-happens-when-s3-is-unconfigured-fail-loud-reality)
@@ -349,11 +347,10 @@ the YAML (and the CLI never collects bucket/region/credentials at all:
    S3 the primary and local disk an explicit opt-in. `README.md` was
    corrected in #250 to state single-host local storage or externally
    provisioned multi-host S3, and this pass removes the matching "No S3
-   required" sentence from `deploy/README.md`. The code-side remainder
-   stands: the install CLI collects only `s3_endpoint`
-   (`deploy/examples/coordinator.example.yaml:30-32`,
-   `cli/_flows/config.py:44`) — no bucket, credentials, or region anywhere in
-   `cli/`.
+   required" sentence from `deploy/README.md`. The install CLI now collects
+   `s3_endpoint`, `s3_bucket`, and the S3 keys from state and `install.sh`
+   exposes the matching `--s3-*` flags; half-configured endpoint XOR bucket
+   fails at install (#356). Region is the remaining YAML-only setting.
 4. **Queue messages are always `file://` — resolved.** #177 requirement 4
    wants `s3://` output when S3 is configured. The first #124 implementation
    slice routes all five queue-message sites through

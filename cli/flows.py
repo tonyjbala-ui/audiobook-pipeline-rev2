@@ -46,6 +46,7 @@ from cli._flows.config import (
     render_coordinator_env,
     render_node_env,
     resolve_llm_config,
+    s3_pair_error,
     working_hours_from_state,
 )
 from cli._flows.environment import (
@@ -85,7 +86,7 @@ __all__ = [
     "_tail", "_image_ids_match", "_keep", "_wait_for_coordinator",
     "_repo_root", "_copy_tree", "_write_node_build_files",
     "coordinator_packages", "node_packages", "render_coordinator_env",
-    "resolve_llm_config", "_existing_llm_block", "apply_llm_to_config_yaml",
+    "resolve_llm_config", "s3_pair_error", "_existing_llm_block", "apply_llm_to_config_yaml",
     "apply_endpoints_to_config_yaml", "apply_working_hours_to_config_yaml",
     "working_hours_from_state", "probe_llm_endpoint", "render_node_env",
     "_distro_unsupported", "_check_linux_coordinator", "_guard_urls",

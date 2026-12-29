@@ -134,6 +134,8 @@ def test_s3_flags_shape_coordinator_state() -> None:
             "10.0.0.5",
             "--s3-endpoint",
             "http://10.78.0.10:9000",
+            "--s3-bucket",
+            "my-bucket",
             "--s3-access-key",
             "audiobook-sandbox",
             "--s3-secret-key",
@@ -143,14 +145,75 @@ def test_s3_flags_shape_coordinator_state() -> None:
     assert proc.returncode == 0, proc.stderr
     state = state_yaml(proc)
     assert state["s3_endpoint"] == "http://10.78.0.10:9000"
+    assert state["s3_bucket"] == "my-bucket"
     assert state["s3_access_key"] == "audiobook-sandbox"
     assert state["s3_secret_key"] == "sandbox-only-345678"
 
 
+def test_s3_disabled_state_records_no_s3_values() -> None:
+    for role_args in (
+        ["standalone"],
+        ["coordinator", "--advertise", "10.0.0.5"],
+    ):
+        proc = dry_run(role_args)
+        assert proc.returncode == 0, proc.stderr
+        state = state_yaml(proc)
+        assert state["s3_endpoint"] == ""
+        assert state["s3_bucket"] == ""
+        assert state["s3_access_key"] == ""
+        assert state["s3_secret_key"] == ""
+
+
 def test_s3_endpoint_without_keys_rejected() -> None:
-    proc = dry_run(["coordinator", "--advertise", "10.0.0.5", "--s3-endpoint", "http://x:9000"])
+    proc = dry_run(
+        [
+            "coordinator",
+            "--advertise",
+            "10.0.0.5",
+            "--s3-endpoint",
+            "http://x:9000",
+            "--s3-bucket",
+            "my-bucket",
+        ]
+    )
     assert proc.returncode != 0
     assert "--s3-access-key and --s3-secret-key are required" in proc.stderr
+
+
+def test_s3_half_configured_rejected() -> None:
+    endpoint_only = dry_run(
+        [
+            "coordinator",
+            "--advertise",
+            "10.0.0.5",
+            "--s3-endpoint",
+            "http://x:9000",
+            "--s3-access-key",
+            "a",
+            "--s3-secret-key",
+            "b",
+        ]
+    )
+    assert endpoint_only.returncode != 0
+    assert "S3 is half-configured" in endpoint_only.stderr
+    assert "--s3-endpoint and --s3-bucket must both be set" in endpoint_only.stderr
+
+    bucket_only = dry_run(
+        [
+            "coordinator",
+            "--advertise",
+            "10.0.0.5",
+            "--s3-bucket",
+            "my-bucket",
+            "--s3-access-key",
+            "a",
+            "--s3-secret-key",
+            "b",
+        ]
+    )
+    assert bucket_only.returncode != 0
+    assert "S3 is half-configured" in bucket_only.stderr
+    assert "--s3-endpoint and --s3-bucket must both be set" in bucket_only.stderr
 
 
 def test_s3_flags_rejected_for_node() -> None:
@@ -167,6 +230,8 @@ def test_s3_flags_rejected_for_node() -> None:
             "pw",
             "--s3-endpoint",
             "http://x:9000",
+            "--s3-bucket",
+            "my-bucket",
             "--s3-access-key",
             "a",
             "--s3-secret-key",

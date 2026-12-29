@@ -25,6 +25,7 @@ from cli._flows.config import (
     node_packages,
     render_coordinator_env,
     render_node_env,
+    s3_pair_error,
 )
 from cli._flows.units import (
     _coordinator_unit,
@@ -51,6 +52,10 @@ def install_coordinator(host, state: dict, messages: list[str], force: bool = Fa
     paths = linux_paths()
     existing = parse_env(host.read(paths["coordinator_env"]))
     rendered = render_coordinator_env(state, existing)
+    s3_error = s3_pair_error(rendered["S3_ENDPOINT"], rendered["S3_BUCKET"])
+    if s3_error:
+        messages.append(s3_error)
+        return {"code": EXIT_PRECONDITION, "changed": False}
     text = dump_env(rendered)
     unit = _coordinator_unit(
         paths["coordinator_prefix"], getattr(host, "docker_desktop_wsl2", False)

@@ -60,13 +60,13 @@ provider defaults for custom endpoints. Two consequences for the agent:
 
 ## Bucket naming and region practice
 
-1. **One bucket per installation**, named for the fleet, not the job. The
-   pipeline's own docs assume `audiobook-pipeline`
-   (`docs/explanation/commissioning.md:106`); that literal is hardcoded in
-   `config/coordinator.yaml:25` and can only be changed by editing the
-   installed YAML (known defect (b) in
-   [`storage.md`](../explanation/storage.md#defect-b-hardcoded-bucket-and-region-in-configcoordinatoryaml)).
-   If you keep the default name, no YAML edit is needed.
+1. **One bucket per installation**, named for the fleet, not the job. Supply
+   the bucket name at install (`--s3-bucket` with `install.sh`, or
+   `s3_bucket` in the state file). It is rendered to `S3_BUCKET` in
+   `/etc/audiobook/coordinator.env` and read from `config/coordinator.yaml`
+   `bucket: "${S3_BUCKET}"`. There is no hardcoded default bucket; set
+   endpoint and bucket together or the install fails as half-configured
+   (#356).
 2. **Bucket names are DNS-compatible**: lowercase letters, numbers, dots,
    hyphens; 3–63 characters; no underscores; must not look like an IP
    address. This is both an S3 rule and what keeps virtual-hosted addressing
@@ -169,7 +169,7 @@ no bucket creation or deletion.
 | Artifact | Coordinator host | Worker node |
 | --- | --- | --- |
 | Endpoint URL | `S3_ENDPOINT` in `/etc/audiobook/coordinator.env` | Delivered per job by the coordinator (presigned URLs; queue-message `output_prefix`) |
-| Bucket name | `config/coordinator.yaml` `s3.bucket` (literal — edit YAML if not `audiobook-pipeline`) | Delivered per job by the coordinator (presigned URLs; queue-message `output_prefix`) |
+| Bucket name | `S3_BUCKET` in `/etc/audiobook/coordinator.env` (state field `s3_bucket`; `install.sh --s3-bucket`) | Delivered per job by the coordinator (presigned URLs; queue-message `output_prefix`) |
 | Access key | `S3_ACCESS_KEY` in `/etc/audiobook/coordinator.env` | — (workers hold no keys) |
 | Secret key | `S3_SECRET_KEY` in `/etc/audiobook/coordinator.env` | — (workers hold no keys) |
 | Region | `config/coordinator.yaml` `s3.region` (literal — edit YAML if not `us-east-1`) | — (no region env var is read) |
@@ -178,8 +178,8 @@ Workers hold no S3 configuration at all: there is nothing to write on a
 worker node, and legacy `S3_*` lines in an existing `node.env` can be
 deleted (#252).
 
-Full detail, including the two hard gaps (bucket/region are YAML literals;
-the install CLI collects only the endpoint), is in
+Full detail, including the remaining hard gap (region is a YAML literal;
+endpoint, bucket, and keys are collected by the installer), is in
 [`deploy/setup.md`](../../deploy/setup.md).
 
 ## Validation checklist (prove connectivity before a job runs)
@@ -260,8 +260,8 @@ so these manual checks are the only proof the dependency works:
    containment the code assumes. Scope to the bucket + three trees.
 3. **Committing credentials.** Keys belong in `/etc/audiobook/*.env` mode
    `0600` on the hosts, never in the repo, the state file, or a commit. The
-   state file (`deploy/examples/coordinator.example.yaml`) carries `s3_endpoint`
-   only and never keys.
+   example state file (`deploy/examples/coordinator.example.yaml`) carries
+   `s3_endpoint` and `s3_bucket` only and never sample keys.
 4. **Path-style confusion.** Setting an endpoint but assuming virtual-hosted
    addressing works on a store without wildcard DNS (or vice versa) produces
    `NoSuchBucket`/`AuthorizationHeaderMalformed` errors that look like

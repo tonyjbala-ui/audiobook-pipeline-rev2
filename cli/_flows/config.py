@@ -50,6 +50,26 @@ def node_packages(state: dict, host, windows: bool) -> tuple[int, list[str]]:
     return EXIT_OK, names
 
 
+def s3_pair_error(endpoint: str, bucket: str) -> str | None:
+    """Return a clear install-time error when S3 is half-configured (#356).
+
+    S3 is either fully configured (endpoint and bucket both set) or disabled
+    (both empty). An endpoint XOR bucket association must fail at install, not
+    later as a runtime 503 storage_disabled.
+    """
+    if bool(endpoint) == bool(bucket):
+        return None
+    if endpoint:
+        return (
+            "S3 is half-configured: S3_ENDPOINT is set but S3_BUCKET is empty; "
+            "set both or neither"
+        )
+    return (
+        "S3 is half-configured: S3_BUCKET is set but S3_ENDPOINT is empty; "
+        "set both or neither"
+    )
+
+
 def render_coordinator_env(state: dict, existing: dict) -> dict:
     return {
         "COORDINATOR_ID": _keep(existing, state.get("coordinator_id") or "", "COORDINATOR_ID"),
@@ -60,12 +80,14 @@ def render_coordinator_env(state: dict, existing: dict) -> dict:
         "REDIS_BIND": state.get("redis_bind") or "127.0.0.1",
         "REDIS_ADVERTISE": state.get("redis_advertise") or state.get("redis_bind") or "127.0.0.1",
         "S3_ENDPOINT": state.get("s3_endpoint") or "",
-        # Black-box external S3 (never deployed by the install): the keys are
-        # delivered only when the state file carries them, matching
-        # config/coordinator.yaml's ${S3_ACCESS_KEY} / ${S3_SECRET_KEY}. _keep
-        # so a rerun with empty state fields preserves hand-edited env values.
-        "S3_ACCESS_KEY": _keep(existing, state.get("s3_access_key") or "", "S3_ACCESS_KEY"),
-        "S3_SECRET_KEY": _keep(existing, state.get("s3_secret_key") or "", "S3_SECRET_KEY"),
+        # Black-box external S3 (never deployed by the install): bucket and keys
+        # come from the state file, matching config/coordinator.yaml's
+        # ${S3_BUCKET} / ${S3_ACCESS_KEY} / ${S3_SECRET_KEY}. A rerun with empty
+        # state fields preserves hand-edited env values; S3-disabled installs
+        # record none of them (no phantom bucket or generated keys).
+        "S3_BUCKET": state.get("s3_bucket") or existing.get("S3_BUCKET") or "",
+        "S3_ACCESS_KEY": state.get("s3_access_key") or existing.get("S3_ACCESS_KEY") or "",
+        "S3_SECRET_KEY": state.get("s3_secret_key") or existing.get("S3_SECRET_KEY") or "",
     }
 
 

@@ -28,10 +28,10 @@ endpoint) — the pipeline never generates them.
 | # | Artifact | Who supplies | Written to | Env var the code reads |
 | --- | --- | --- | --- | --- |
 | 1 | Endpoint URL | Installing human, out of band | `coordinator.env` (coordinator host) | `S3_ENDPOINT` |
-| 2 | Bucket name | Installing human, out of band | installed `config/coordinator.yaml` `s3.bucket` literal — edit the YAML; no env var | — |
+| 2 | Bucket name | Installing human, out of band | `coordinator.env` (coordinator host) | `S3_BUCKET` |
 | 3 | Access key | Installing human, out of band | `coordinator.env` (coordinator host) | `S3_ACCESS_KEY` |
 | 4 | Secret key | Installing human, out of band | `coordinator.env` (coordinator host) | `S3_SECRET_KEY` |
-| 5 | Region | Installing human, out of band | `coordinator.env` (coordinator host) | — (see note) |
+| 5 | Region | Installing human, out of band | installed `config/coordinator.yaml` `s3.region` literal — edit the YAML; no env var | — |
 
 ### Where each value goes
 
@@ -44,32 +44,30 @@ reads its storage settings from `config/coordinator.yaml`, which expands
 ```yaml
 s3:
   endpoint: "${S3_ENDPOINT}"
-  bucket: "audiobook-pipeline"
+  bucket: "${S3_BUCKET}"
   access_key: "${S3_ACCESS_KEY}"
   secret_key: "${S3_SECRET_KEY}"
   region: "us-east-1"
 ```
 
 So on the coordinator host, the installer writes `S3_ENDPOINT`,
-`S3_ACCESS_KEY`, and `S3_SECRET_KEY` into
-`/etc/audiobook/coordinator.env` (mode `0600`).
+`S3_BUCKET`, `S3_ACCESS_KEY`, and `S3_SECRET_KEY` into
+`/etc/audiobook/coordinator.env` (mode `0600`). They come from the state
+fields `s3_endpoint`, `s3_bucket`, `s3_access_key`, and `s3_secret_key`
+(`install.sh`: `--s3-endpoint`, `--s3-bucket`, `--s3-access-key`,
+`--s3-secret-key`). Set endpoint and bucket together or leave both empty:
+an endpoint XOR bucket pair fails at install with a clear message (#356).
+S3-disabled installs record none of these values, and a rerun with empty
+state fields preserves a hand-edited `S3_BUCKET` and keys in
+`coordinator.env`.
 
-**Two hard gaps the installer must know about (verified at this commit):**
+**One remaining hard gap the installer must know about:**
 
-1. **Bucket and region are not env-expandable here.** `bucket` is the literal
-   `"audiobook-pipeline"` and `region` is the literal `"us-east-1"`
-   (`config/coordinator.yaml:25, 28`). To run against a different bucket or
-   region, the installer must edit the `s3:` block in the installed
-   `config/coordinator.yaml` directly — the env file alone cannot change
-   them. This is a known defect; see
-   [`storage.md`, defect (b)](../docs/explanation/storage.md#defect-b-hardcoded-bucket-and-region-in-configcoordinatoryaml).
-2. **The install CLI only collects the endpoint.** `render_coordinator_env`
-   writes `S3_ENDPOINT` and nothing else storage-related
-   (`cli/_flows/config.py:35-45`); the state file exposes only `s3_endpoint`
-   (`deploy/examples/coordinator.example.yaml:30-32`). Bucket, access key,
-   secret key, and region are **not** collected or written by `audiobookctl`
-   at all. The installer must add them by hand to `coordinator.env` and, for
-   bucket/region, edit the installed YAML.
+1. **Region is not env-expandable here.** `region` is the literal
+   `"us-east-1"` (`config/coordinator.yaml:28`). To run against a different
+   region, edit the `s3:` block in the installed `config/coordinator.yaml`
+   directly — the env file cannot change it. This is a known defect; see
+   [`storage.md`, defect (b)](../docs/explanation/storage.md#defect-b-region-literal-in-configcoordinatoryaml).
 
 **Worker nodes — no S3 configuration.** Workers receive their storage
 instruction per job from the coordinator: the queue message carries the
@@ -114,13 +112,14 @@ pipeline populates the three prefix trees itself as jobs run.
 
    ```
    S3_ENDPOINT=<endpoint URL>
+   S3_BUCKET=<bucket name>
    S3_ACCESS_KEY=***
    S3_SECRET_KEY=***
    ```
 
-4. If the bucket name is not `audiobook-pipeline` or the region is not
-   `us-east-1`, edit the installed `config/coordinator.yaml` `s3:` block to
-   set them (they are literals, not env vars — see the gap above).
+4. If the region is not `us-east-1`, edit the installed
+   `config/coordinator.yaml` `s3:` block to set it (it is a literal, not an
+   env var — see the gap above).
 5. Restart the coordinator so it picks up the new env. Supervisors and
    worker nodes are not touched — new jobs carry the new resource to
    workers automatically.
@@ -136,10 +135,10 @@ coordinator only. Worker nodes are never touched.
    and input-scope validation enforce the coordinator's currently
    configured bucket, so a job issued against the old bucket cannot
    finish against the new declaration.
-2. Edit `/etc/audiobook/coordinator.env` on the coordinator host. If the
-   bucket or region changes, also edit the installed
-   `config/coordinator.yaml` `s3:` block — those are literals (see the gap
-   above).
+2. Edit `/etc/audiobook/coordinator.env` on the coordinator host, including
+   `S3_BUCKET` when the bucket changes. If the region changes, also edit the
+   installed `config/coordinator.yaml` `s3:` block — it is a literal (see
+   the gap above).
 3. Restart the coordinator only. New queue messages and presigned URLs
    carry the new resource to workers automatically; supervisors keep
    running untouched.

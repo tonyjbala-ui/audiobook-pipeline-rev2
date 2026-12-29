@@ -27,9 +27,11 @@ redis_bind: 10.0.0.5
 # the bind address.
 redis_advertise: 10.0.0.5
 
-# S3 endpoint for book packages and audio output.
-# Leave empty until you have an S3-compatible endpoint.
+# S3 endpoint and bucket for book packages and audio output.
+# Leave both empty for local file storage, or set both together.
+# Set s3_access_key and s3_secret_key with them when S3 is enabled.
 s3_endpoint: ""
+s3_bucket: ""
 
 # Leave empty to let the CLI generate the operator API key.
 # The CLI writes it to API_KEY_OPERATOR in coordinator.env.

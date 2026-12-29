@@ -103,7 +103,7 @@ Supervisor heartbeat response:
 1. Install Docker Engine and the Compose plugin. On a fresh Debian/Ubuntu host `audiobookctl` configures Docker's apt repo and installs `docker-ce` and `docker-compose-plugin`; when Docker and Compose are already ready it skips the packages, and on Docker Desktop/WSL2 it installs neither. Do not install database packages or a certificate client on the host.
 2. Run coordinator install. It writes `/etc/audiobook/coordinator.env` and copies the compose project to `/opt/audiobook/coordinator`. The unit runs `docker compose -f /opt/audiobook/coordinator/docker-compose.dev.yml up -d`.
 3. That compose project runs Redis, PostgreSQL, and the coordinator. The coordinator creates tables on startup, including `nodes`. The database user and database name come from the compose file.
-4. Create bucket `audiobook-pipeline` on the operator-provided external S3 endpoint. The product stack does not deploy storage; provision the store out of band (see [S3 provisioning](../how-to/s3-provisioning.md)).
+4. Create the S3 bucket on the operator-provided external S3 endpoint and supply its name, endpoint, and credentials at install (`--s3-bucket`, `--s3-endpoint`, `--s3-access-key`, `--s3-secret-key`; endpoint and bucket must be set together). The product stack does not deploy storage; provision the store out of band (see [S3 provisioning](../how-to/s3-provisioning.md)).
 5. Open the coordinator port to operators. The dev stand publishes Redis on `127.0.0.1` only. Public TLS is an operator proxy in front of port 8000.
 
 `config/coordinator.yaml` today lists `${API_KEY_1}` and `${API_KEY_2}` as if every key were static config. Implementation replaces that list with operator keys only. Node keys go in the `nodes` table, per ADR-005.

@@ -56,10 +56,11 @@ coordinator flags:
   --advertise <ip>    private IP nodes use to reach this host
                       (default: this host's primary private address)
   --s3-endpoint <url> external S3 endpoint; installs never deploy storage
-  --s3-access-key <key>  with --s3-endpoint; black-box S3 credentials
-  --s3-secret-key <key>  with --s3-endpoint
+  --s3-bucket <name>     with --s3-endpoint; bucket name (no default)
+  --s3-access-key <key>  with --s3-endpoint and --s3-bucket
+  --s3-secret-key <key>  with --s3-endpoint and --s3-bucket
 
-standalone also accepts the three --s3-* flags; without them the install
+standalone also accepts the four --s3-* flags; without them the install
 uses local file storage (single host only).
 
 node flags:
@@ -116,6 +117,7 @@ LLM_API_KEY=""
 LLM_SLOTS=""
 ADVERTISE=""
 S3_ENDPOINT=""
+S3_BUCKET=""
 S3_ACCESS_KEY=""
 S3_SECRET_KEY=""
 COORDINATOR_URL=""
@@ -145,6 +147,7 @@ while [ $# -gt 0 ]; do
     --llm-slots) LLM_SLOTS="${2:?--llm-slots needs a value}"; shift ;;
     --advertise) ADVERTISE="${2:?--advertise needs a value}"; shift ;;
     --s3-endpoint) S3_ENDPOINT="${2:?--s3-endpoint needs a value}"; shift ;;
+    --s3-bucket) S3_BUCKET="${2:?--s3-bucket needs a value}"; shift ;;
     --s3-access-key) S3_ACCESS_KEY="${2:?--s3-access-key needs a value}"; shift ;;
     --s3-secret-key) S3_SECRET_KEY="${2:?--s3-secret-key needs a value}"; shift ;;
     --coordinator-url) COORDINATOR_URL="${2:?--coordinator-url needs a value}"; shift ;;
@@ -205,13 +208,15 @@ STATE_PATH="/etc/audiobook/$ROLE.yaml"
 
 # S3 flags are one all-or-nothing set, and only coordinator/standalone take
 # them: nodes hold no S3 configuration (issue #289, black-box storage).
-if [ -n "$S3_ENDPOINT$S3_ACCESS_KEY$S3_SECRET_KEY" ]; then
+if [ -n "$S3_ENDPOINT$S3_BUCKET$S3_ACCESS_KEY$S3_SECRET_KEY" ]; then
   if [ "$ROLE" = node ]; then
     die "nodes hold no S3 configuration; storage is delivered per job by the coordinator"
   fi
-  [ -n "$S3_ENDPOINT" ] || die "--s3-endpoint is required with --s3-access-key/--s3-secret-key"
+  if [ -z "$S3_ENDPOINT" ] || [ -z "$S3_BUCKET" ]; then
+    die "S3 is half-configured: --s3-endpoint and --s3-bucket must both be set"
+  fi
   { [ -n "$S3_ACCESS_KEY" ] && [ -n "$S3_SECRET_KEY" ]; } \
-    || die "--s3-access-key and --s3-secret-key are required with --s3-endpoint"
+    || die "--s3-access-key and --s3-secret-key are required with --s3-endpoint and --s3-bucket"
 fi
 
 render_state() {
@@ -227,6 +232,7 @@ api_url: http://127.0.0.1:8000/api/v1
 redis_bind: 127.0.0.1
 redis_advertise: 127.0.0.1
 s3_endpoint: "$(yq "$S3_ENDPOINT")"
+s3_bucket: "$(yq "$S3_BUCKET")"
 s3_access_key: "$(yq "$S3_ACCESS_KEY")"
 s3_secret_key: "$(yq "$S3_SECRET_KEY")"
 operator_api_key: ""
@@ -248,6 +254,7 @@ api_url: http://$(yq "$ADVERTISE"):8000/api/v1
 redis_bind: "$(yq "$ADVERTISE")"
 redis_advertise: "$(yq "$ADVERTISE")"
 s3_endpoint: "$(yq "$S3_ENDPOINT")"
+s3_bucket: "$(yq "$S3_BUCKET")"
 s3_access_key: "$(yq "$S3_ACCESS_KEY")"
 s3_secret_key: "$(yq "$S3_SECRET_KEY")"
 operator_api_key: ""
