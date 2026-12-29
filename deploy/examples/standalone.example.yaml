@@ -32,8 +32,10 @@ s3_bucket: ""
 # Leave empty to let the CLI generate the operator API key.
 operator_api_key: ""
 
-# Queues the local node serves. Use [prep] when the machine has no GPU.
-# Use [prep, convert] when it has a GPU and you want both.
+# Queues the local node may serve. Keep [prep, convert] on a GPU-less host
+# too: the coordinator keeps convert in effective_queues only when the node
+# reports a GPU or a live TTS endpoint exists. Use [prep] only to opt out of
+# convert entirely.
 queues:
   - prep
   - convert

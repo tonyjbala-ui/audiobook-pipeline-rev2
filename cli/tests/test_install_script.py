@@ -8,6 +8,7 @@ product issues to file, never things a test works around.
 """
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -21,12 +22,13 @@ STATE_START = re.compile(r"^# --- (/etc/audiobook/\S+) ---$")
 STATE_END = "# --- commands ---"
 
 
-def dry_run(args: list[str]) -> subprocess.CompletedProcess:
+def dry_run(args: list[str], env: dict | None = None) -> subprocess.CompletedProcess:
     return subprocess.run(
         ["sh", str(SCRIPT)] + args + ["--dry-run"],
         capture_output=True,
         text=True,
         cwd=REPO_ROOT,
+        env=env,
     )
 
 
@@ -46,7 +48,9 @@ def test_standalone_defaults() -> None:
     assert state["api_url"] == "http://127.0.0.1:8000/api/v1"
     assert state["redis_bind"] == "127.0.0.1"
     assert "llm" not in state
-    assert state["queues"] == ["prep"]  # test hosts have no GPU
+    # #364: convert stays allowed even on a GPU-less host; the coordinator's
+    # effective_queues gates it on a GPU or live TTS endpoint.
+    assert state["queues"] == ["prep", "convert"]
 
 
 def test_standalone_does_not_require_llm_url() -> None:
@@ -277,12 +281,47 @@ def test_tts_api_install_flags_are_removed() -> None:
     assert "unknown argument" in proc.stderr
 
 
-def test_standalone_without_gpu_queues_prep_only_and_has_no_tts_api_block() -> None:
+def test_standalone_without_gpu_defaults_to_prep_convert_and_has_no_tts_api_block() -> None:
     proc = dry_run(["standalone"])
     assert proc.returncode == 0, proc.stderr
     state = state_yaml(proc)
-    assert state["queues"] == ["prep"]
+    assert state["queues"] == ["prep", "convert"]
     assert "tts_api" not in state
+
+
+def test_standalone_with_gpu_defaults_to_prep_convert(tmp_path) -> None:
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    nvidia_smi = fake_bin / "nvidia-smi"
+    nvidia_smi.write_text("#!/bin/sh\nexit 0\n")
+    nvidia_smi.chmod(0o755)
+    env = dict(os.environ)
+    env["PATH"] = f"{fake_bin}{os.pathsep}{env.get('PATH', '')}"
+
+    proc = dry_run(["standalone"], env=env)
+    assert proc.returncode == 0, proc.stderr
+    assert state_yaml(proc)["queues"] == ["prep", "convert"]
+
+
+def test_standalone_explicit_queues_override_wins() -> None:
+    for queues in ("prep", "convert", "prep,convert"):
+        proc = dry_run(["standalone", "--queues", queues])
+        assert proc.returncode == 0, proc.stderr
+        assert state_yaml(proc)["queues"] == queues.split(",")
+
+
+def test_standalone_explicit_prep_only_override_wins_with_gpu(tmp_path) -> None:
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    nvidia_smi = fake_bin / "nvidia-smi"
+    nvidia_smi.write_text("#!/bin/sh\nexit 0\n")
+    nvidia_smi.chmod(0o755)
+    env = dict(os.environ)
+    env["PATH"] = f"{fake_bin}{os.pathsep}{env.get('PATH', '')}"
+
+    proc = dry_run(["standalone", "--queues", "prep"], env=env)
+    assert proc.returncode == 0, proc.stderr
+    assert state_yaml(proc)["queues"] == ["prep"]
 
 
 def test_gpu_less_convert_queues_are_allowed_in_state() -> None:

@@ -12,7 +12,8 @@
 #        --redis-password <password>
 #
 # The state file stays the source of truth for reconfiguration: after install,
-# edit /etc/audiobook/<role>.yaml and rerun this script (or the CLI directly).
+# edit /etc/audiobook/<role>.yaml and rerun its CLI install directly, or rerun
+# this script with --force-state to regenerate the state from flags.
 # This script never overwrites an existing state file unless --force-state is
 # given.
 #
@@ -47,7 +48,9 @@ common flags:
 
 standalone flags:
   --node-id <id>       local node id (default: local)
-  --queues <list>      comma list (default: prep,convert with a GPU, else prep)
+  --queues <list>      comma list (default: prep,convert; the coordinator drops
+                       convert from effective_queues without a GPU or live
+                       TTS endpoint, so keep both unless opting out of convert)
   --llm-url <url>      deprecated/ignored; register LLM endpoints on the coordinator
   --llm-api-key <key>  deprecated/ignored
   --llm-slots <n>      deprecated/ignored
@@ -172,16 +175,14 @@ detect_private_ip() {
     || true
 }
 
-has_gpu() {
-  command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1
-}
-
 case "$ROLE" in
   standalone)
     : "${NODE_ID:=local}"
-    if [ -z "$QUEUES" ]; then
-      if has_gpu; then QUEUES="prep,convert"; else QUEUES="prep"; fi
-    fi
+    # #364: keep convert allowed by default even on a GPU-less host. The
+    # coordinator computes effective_queues from allowed_queues, hardware and
+    # live TTS endpoints (#303), dropping convert until a GPU or endpoint is
+    # available. An explicit --queues value still wins.
+    : "${QUEUES:=prep,convert}"
     : "${LLM_SLOTS:=4}"
     ;;
   coordinator)
@@ -434,8 +435,10 @@ Installed. Next steps:
     systemctl status audiobook-supervisor.service --no-pager
     docker ps --filter name=audiobook
 
-  Reconfigure by editing $STATE_PATH and rerunning:
-    sudo sh install.sh $ROLE --source $SRC_DIR
+  Reconfigure by editing $STATE_PATH and rerunning its CLI install:
+    sudo PYTHONPATH=$SRC_DIR $VENV_DIR/bin/python -m cli $ROLE install --state $STATE_PATH
+  or regenerate the state from flags:
+    sudo sh install.sh $ROLE --source $SRC_DIR --force-state
 
   Note: standalone binds Redis to localhost, so other machines cannot join
   this instance as nodes.
@@ -451,7 +454,9 @@ Installed as node $(yq "$NODE_ID"). Next steps:
 
   First start builds all images (minutes; the TTS image pulls CUDA wheels).
 
-  Reconfigure by editing $STATE_PATH and rerunning:
-    sudo sh install.sh $ROLE --source $SRC_DIR
+  Reconfigure by editing $STATE_PATH and rerunning its CLI install:
+    sudo PYTHONPATH=$SRC_DIR $VENV_DIR/bin/python -m cli $ROLE install --state $STATE_PATH
+  or regenerate the state from flags:
+    sudo sh install.sh $ROLE --source $SRC_DIR --force-state
 EOF
 fi

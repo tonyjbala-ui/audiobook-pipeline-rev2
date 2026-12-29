@@ -64,7 +64,9 @@ curl -fsSL https://raw.githubusercontent.com/TyTech99/audiobook-pipeline-rev2/ma
   --redis-password <REDIS_PASSWORD>
 ```
 
-The script creates a small venv at `/opt/audiobook/venv` for the installer's own two Python dependencies; the pipeline itself runs in Docker containers and never uses it. Reconfigure by editing `/etc/audiobook/<role>.yaml` and rerunning the script. A rerun with an unchanged state is a no-op, same as the CLI.
+The script creates a small venv at `/opt/audiobook/venv` for the installer's own two Python dependencies; the pipeline itself runs in Docker containers and never uses it. Reconfigure by editing `/etc/audiobook/<role>.yaml` and rerunning its CLI install (or rerun `install.sh` with `--force-state` to regenerate the state from flags). A rerun with an unchanged state is a no-op, same as the CLI.
+
+Standalone installs default their local node to `queues: [prep, convert]`. The coordinator keeps `convert` in `effective_queues` only when the node reports a GPU or the coordinator has a live TTS endpoint, so a GPU-less host is safe by default and starts accepting convert work once an endpoint is registered. Pass `--queues prep` only to opt out of convert entirely.
 
 If any step of `install.sh` fails, it names the failing step and tells you to file a GitHub issue. Do not work around a failing step by hand; the issue is the product bug report this project depends on.
 
@@ -76,9 +78,9 @@ One Debian or Ubuntu host runs the coordinator and the only node.
 sudo cp deploy/examples/standalone.example.yaml /etc/audiobook/standalone.yaml
 ```
 
-Edit `queues` in the state file. Use `[prep]` when the machine has no GPU. Use `[prep, convert]` when it has a GPU.
+The example state file keeps `queues: [prep, convert]` for GPU-less endpoint hosts too. The coordinator drops `convert` from `effective_queues` until the node reports a GPU or a live TTS endpoint is registered. Edit `queues` to `[prep]` only if this node should never accept convert jobs. An existing install from before #364 may still have `queues: [prep]` in `/etc/audiobook/standalone.yaml`; change it to include `convert` and rerun `cli standalone install` (no database edit is needed).
 
-If this machine runs convert jobs, verify the GPU first.
+If this machine runs local GPU convert recipes, verify the GPU first.
 
 ```bash
 nvidia-smi

@@ -622,6 +622,32 @@ def test_standalone_invites_a_local_node_and_checks_its_key():
     assert patched_body["working_hours"] == {"enabled": False, "start": "00:00", "end": "23:59", "timezone": "UTC"}
 
 
+def test_standalone_flow_defaults_to_prep_convert_when_state_omits_queues():
+    host = MemoryHost(gpu=False)
+    api = FakeApi()
+    state = coordinator_state()
+    state.update({"node_id": "local", "probe_image": "audiobook-probe:dev"})
+    result = install_standalone(host, state, api, [])
+    assert result["code"] == EXIT_OK
+    patch_calls = [c for c in api.calls if c[0] == "patch_node"]
+    assert patch_calls[0][2]["allowed_queues"] == ["prep", "convert"]
+
+
+def test_standalone_flow_preserves_explicit_prep_only_queues():
+    host = MemoryHost(gpu=False)
+    api = FakeApi()
+    state = coordinator_state()
+    state.update({
+        "node_id": "local",
+        "queues": ["prep"],
+        "probe_image": "audiobook-probe:dev",
+    })
+    result = install_standalone(host, state, api, [])
+    assert result["code"] == EXIT_OK
+    patch_calls = [c for c in api.calls if c[0] == "patch_node"]
+    assert patch_calls[0][2]["allowed_queues"] == ["prep"]
+
+
 def test_standalone_gpu_less_node_env_carries_skip_and_no_tts_api():
     host = MemoryHost(gpu=False)
     api = FakeApi()

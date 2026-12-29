@@ -199,7 +199,7 @@ POST /workers/register
 }
 ```
 
-The supervisor sends those `working_hours`, and the node row keeps them. A worker registration may repeat the block, but the coordinator does not let the container change the node's hours or queues. Capabilities are a free-form dict the coordinator accepts but does not store (`coordinator/services/workers.py:27-70`); the prep worker registers only `llm_slots`.
+The supervisor sends those `working_hours`, and the node row keeps them. A worker registration may repeat the block, but the coordinator does not let the container change the node's hours or queues. Capabilities are a free-form dict the coordinator accepts but does not store (`coordinator/services/workers.py:27-70`); the prep worker registers only `llm_slots`. A 409 for a queue outside the node's `effective_queues` includes the required queue and the node's allowed/effective queues; the TTS worker logs that actionable mismatch and retries registration with capped backoff instead of loop-crashing (#364).
 
 Workers send heartbeats every 30 seconds. The supervisor does the same for the node. If the coordinator receives no worker heartbeat for 2 minutes, that container is marked offline and its in-progress jobs are returned to the queue. A missed supervisor heartbeat marks the node offline and leaves the node record in place.
 

@@ -39,6 +39,56 @@ class JobCancelled(Exception):
         super().__init__(f"Job {job_id} was cancelled")
 
 
+class WorkerRegistrationRefused(RuntimeError):
+    """Coordinator refused worker registration with an actionable message."""
+
+
+def _registration_refused_message(worker_type: str, node_id: str, response) -> str:
+    """Turn a coordinator 409 registration body into an actionable message (#364)."""
+    try:
+        error = (response.json() or {}).get("error") or {}
+    except Exception:
+        error = {}
+    if not isinstance(error, dict):
+        error = {}
+    details = error.get("details") if isinstance(error.get("details"), dict) else {}
+    if details.get("reason") == "queue_mismatch":
+        needed = str(
+            details.get("required_queue") or ("convert" if worker_type == "tts" else "prep")
+        )
+        allowed = details.get("allowed_queues") or []
+        effective = details.get("effective_queues") or []
+        requested = details.get("requested_queues") or []
+        if needed == "convert":
+            fix = (
+                "Fix: allow 'convert' on this node (fresh standalone installs "
+                "default to queues [prep, convert]; edit queues in "
+                "/etc/audiobook/<role>.yaml to include convert and rerun the "
+                "install, or reinstall a node with --queues prep,convert). On a "
+                "GPU-less node also register a live TTS endpoint on the "
+                "coordinator so convert becomes effective; a local GPU node "
+                "must report its GPU."
+            )
+        else:
+            fix = (
+                f"Fix: allow '{needed}' on this node (edit queues in "
+                "/etc/audiobook/<role>.yaml to include it and rerun the install, "
+                f"or reinstall the node with --queues including {needed})."
+            )
+        return (
+            f"{worker_type.upper()} worker registration refused for node "
+            f"'{node_id}': needs queue '{needed}', node allowed_queues={allowed}, "
+            f"effective_queues={effective}, requested_queues={requested}. {fix}"
+        )
+    message = str(error.get("message") or getattr(response, "text", "") or "HTTP 409")
+    state = details.get("state")
+    suffix = f" (node state: {state})" if state else ""
+    return (
+        f"{worker_type.upper()} worker registration refused for node "
+        f"'{node_id}': {message}{suffix}."
+    )
+
+
 class RecipeRunner:
     """Runs the recipe container. Tests replace this with a stub."""
 
@@ -187,6 +237,12 @@ class DockerRecipeRunner(RecipeRunner):
 
 class TTSWorker:
     foreign_pin_backoff = 0.5
+    # #364: a refused registration retries with capped exponential backoff
+    # inside this process instead of crashing the container into a Docker
+    # restart loop. The queue becomes effective once the node/endpoint config
+    # is fixed (or the next node heartbeat recomputes effective_queues).
+    register_backoff_initial = 5.0
+    register_backoff_max = 60.0
     _foreign_pin_logged_job_id: str | None = None
 
     def __init__(
@@ -414,7 +470,27 @@ class TTSWorker:
                 },
             },
         )
+        if response.status_code == 409:
+            raise WorkerRegistrationRefused(
+                _registration_refused_message("tts", self.node_id, response)
+            )
         response.raise_for_status()
+
+    def _register_with_backoff(self) -> None:
+        delay = self.register_backoff_initial
+        while True:
+            try:
+                self.register()
+                return
+            except WorkerRegistrationRefused as exc:
+                logger.error(
+                    "%s Retrying registration in %.0fs (max %.0fs).",
+                    exc,
+                    delay,
+                    self.register_backoff_max,
+                )
+                time.sleep(delay)
+                delay = min(delay * 2, self.register_backoff_max)
 
     def heartbeat(self, current_job: str | None = None) -> None:
         response = self.http.post(
@@ -771,7 +847,7 @@ class TTSWorker:
         return {"job_id": job_id, "output_url": output_url}
 
     def run(self, max_jobs: int | None = None) -> None:
-        self.register()
+        self._register_with_backoff()
         jobs_processed = 0
         while max_jobs is None or jobs_processed < max_jobs:
             try:

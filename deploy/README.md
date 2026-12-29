@@ -75,13 +75,13 @@ Use this when one Linux host runs the coordinator and the only node.
 sudo cp deploy/examples/standalone.example.yaml /etc/audiobook/standalone.yaml
 ```
 
-2. If this machine should take convert jobs, check the GPU.
+2. If this machine should run local GPU convert recipes, check the GPU.
 
 ```bash
 nvidia-smi
 ```
 
-If that command fails, edit `queues` in the state file so the only entry is `prep`.
+The example state file keeps `queues: [prep, convert]`. A GPU-less host keeps both queues and becomes convert-effective once a live TTS endpoint is registered on the coordinator; the coordinator drops `convert` from `effective_queues` until then. Edit `queues` to `[prep]` only to never accept convert work. An existing install whose state still says `[prep]` needs `convert` added there and a rerun of `cli standalone install`; no database edit is needed.
 
 3. Install.
 
@@ -189,7 +189,7 @@ sudo docker ps --filter name=audiobook-supervisor
 Do everything in the prep section, with these differences.
 
 - Install the NVIDIA driver before the CLI. `nvidia-smi` must print the GPU.
-- Invite with `--queues convert`, or `--queues prep,convert` when the same machine does both. Set `queues` in the state file to match.
+- Invite with `--queues convert`, or `--queues prep,convert` when the same machine does both. Set `queues` in the state file to match. A GPU-less host using an endpoint recipe uses `--queues prep,convert` and needs no GPU driver or GPU images; register the TTS endpoint on the coordinator so `convert` becomes effective.
 - On Linux, the package list adds `nvidia-container-toolkit` when NVIDIA's toolkit binaries are absent, even if Docker is already ready. On a fresh Debian/Ubuntu host the CLI first configures NVIDIA's toolkit apt repo and key.
 - On Windows, after install, set `gpu` in `C:\ProgramData\audiobook\hardware.json`. The installer writes `gpu` as null.
 

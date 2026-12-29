@@ -198,6 +198,31 @@ def test_worker_register_rejected_until_node_is_up_and_not_draining(app):
     assert app.post("/api/v1/workers/register", headers=key, json=body).status_code == 409
 
 
+def test_worker_register_queue_mismatch_names_queues_and_fix_inputs(app):
+    # #364: the 409 body carries the data the TTS worker needs to fail loud.
+    invited = _invite(app, node_id="prep-only", queues=["prep"])
+    assert _register(app, "prep-only", invited["node_api_key"], queues=["prep"]).status_code == 200
+    response = app.post(
+        "/api/v1/workers/register",
+        headers={"Authorization": f"Bearer {invited['node_api_key']}"},
+        json={
+            "worker_id": str(uuid4()),
+            "node_id": "prep-only",
+            "type": "tts",
+            "queues": ["convert"],
+        },
+    )
+    assert response.status_code == 409
+    error = response.json()["error"]
+    assert error["message"] == "queues are outside the node's effective queues"
+    details = error["details"]
+    assert details["reason"] == "queue_mismatch"
+    assert details["required_queue"] == "convert"
+    assert details["requested_queues"] == ["convert"]
+    assert details["allowed_queues"] == ["prep"]
+    assert details["effective_queues"] == ["prep"]
+
+
 def test_probe_pass_and_expiry(app, sql):
     invited = _invite(app, node_id="probe-box", queues=["prep"])
     key = {"Authorization": f"Bearer {invited['node_api_key']}"}

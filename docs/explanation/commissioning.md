@@ -43,8 +43,8 @@ PostgreSQL table `nodes`:
 | `key_hash` | SHA-256 of the current node key. Null after decommission. |
 | `previous_key_hash` | Set during rotation. Null otherwise. |
 | `previous_key_expires_at` | Old key dies 10 minutes after rotation. |
-| `allowed_queues` | `prep`, `convert`, or both. Set by the operator at invite. |
-| `effective_queues` | Overlap of `allowed_queues` and the latest hardware report. |
+| `allowed_queues` | `prep`, `convert`, or both. Set by the operator at invite; standalone installs default to both. |
+| `effective_queues` | Overlap of `allowed_queues`, the latest hardware report, and convert capability (GPU or live TTS endpoint, #303). |
 | `hardware` | Last JSON report from the supervisor. |
 | `working_hours` | JSON. Source of truth. Containers do not override it. |
 | `last_heartbeat_at` | Supervisor heartbeat. |
@@ -209,7 +209,7 @@ The supervisor passes the environment below on every start, probe or real. It do
 - GPU devices and the model mount only for `tts`, and only when the node hardware report includes a GPU
 - `GPU_DEVICE` (from `/etc/audiobook/node.env`), passed through to workers — only TTS uses it: it pins the worker and the recipe containers it starts to specific host GPUs (`all` or unset requests every GPU). See the GPU pinning section of the deploy README.
 
-The container registers with the queues from the node's `effective_queues` for its type, not from a copy of the supervisor YAML baked into the image.
+The container registers with the queues from the node's `effective_queues` for its type, not from a copy of the supervisor YAML baked into the image. If the coordinator refuses registration because the queue is not effective (409), it returns the required queue plus the node's allowed and effective queues; the TTS worker logs that actionable mismatch and retries with capped backoff instead of crash-looping, and becomes usable once the queue is made effective (#364).
 
 ## Single-host dev stand
 

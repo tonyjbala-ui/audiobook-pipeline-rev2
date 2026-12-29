@@ -199,7 +199,12 @@ def install_standalone(host, state: dict, api, messages: list[str], force: bool 
         "coordinator_id": env["COORDINATOR_ID"],
         "node_api_key": "",
         "operator_api_key": env["API_KEY_OPERATOR"],
-        "queues": list(state.get("queues") or ["prep"]),
+        # #364: standalone allows convert by default. The coordinator's
+        # effective_queues gates convert on a reported GPU or a live TTS
+        # endpoint (#303), so a GPU-less/no-endpoint node gets prep only until
+        # an endpoint exists. An explicit state queues value (including
+        # ["prep"]) still wins.
+        "queues": list(state.get("queues") or ["prep", "convert"]),
         "working_hours": state.get("working_hours") or dict(WORKING_HOURS_OFF),
         # #107: node state carries prototype/production so registration can
         # declare which routing policy this node participates in.

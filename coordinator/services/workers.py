@@ -42,7 +42,23 @@ def register_worker(conn: Connection, body: dict, node_id: str, settings: Settin
     effective = list(row["effective_queues"] or [])
     queues = body.get("queues") or []
     if needed not in effective or needed not in queues or any(queue not in effective for queue in queues):
-        raise ApiError(409, "invalid_state", "queues are outside the node's effective queues")
+        # #364: make the refusal actionable. The worker names the queue it
+        # needs vs the node's allowed/effective queues and tells the operator
+        # how to fix it instead of surfacing an opaque 409.
+        raise ApiError(
+            409,
+            "invalid_state",
+            "queues are outside the node's effective queues",
+            {
+                "reason": "queue_mismatch",
+                "node_id": node_id,
+                "worker_type": worker_type,
+                "required_queue": needed,
+                "requested_queues": list(queues),
+                "allowed_queues": list(row["allowed_queues"] or []),
+                "effective_queues": effective,
+            },
+        )
     probe_id = body.get("probe_id")
     if probe_id is not None:
         probe = conn.execute(

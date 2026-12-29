@@ -471,7 +471,7 @@ Requires an **operator** key. Only jobs not in a terminal state can be cancelled
 POST /workers/register
 ```
 
-Requires a **node** key. `node_id` must already be `commissioned` or `offline`. `pending`, `draining`, and `decommissioned` return 409. The coordinator ignores `working_hours` on this call and keeps the node record's copy. `queues` must be a subset of the node's `effective_queues`.
+Requires a **node** key. `node_id` must already be `commissioned` or `offline`. `pending`, `draining`, and `decommissioned` return 409. The coordinator ignores `working_hours` on this call and keeps the node record's copy. `queues` must be a subset of the node's `effective_queues`. A queue mismatch returns 409 with `error.details` carrying `reason: "queue_mismatch"`, `required_queue`, `requested_queues`, `allowed_queues`, and `effective_queues` so the worker can report an actionable error.
 
 **Request:**
 
@@ -644,7 +644,7 @@ Node key. Supervisor calls this on startup.
 }
 ```
 
-`effective_queues` is the overlap of `allowed_queues` and what the hardware report can run. No GPU drops `convert`. The coordinator replaces `working_hours` with the body of this call so the supervisor config is what gets stored. Register is idempotent while the node is `pending`, `commissioned`, `offline`, or `draining`. A second register refreshes hardware and does not return 409 because a heartbeat arrived recently. `draining` stays `draining`. The other three become `commissioned`. `decommissioned` returns 401 because the key is gone.
+`effective_queues` is the overlap of `allowed_queues` and what the hardware report and coordinator capability can run. No GPU drops `convert` unless a live TTS endpoint model is available for GPU-less API recipes (#303). The coordinator replaces `working_hours` with the body of this call so the supervisor config is what gets stored. Register is idempotent while the node is `pending`, `commissioned`, `offline`, or `draining`. A second register refreshes hardware and does not return 409 because a heartbeat arrived recently. `draining` stays `draining`. The other three become `commissioned`. `decommissioned` returns 401 because the key is gone.
 
 ### Node heartbeat
 
