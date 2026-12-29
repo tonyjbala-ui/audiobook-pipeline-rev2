@@ -286,10 +286,59 @@ The `qc-report.json` file contains the detailed quality control results.
       "tail_ms": 3000
     }
   },
+  "duration_gate": {
+    "passed": true,
+    "reason": null,
+    "failures": [],
+    "band": {"min_wpm": 90.0, "max_wpm": 220.0},
+    "short_chapter_max_words": 25,
+    "chapters": [
+      {
+        "chapter": 1,
+        "title": "Chapter One",
+        "word_count": 3200,
+        "duration_seconds": 1280.0,
+        "wpm": 150.0,
+        "min_wpm": 90.0,
+        "max_wpm": 220.0,
+        "passed": true,
+        "reason": null,
+        "short_chapter_exempt": false
+      }
+    ],
+    "whole_book": {
+      "scope": "whole_book",
+      "word_count": 85000,
+      "duration_seconds": 34000.0,
+      "wpm": 150.0,
+      "min_wpm": 90.0,
+      "max_wpm": 220.0,
+      "passed": true,
+      "reason": null,
+      "short_chapter_exempt": false
+    }
+  },
   "errors": [],
   "warnings": []
 }
 ```
+
+The `duration_gate` block is the deterministic duration-vs-word-count check
+(#366). Per chapter and whole book it records the clean script word count,
+finished audio duration, measured WPM, band applied, pass/fail, and a reason
+on failure (for example `chapter 1 measured 859.25 WPM, above max 220 WPM
+(possible audio truncation)`). The default band is **90–220 WPM inclusive**,
+configurable per recipe via `recipe.yaml qc.wpm_band`; invalid band config
+fails the job loudly. Word counts come from the clean narrator script
+(`script.json` segment text), never annotated or pronunciation-rendered TTS
+text, and the whole-book duration is the finished `full.wav` duration. A
+chapter failure fails the job even if the whole book is in band, and a
+whole-book failure fails the job even if every chapter passes. Zero/missing
+words or duration fail closed. Chapters with fewer than 25 clean words (for
+example a title-only chapter) are exempt from the lower bound only; the upper
+bound still applies and the chapter remains in the whole-book totals. All
+recipes exit nonzero on failure and write this report; the worker also
+refuses to mark a job complete unless `duration_gate.passed` is true.
 
 ## Validation Rules
 
@@ -305,5 +354,6 @@ An audiobook package is valid if and only if:
 8. **Duration**: No chapter exceeds 120 minutes
 9. **Credits**: Opening and closing credits present
 10. **Sample**: Retail sample present (1–5 minutes)
+11. **Duration vs script**: Per chapter and whole-book measured WPM from finished audio duration and clean script words is inside the recipe's `qc.wpm_band` (default 90–220 WPM inclusive), with no zero/missing inputs; `qc-report.json duration_gate.passed` must be true
 
 If any validation fails, the job is marked `convert_failed` with detailed error messages in the QC report.

@@ -308,6 +308,7 @@ recipe's job ends at narration that does.
 | **noise floor** | The level of the quietest non-speech moment; ACX requires ≤ −60 dB RMS | `qc.max_noise_floor_db` |
 | **room tone** | Deliberate silence framing every chapter — 1–5 s at the head and tail, per the ACX file spec | `mastering.room_tone_ms.head/tail` |
 | **QC** | Measured verification after mastering: loudness within tolerance, peak, noise floor, minimum duration; chapters that fail are rejected | `mastering-chain.yaml qc`; `qc-report.json` |
+| **duration / WPM gate** | Finished audio duration vs clean script word count, per chapter and whole book; outside the recipe's plausible WPM band the job fails and cannot mark complete. Default band is 90–220 WPM inclusive; per-recipe override in `recipe.yaml qc.wpm_band`; clean script words only (annotations and pronunciation respellings never change the count) | `recipe/common/qc.py`; `recipe.yaml qc.wpm_band`; `qc-report.json duration_gate` |
 
 The ACX numbers the pipeline enforces on every recipe's output:
 
@@ -320,6 +321,45 @@ The ACX numbers the pipeline enforces on every recipe's output:
 | Room tone | 1–5 s at head and tail of each file | `mastering.room_tone_ms` |
 | Credits | Opening and closing credits as separate files | `mp3/opening-credits.mp3`, `mp3/closing-credits.mp3` |
 | Retail sample | 5 minutes or less, taken from the audiobook | `mp3/retail-sample.mp3` |
+
+### Duration-vs-word-count sanity gate (#366)
+
+Every recipe runs the deterministic duration gate in `common/qc.py` and
+records the result in `qc-report.json` under `duration_gate` (per chapter and
+whole book: word count, finished audio duration, measured WPM, band applied,
+pass/fail and failure reason). The default plausible narration band is
+**90–220 WPM inclusive**; speaking rate is a recipe property, so a recipe
+overrides it in `recipe.yaml`:
+
+```yaml
+qc:
+  wpm_band:
+    min_wpm: 90
+    max_wpm: 220
+```
+
+Invalid band config (non-positive, non-numeric, non-finite, or `min_wpm >=
+max_wpm`) fails the job loudly before synthesis — it never silently defaults.
+The word count comes from the **clean narrator script** (`script.json` segment
+text), never annotated or pronunciation-rendered TTS text, so lexicon phoneme
+tags or alias respellings cannot inflate or deflate it. A word is a Unicode
+word-core token (letters/digits with internal apostrophes); punctuation and
+markup contribute no words, and hyphenated compounds count as two tokens. The
+whole-book gate compares total clean script words with the finished
+`full.wav` duration.
+
+Edge cases fail closed: zero/missing word count or duration fails with a
+reason and never divides by zero. A chapter with fewer than 25 clean words
+(for example a title-only chapter) is exempt from the **lower** WPM bound
+because room tone dominates its short duration; it still must have positive
+words and duration, is still checked against the upper bound, and still
+contributes to the whole-book totals where the band applies unconditionally.
+
+A chapter failure fails the job even when the whole-book average is in band,
+and a whole-book failure fails the job even when every chapter passes. All
+three recipes write the report and exit nonzero; the worker's output
+validator also refuses to mark a job complete unless `duration_gate.passed`
+is true.
 
 ### Retail packaging (the pipeline's output spec)
 
@@ -365,8 +405,10 @@ pipeline's spec.
    docs/reference/audiobook-package.md. Copy them from an existing recipe
    and leave the pipeline's bar alone.
 8. **Let the QC gates judge the narration.** The inherited thresholds —
-   loudness in band, peak ≤ −3 dBTP, noise floor ≤ −60 dB, room tone 1–5 s —
-   reject what misses. Fix the narration, not the bar.
+   loudness in band, peak ≤ −3 dBTP, noise floor ≤ −60 dB, room tone 1–5 s,
+   and the duration-vs-word-count gate (default 90–220 WPM inclusive;
+   `qc.wpm_band` in `recipe.yaml`) — reject what misses. Fix the narration,
+   not the bar.
 9. **Add pure-helper tests** under `tests/` (no engine install required) and
    run the shared suite too: `recipe/common/tests` bootstraps its import path
    via its `conftest.py`.

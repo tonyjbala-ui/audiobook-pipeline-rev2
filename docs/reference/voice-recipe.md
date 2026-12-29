@@ -203,6 +203,9 @@ packaging:
 qc:
   reference_hash: "sha256:abc123..."
   acx_compliant: true       # Run full ACX spec check before accepting
+  wpm_band:                 # Finished audio duration vs clean script words
+    min_wpm: 90             # Default 90; inclusive lower bound
+    max_wpm: 220            # Default 220; inclusive upper bound
 
 # Docker image (pre-built, versioned)
 image:
@@ -358,6 +361,36 @@ pronunciation:
 | `cover_art.max_size` | int | No | Maximum cover art size in pixels |
 | `cover_art.format` | string | No | Cover art format: `jpeg`, `png` |
 
+### qc
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `wpm_band.min_wpm` | number | No | Inclusive lower bound for the duration-vs-word-count gate; default `90` |
+| `wpm_band.max_wpm` | number | No | Inclusive upper bound for the duration-vs-word-count gate; default `220` |
+
+The recipe's `qc.wpm_band` configures the deterministic duration gate
+(`common/qc.py`, #366): finished audio duration is compared with the clean
+narrator-script word count per chapter and for the whole book. The band is a
+recipe property because speaking rate varies by engine and voice; absent
+configuration uses the documented 90–220 WPM default, while invalid config
+(non-positive, non-numeric, non-finite, or `min_wpm >= max_wpm`) fails the job
+loudly rather than defaulting. Bounds are inclusive.
+
+Each produced chapter is measured from its finished mastered WAV and the
+whole book from the finished `full.wav`; the clean script (`script.json`
+segment text) is the word authority — annotated or pronunciation-rendered TTS
+text is never counted. Word count uses Unicode word-core tokens (letters or
+digits with internal apostrophes); punctuation and markup add none and
+hyphenated compounds count as two. Zero/missing words or duration fails closed. Chapters
+with fewer than 25 clean words (e.g. title-only) are exempt from the lower
+bound because room tone dominates their duration, but remain subject to the
+upper bound and remain in the whole-book totals where the band applies
+unconditionally. `qc-report.json` records the `duration_gate` verdict per
+chapter and whole book (word count, duration, measured WPM, band, pass/fail
+and reason). A failure in either a chapter or the whole book fails the job;
+the worker's output validator additionally refuses to mark complete unless
+`duration_gate.passed` is true.
+
 ### image
 
 | Field | Type | Required | Description |
@@ -399,8 +432,8 @@ def process_with_recipe(job, recipe):
         devices=['/dev/nvidia0'] if recipe['min_hardware']['gpu'] else []
     )
     
-    # 4. Quality check (ACX compliance)
-    verify_qc('/jobs/output/', recipe['qc'])
+    # 4. Quality check (ACX compliance + duration-vs-word-count gate)
+    verify_qc('/jobs/output/', recipe['qc'], recipe['qc'].get('wpm_band'))
     
     # 5. Report success
 ```
@@ -432,6 +465,9 @@ def process_with_recipe(job, recipe):
    - Normalize to target RMS
    - Insert room tone at chapter boundaries
    - Measure and verify: RMS, peaks, noise floor
+   - Measure finished duration vs clean script words per chapter and whole
+     book against `qc.wpm_band` (default 90–220 WPM inclusive); out-of-band,
+     zero, or missing inputs fail closed and cannot mark the job complete
    - Reject chapters that fail QC
 
 4. Packaging (CPU, FFmpeg/MP4 tools)
@@ -457,7 +493,7 @@ def process_with_recipe(job, recipe):
 4. **Fixed TTS parameters** — Sample rate, bitrate, chunk size all in recipe
 5. **Fixed mastering chain** — DSP parameters in recipe, not worker-dependent
 6. **Fixed packaging** — Format, codec, chapter style, metadata template all in recipe
-7. **Quality check** — Worker verifies output against ACX spec before accepting
+7. **Quality check** — Worker verifies output against ACX spec and the recipe's duration-vs-word-count gate (`duration_gate.passed` must be true) before accepting/completing
 
 **Any worker, anywhere, with sufficient hardware, produces byte-identical output** for the same input + recipe.
 

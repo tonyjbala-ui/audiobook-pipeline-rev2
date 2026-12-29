@@ -68,6 +68,12 @@ from common.audio import (
     wav_to_mp3,
 )
 from common.pkg import build_m4b_from_wav, chapter_filename, output_layout
+from common.qc import (
+    WpmBandError,
+    chapter_word_count,
+    evaluate_duration_gate,
+    load_wpm_band,
+)
 from common.text import chunk_text, filter_narrated_chapters
 from common import leak_gate
 from common.lexicon import (
@@ -867,6 +873,12 @@ def main() -> int:
         log.error("Voice file %s does not exist", VOICE_PATH)
         return 1
 
+    try:
+        wpm_band = load_wpm_band(MANIFEST)
+    except WpmBandError as exc:
+        log.error("Invalid QC WPM band configuration: %s", exc)
+        return 1
+
     # GPU or fail (#103): synthesis never runs CPU-only.
     try:
         import torch
@@ -1044,9 +1056,13 @@ def main() -> int:
         segments = chapter.get("segments", [])
         if not segments:
             continue
+        word_count = chapter_word_count(chapter)
         if ch_num in existing_checkpoints:
             cp_wav = existing_checkpoints[ch_num]
-            chapter_info.append({"chapter": ch_num, "title": ch_title, "wav": cp_wav, "mastered": cp_wav})
+            chapter_info.append({
+                "chapter": ch_num, "title": ch_title, "word_count": word_count,
+                "wav": cp_wav, "mastered": cp_wav,
+            })
             log.info("Chapter %d loaded from checkpoint", ch_num)
             continue
 
@@ -1072,7 +1088,10 @@ def main() -> int:
                 next_idx += 1
 
         chapter_wav_lists[ch_num] = wav_list
-        chapter_info.append({"chapter": ch_num, "title": ch_title, "temp_dir": ch_temp_dir})
+        chapter_info.append({
+            "chapter": ch_num, "title": ch_title, "word_count": word_count,
+            "temp_dir": ch_temp_dir,
+        })
         if chapter_chain:
             chains.append(chapter_chain)
 
@@ -1264,6 +1283,22 @@ def main() -> int:
              acx["measured"]["integrated_lufs"], acx["measured"]["true_peak_db"],
              acx["measured"]["noise_floor_db"], acx["acx_compliant"])
 
+    duration_gate = evaluate_duration_gate(
+        [
+            {
+                "chapter": ch["chapter"],
+                "title": ch["title"],
+                "word_count": ch.get("word_count"),
+                "duration_seconds": get_audio_duration(ch["mastered"]),
+            }
+            for ch in chapter_info
+        ],
+        whole_book_duration=full_duration,
+        band=wpm_band,
+    )
+    log.info("Duration gate: passed=%s band=%s reason=%s",
+             duration_gate["passed"], duration_gate["band"], duration_gate["reason"])
+
     segment_failures = {
         pathlib.Path(tasks[idx][3]).name: str(errors[idx])
         for idx in range(total_segments)
@@ -1275,6 +1310,7 @@ def main() -> int:
         "reference_hash": f"sha256:{__import__('hashlib').sha256(VOICE_PATH.read_bytes()).hexdigest()}",
         "acx_measurements": acx["measured"],
         "acx_checks": acx["checks"],
+        "duration_gate": duration_gate,
         "segment_failures": segment_failures,
         "prompt_leak_gate": leak_gate.build_report_block(
             needles=needles,
@@ -1342,6 +1378,10 @@ def main() -> int:
         coverage["chapters_checked"], coverage["chapters_total"],
         coverage["audio_checked_s"], coverage["audio_total_s"],
     )
+
+    if not duration_gate["passed"]:
+        log.error("DURATION GATE FAILED: %s", duration_gate["reason"])
+        return 1
 
     log.info("Recipe complete in %.1fs: %s", time.time() - start_time, layout["m4b"])
     return 0

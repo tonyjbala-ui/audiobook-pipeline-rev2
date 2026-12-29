@@ -505,7 +505,9 @@ def test_e2e_convert_job_with_stub_runner(e2e_app, clean_e2e, tmp_path):
             (out / "mp3" / "closing-credits.mp3").write_bytes(b"mp3")
             (out / "mp3" / "retail-sample.mp3").write_bytes(b"mp3")
             (out / "metadata.json").write_text("{}")
-            (out / "qc-report.json").write_text("{}")
+            (out / "qc-report.json").write_text(json.dumps({
+                "duration_gate": {"passed": True},
+            }))
             return 0
 
     storage_dir = e2e_app.app.state.e2e_storage_dir

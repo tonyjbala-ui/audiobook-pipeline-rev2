@@ -182,7 +182,12 @@ def _install_fakes(monkeypatch, tmp_path, state, *, empty_chapter: bool = False,
     monkeypatch.setattr(run, "build_m4b_from_wav", fake_build_m4b)
     monkeypatch.setattr(run, "wav_to_mp3", lambda src, dst: pathlib.Path(dst).write_bytes(b"fake mp3"))
     monkeypatch.setattr(run, "trim_to_duration", lambda src, dst, seconds: shutil.copy2(src, dst))
-    monkeypatch.setattr(run, "get_audio_duration", lambda path: 1.0)
+    # Two 2-word chapters at 1.0 s each = 120 WPM; full book = 4 words / 2.0 s
+    # = 120 WPM (inside the default 90-220 WPM QC band).
+    monkeypatch.setattr(
+        run, "get_audio_duration",
+        lambda path: 2.0 if pathlib.Path(path).name == "full.wav" else 1.0,
+    )
     monkeypatch.setattr(
         run, "acx_verdict",
         lambda path: {

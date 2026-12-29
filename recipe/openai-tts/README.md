@@ -98,6 +98,13 @@ Everything else stays GPU-or-fail.
   EPUB are never edited.
 - Fail loudly (nonzero exit) on missing config or a failed speech call; the
   worker reports the endpoint's HTTP status code through `/jobs/{id}/fail`.
+- Run the shared duration-vs-word-count QC gate (#366): finished chapter and
+  whole-book duration vs clean script words (never pronunciation respellings)
+  must sit inside `recipe.yaml qc.wpm_band` (default 90–220 WPM inclusive;
+  invalid config fails loud). The verdict is recorded in `qc-report.json` as
+  `duration_gate`; an out-of-band, zero, or missing result exits nonzero and
+  cannot mark the job complete. Chapters under 25 words are exempt from only
+  the lower bound; the upper bound and whole-book gate still apply.
 
 ## Build and test
 

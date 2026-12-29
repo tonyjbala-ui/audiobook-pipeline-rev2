@@ -79,6 +79,12 @@ from common.pkg import build_m4b_from_wav as _common_build_m4b_from_wav
 from common.pkg import chapter_filename
 from common.pkg import m4b_report
 from common.pkg import output_layout as _common_output_layout
+from common.qc import (
+    WpmBandError,
+    chapter_word_count,
+    evaluate_duration_gate,
+    load_wpm_band,
+)
 from common.text import (
     filter_narrated_chapters,
     first_annotation_mismatch,
@@ -1686,6 +1692,12 @@ def main() -> int:
         log.error("Voice file %s does not exist", VOICE_PATH)
         return 1
 
+    try:
+        wpm_band = load_wpm_band(MANIFEST)
+    except WpmBandError as exc:
+        log.error("Invalid QC WPM band configuration: %s", exc)
+        return 1
+
     # Zero-shot cloning is verbatim-transcript-or-fail (upstream's own
     # requirement; mismatch garbles output) — the transcript ships with
     # the recipe and its absence is a packaging error, not a fallback.
@@ -1923,11 +1935,15 @@ def main() -> int:
         segments = chapter.get("segments", [])
         if not segments:
             continue
+        word_count = chapter_word_count(chapter)
 
         # Checkpointed chapters skip synthesis entirely.
         if ch_num in existing_checkpoints:
             cp_wav = existing_checkpoints[ch_num]
-            chapter_info.append({"chapter": ch_num, "title": ch_title, "wav": cp_wav, "mastered": cp_wav})
+            chapter_info.append({
+                "chapter": ch_num, "title": ch_title, "word_count": word_count,
+                "wav": cp_wav, "mastered": cp_wav,
+            })
             log.info("Chapter %d loaded from checkpoint", ch_num)
             continue
 
@@ -1971,7 +1987,8 @@ def main() -> int:
 
         chapter_wav_lists[ch_num] = wav_list
         chapter_info.append({
-            "chapter": ch_num, "title": ch_title, "temp_dir": ch_temp_dir,
+            "chapter": ch_num, "title": ch_title, "word_count": word_count,
+            "temp_dir": ch_temp_dir,
             "text": " ".join(str(seg.get("text") or "") for seg in segments),
         })
         if chapter_chain:
@@ -2183,6 +2200,24 @@ def main() -> int:
         acx["measured"]["integrated_lufs"], acx["measured"]["true_peak_db"],
         acx["measured"]["noise_floor_db"], acx["acx_compliant"],
     )
+    duration_gate = evaluate_duration_gate(
+        [
+            {
+                "chapter": ch["chapter"],
+                "title": ch["title"],
+                "word_count": ch.get("word_count"),
+                "duration_seconds": get_audio_duration(ch["mastered"]),
+            }
+            for ch in chapter_info
+        ],
+        whole_book_duration=full_duration,
+        band=wpm_band,
+    )
+    log.info(
+        "Duration gate: passed=%s band=%s reason=%s",
+        duration_gate["passed"], duration_gate["band"], duration_gate["reason"],
+    )
+
     # Per-segment synthesis failures with their reasons (#111): the count
     # alone hid the cause; the recipe log dies with the container. (#182:
     # the job fails before QC when any chunk fails, so this is empty on
@@ -2205,6 +2240,7 @@ def main() -> int:
         "reference_hash": f"sha256:{__import__('hashlib').sha256(VOICE_PATH.read_bytes()).hexdigest()}",
         "acx_measurements": acx["measured"],
         "acx_checks": acx["checks"],
+        "duration_gate": duration_gate,
         "segment_failures": segment_failures,
         "prompt_leak_gate": leak_gate.build_report_block(
             needles=needles,
@@ -2265,6 +2301,9 @@ def main() -> int:
         coverage["chapters_checked"], coverage["chapters_total"],
         coverage["audio_checked_s"], coverage["audio_total_s"],
     )
+    if not duration_gate["passed"]:
+        log.error("DURATION GATE FAILED: %s", duration_gate["reason"])
+        return 1
     log.info("Recipe complete in %.1fs: %s", time.time() - start_time, layout["m4b"])
     return 0
 

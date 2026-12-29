@@ -4,11 +4,13 @@ The M4B is checked by reading its boxes (#185): a `stik` appended after
 `mdat`, or a `chpl` spliced at the wrong offset, passes a byte scan and
 fails every real player. The box reader is shared with the recipes
 (`recipe/common/mp4.py`) so the builder and this gate cannot disagree
-about what a valid audiobook container is.
+about what a valid audiobook container is. The QC report's duration gate
+(#366) is also read back here: a failed or missing verdict cannot complete.
 """
 
 from __future__ import annotations
 
+import json
 import pathlib
 import sys
 
@@ -46,10 +48,37 @@ def validate_audiobook_output(output_dir: str) -> list[str]:
 
     if not (out / "metadata.json").exists():
         errors.append("Missing metadata.json")
-    if not (out / "qc-report.json").exists():
+    qc_path = out / "qc-report.json"
+    if not qc_path.exists():
         errors.append("Missing qc-report.json")
+    else:
+        errors.extend(_validate_qc_report(qc_path))
 
     return errors
+
+
+def _validate_qc_report(path: pathlib.Path) -> list[str]:
+    """The duration gate must be present and passed before a job completes.
+
+    The recipe writes the verdict and exits nonzero on failure (#366); this
+    read-back at the worker's completion boundary ensures a failed or missing
+    gate can never be marked complete even if a recipe regresses to exit 0.
+    """
+    try:
+        report = json.loads(path.read_text())
+    except (OSError, ValueError) as exc:
+        return [f"Unreadable qc-report.json: {exc}"]
+    if not isinstance(report, dict):
+        return ["Invalid qc-report.json: expected a JSON object"]
+    gate = report.get("duration_gate")
+    if not isinstance(gate, dict):
+        return ["qc-report.json missing duration_gate"]
+    if gate.get("passed") is not True:
+        reason = gate.get("reason") or gate.get("failures") or "duration gate failed"
+        if isinstance(reason, list):
+            reason = "; ".join(str(item) for item in reason)
+        return [f"duration gate failed: {reason}"]
+    return []
 
 
 def _validate_m4b(path: pathlib.Path) -> list[str]:

@@ -41,6 +41,17 @@ Face via `snapshot_download` (network required once, or pre-warm
   documented in `engine/markup-examples.md` and lands when the
   annotation layer starts emitting engine markup.
 
+## QC duration gate
+
+The recipe runs the shared duration-vs-word-count gate (#366) and records
+`duration_gate` in `qc-report.json` for every chapter and the whole book
+(clean script word count, finished duration, measured WPM, band applied,
+pass/fail and reason). The default band is 90–220 WPM inclusive and is
+configurable per recipe via `recipe.yaml qc.wpm_band`; invalid band config
+fails loudly. Out-of-band, zero, or missing measurements exit nonzero and
+cannot mark a job complete. Chapters with fewer than 25 clean words are exempt
+from the lower bound only; the upper bound and whole-book gate still apply.
+
 ## Layout
 
 ```

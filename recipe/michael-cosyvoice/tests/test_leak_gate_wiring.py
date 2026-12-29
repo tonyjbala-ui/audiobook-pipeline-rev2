@@ -158,7 +158,12 @@ def _install(monkeypatch, tmp_path, transcripts, *, fail_names=(), seconds_check
     )
     monkeypatch.setattr(run, "wav_to_mp3", lambda src, dst: pathlib.Path(dst).write_bytes(b"fake mp3"))
     monkeypatch.setattr(run, "trim_to_duration", lambda src, dst, seconds: shutil.copy2(src, dst))
-    monkeypatch.setattr(run, "get_audio_duration", lambda path: 1.0)
+    # Three 3-word chapters at 1.0 s each = 180 WPM; the full book is 9
+    # words / 3.0 s = 180 WPM (inside the default 90-220 WPM QC band).
+    monkeypatch.setattr(
+        run, "get_audio_duration",
+        lambda path: 3.0 if pathlib.Path(path).name == "full.wav" else 1.0,
+    )
     monkeypatch.setattr(
         run, "acx_verdict",
         lambda path: {
@@ -344,6 +349,8 @@ def test_prompt_leak_gate_passes_a_clean_take(monkeypatch, tmp_path):
     assert block["coverage"]["sample_seconds"] == 0
     assert block["coverage"]["retail_sample_checked_s"] == 1.0
     assert qc["total_chapters"] == 3
+    assert qc["duration_gate"]["passed"] is True
+    assert qc["duration_gate"]["whole_book"]["wpm"] == 180.0
 
 
 def test_prompt_leak_gate_fails_an_empty_transcript(monkeypatch, tmp_path):
@@ -404,3 +411,71 @@ def test_prompt_leak_gate_reports_every_chapter_verified(monkeypatch, tmp_path):
     block = _qc(output_dir)["prompt_leak_gate"]
     assert [c["status"] for c in block["chapters"]] == ["verified"] * 3
     assert all(c["words"] > 0 for c in block["chapters"])
+
+
+def test_duration_gate_fails_truncated_field_shape_job(monkeypatch, tmp_path):
+    # #366 field shape: 11,786 words in 823 s (~860 WPM) cannot pass or mark
+    # complete even though every other QC gate is green.
+    output_dir, _ = _install(monkeypatch, tmp_path, {})
+    input_dir = tmp_path / "input"
+    script = {
+        "title": TITLE,
+        "author": AUTHOR,
+        "language": "en",
+        "chapters": [
+            {
+                "chapter": 1,
+                "title": "Snow-Shoe Thompson",
+                "segments": [{"id": "seg-001", "text": "word " * 11786}],
+            }
+        ],
+    }
+    (input_dir / "script.json").write_text(json.dumps(script))
+    monkeypatch.setattr(
+        run, "get_audio_duration",
+        lambda path: 823.0 if pathlib.Path(path).name in {"full.wav", "chapter-001.wav"} else 1.0,
+    )
+
+    exit_code = run.main()
+
+    assert exit_code == 1
+    qc = _qc(output_dir)
+    gate = qc["duration_gate"]
+    assert gate["passed"] is False
+    assert gate["chapters"][0]["word_count"] == 11786
+    assert gate["chapters"][0]["duration_seconds"] == 823.0
+    assert abs(gate["chapters"][0]["wpm"] - 859.25) < 0.05
+    assert gate["chapters"][0]["passed"] is False
+    assert gate["whole_book"]["passed"] is False
+
+
+def test_duration_gate_uses_recipe_band_override(monkeypatch, tmp_path):
+    import copy
+
+    output_dir, _ = _install(monkeypatch, tmp_path, {})
+    manifest = copy.deepcopy(run.MANIFEST)
+    manifest["qc"]["wpm_band"] = {"min_wpm": 90, "max_wpm": 170}
+    monkeypatch.setattr(run, "MANIFEST", manifest)
+
+    exit_code = run.main()
+
+    assert exit_code == 1
+    gate = _qc(output_dir)["duration_gate"]
+    assert gate["band"] == {"min_wpm": 90.0, "max_wpm": 170.0}
+    assert gate["passed"] is False
+    assert gate["chapters"][0]["wpm"] == 180.0
+
+
+def test_invalid_wpm_band_config_fails_loud_before_synthesis(monkeypatch, tmp_path):
+    import copy
+
+    output_dir, calls = _install(monkeypatch, tmp_path, {})
+    manifest = copy.deepcopy(run.MANIFEST)
+    manifest["qc"]["wpm_band"] = {"min_wpm": 0, "max_wpm": 220}
+    monkeypatch.setattr(run, "MANIFEST", manifest)
+
+    exit_code = run.main()
+
+    assert exit_code == 1
+    assert calls == []
+    assert not (output_dir / "qc-report.json").exists()

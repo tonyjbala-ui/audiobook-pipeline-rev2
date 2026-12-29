@@ -104,6 +104,14 @@ packaging:
   cover_art:
     required: false
 
+# Duration-vs-word-count QC gate (#366): plausible narration pace for this
+# recipe. Clean script words vs finished audio duration, per chapter and
+# whole book; inclusive bounds. Invalid config fails the job loudly.
+qc:
+  wpm_band:
+    min_wpm: 90
+    max_wpm: 220
+
 image:
   name: "audiobook-recipe-ggardner-indextts"
   tag: "local"

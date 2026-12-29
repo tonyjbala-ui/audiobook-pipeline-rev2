@@ -72,8 +72,9 @@ def synthetic_m4b(
 class StubRunner(RecipeRunner):
     """Stub recipe runner that writes fake output files."""
 
-    def __init__(self, code=0):
+    def __init__(self, code=0, qc_report=None):
         self.code = code
+        self.qc_report = qc_report
         self.calls = []
 
     def run(self, image: str, input_dir: str, output_dir: str, env: dict, models_dir: str | None = None, cancel_check=None, checkpoint_dir: str | None = None, gpu_required: bool = True) -> int:
@@ -95,7 +96,11 @@ class StubRunner(RecipeRunner):
         (out / "mp3" / "retail-sample.mp3").write_bytes(b"fake mp3")
 
         (out / "metadata.json").write_text(json.dumps({"job_id": "test"}))
-        (out / "qc-report.json").write_text(json.dumps({"acx_compliant": True}))
+        report = self.qc_report if self.qc_report is not None else {
+            "acx_compliant": True,
+            "duration_gate": {"passed": True},
+        }
+        (out / "qc-report.json").write_text(json.dumps(report))
 
         return 0
 
@@ -114,7 +119,7 @@ def test_validate_audiobook_output_valid(tmp_path):
     (tmp_path / "mp3" / "closing-credits.mp3").write_bytes(b"mp3")
     (tmp_path / "mp3" / "retail-sample.mp3").write_bytes(b"mp3")
     (tmp_path / "metadata.json").write_text("{}")
-    (tmp_path / "qc-report.json").write_text("{}")
+    (tmp_path / "qc-report.json").write_text(json.dumps({"duration_gate": {"passed": True}}))
 
     errors = validate_audiobook_output(str(tmp_path))
     assert errors == []
@@ -127,7 +132,7 @@ def test_validate_audiobook_output_missing_m4b(tmp_path):
     (tmp_path / "mp3" / "closing-credits.mp3").write_bytes(b"mp3")
     (tmp_path / "mp3" / "retail-sample.mp3").write_bytes(b"mp3")
     (tmp_path / "metadata.json").write_text("{}")
-    (tmp_path / "qc-report.json").write_text("{}")
+    (tmp_path / "qc-report.json").write_text(json.dumps({"duration_gate": {"passed": True}}))
 
     errors = validate_audiobook_output(str(tmp_path))
     assert any("audiobook.m4b" in e for e in errors)
@@ -141,7 +146,7 @@ def test_validate_m4b_stik_flag(tmp_path):
     (tmp_path / "mp3" / "closing-credits.mp3").write_bytes(b"mp3")
     (tmp_path / "mp3" / "retail-sample.mp3").write_bytes(b"mp3")
     (tmp_path / "metadata.json").write_text("{}")
-    (tmp_path / "qc-report.json").write_text("{}")
+    (tmp_path / "qc-report.json").write_text(json.dumps({"duration_gate": {"passed": True}}))
 
     ftyp_size = struct.pack(">I", 24)
     bad_m4b = ftyp_size + b"ftyp" + b"MP42" + b"\x00\x00\x00\x00" + b"isommp42"
@@ -552,7 +557,7 @@ def test_validate_rejects_a_stik_appended_after_mdat(tmp_path):
     for name in ("chapter-001.mp3", "opening-credits.mp3", "closing-credits.mp3", "retail-sample.mp3"):
         (tmp_path / "mp3" / name).write_bytes(b"mp3")
     (tmp_path / "metadata.json").write_text("{}")
-    (tmp_path / "qc-report.json").write_text("{}")
+    (tmp_path / "qc-report.json").write_text(json.dumps({"duration_gate": {"passed": True}}))
     old_patch = struct.pack(">I", 8) + b"stik" + struct.pack(">I", 2)
     (tmp_path / "m4b" / "audiobook.m4b").write_bytes(synthetic_m4b(stik=None) + old_patch)
 
@@ -566,7 +571,7 @@ def test_validate_rejects_missing_nero_chapters(tmp_path):
     for name in ("chapter-001.mp3", "opening-credits.mp3", "closing-credits.mp3", "retail-sample.mp3"):
         (tmp_path / "mp3" / name).write_bytes(b"mp3")
     (tmp_path / "metadata.json").write_text("{}")
-    (tmp_path / "qc-report.json").write_text("{}")
+    (tmp_path / "qc-report.json").write_text(json.dumps({"duration_gate": {"passed": True}}))
     (tmp_path / "m4b" / "audiobook.m4b").write_bytes(synthetic_m4b(with_chpl=False))
 
     errors = validate_audiobook_output(str(tmp_path))
@@ -579,7 +584,7 @@ def test_validate_rejects_a_wrong_stik_value(tmp_path):
     for name in ("chapter-001.mp3", "opening-credits.mp3", "closing-credits.mp3", "retail-sample.mp3"):
         (tmp_path / "mp3" / name).write_bytes(b"mp3")
     (tmp_path / "metadata.json").write_text("{}")
-    (tmp_path / "qc-report.json").write_text("{}")
+    (tmp_path / "qc-report.json").write_text(json.dumps({"duration_gate": {"passed": True}}))
     (tmp_path / "m4b" / "audiobook.m4b").write_bytes(synthetic_m4b(stik=1))
 
     errors = validate_audiobook_output(str(tmp_path))
@@ -604,6 +609,65 @@ class _FakeRedis:
 
     def delete(self, name):
         return 1
+
+
+def test_validate_audiobook_output_rejects_missing_duration_gate(tmp_path):
+    StubRunner(qc_report={"acx_compliant": True}).run("img", "in", str(tmp_path), {})
+    errors = validate_audiobook_output(str(tmp_path))
+    assert any("missing duration_gate" in error for error in errors)
+
+
+def test_validate_audiobook_output_rejects_failed_duration_gate(tmp_path):
+    StubRunner(qc_report={
+        "duration_gate": {
+            "passed": False,
+            "reason": "whole book measured 859.25 WPM, above max 220 WPM",
+        },
+    }).run("img", "in", str(tmp_path), {})
+    errors = validate_audiobook_output(str(tmp_path))
+    assert any("duration gate failed" in error for error in errors)
+    assert any("859.25" in error for error in errors)
+
+
+def test_validate_audiobook_output_rejects_malformed_qc_report(tmp_path):
+    StubRunner().run("img", "in", str(tmp_path), {})
+    (tmp_path / "qc-report.json").write_text("not json")
+    errors = validate_audiobook_output(str(tmp_path))
+    assert any("Unreadable qc-report.json" in error for error in errors)
+
+
+def test_process_job_blocks_completion_when_duration_gate_fails(tmp_path):
+    """#366: exit 0 with a failed gate must still not mark the job complete."""
+    input_dir = tmp_path / "input"
+    input_dir.mkdir()
+    (input_dir / "script.json").write_text("{}")
+
+    http = _FakeHttp()
+    settings = {
+        "node_id": "test-node",
+        "coordinator_url": "http://coordinator:8000/api/v1",
+        "api_key": "key",
+        "redis_host": "localhost",
+        "redis_port": 6379,
+        "output_prefix": str(tmp_path / "out") + "/",
+        "storage_root": str(tmp_path),
+    }
+    runner = StubRunner(code=0, qc_report={
+        "duration_gate": {
+            "passed": False,
+            "reason": "chapter 1 measured 860.0 WPM, above max 220 WPM",
+        },
+    })
+    worker = TTSWorker(settings, runner=runner, http=http, redis_client=_FakeRedis())
+    job = {
+        "job_id": "truncated-duration-gate-job",
+        "package_url": "file://" + str(input_dir) + "/",
+        "resolved_recipe": {"name": "test", "version": "1.0", "image": "test-recipe:latest", "engine": "cosyvoice3", "performance_style": "neutral", "voice": "", "endpoint": None},
+    }
+
+    with pytest.raises(RuntimeError, match="duration gate failed"):
+        worker.process_job(job)
+    assert not any("complete" in call["url"] for call in http.calls)
 
 
 class _FakeHttp:

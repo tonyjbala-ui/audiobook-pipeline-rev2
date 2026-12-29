@@ -138,7 +138,10 @@ class CheckpointRunner(RecipeRunner):
         for name in ("opening-credits.mp3", "chapter-001.mp3", "closing-credits.mp3", "retail-sample.mp3"):
             (out / "mp3" / name).write_bytes(b"fake mp3")
         (out / "metadata.json").write_text(json.dumps({"job_id": "test"}))
-        (out / "qc-report.json").write_text(json.dumps({"acx_compliant": True}))
+        (out / "qc-report.json").write_text(json.dumps({
+            "acx_compliant": True,
+            "duration_gate": {"passed": True},
+        }))
         return 0
 
 

@@ -301,7 +301,9 @@ TTS workers consume the book package as follows:
 
 1. Download the package from S3
 2. Read `manifest.json` to understand the package
-3. Read `script.json` to get the text to narrate
+3. Read `script.json` to get the text to narrate — its clean segment text is
+   also the word-count authority for the recipe's duration-vs-word-count QC
+   gate (annotations and pronunciation respellings never change the count)
 4. Read `cover.jpg` for the cover art
 5. Read `metadata.json` for the book metadata
 6. Read optional `generated-lexicon.json` plus any optional operator override

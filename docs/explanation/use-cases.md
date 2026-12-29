@@ -15,7 +15,7 @@ This document describes the use cases enabled by the high-quality audiobook pipe
 
 **Value:**
 - The page ledger provides an audit trail that every page of the source document is accounted for
-- The QC report verifies ACX compliance (RMS, peaks, noise floor, room tone, chapter structure)
+- The QC report verifies ACX compliance (RMS, peaks, noise floor, room tone, chapter structure) and the duration-vs-word-count gate (plausible WPM band per chapter and whole book, catching truncated audio)
 - The M4B file provides a professional listening experience with chapters, metadata, and cover art
 
 ## 2. Self-Publishing Audiobook Service

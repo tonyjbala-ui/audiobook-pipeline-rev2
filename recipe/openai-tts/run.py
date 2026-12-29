@@ -60,6 +60,12 @@ from common.audio import (
     wav_to_mp3,
 )
 from common.pkg import build_m4b_from_wav, chapter_filename, output_layout
+from common.qc import (
+    WpmBandError,
+    chapter_word_count,
+    evaluate_duration_gate,
+    load_wpm_band,
+)
 from common.text import chunk_text, filter_narrated_chapters, merge_short_fragments
 from common.lexicon import (
     LexiconError,
@@ -467,6 +473,12 @@ def main() -> int:
         log.error("Input directory %s does not exist", INPUT_DIR)
         return 1
 
+    try:
+        wpm_band = load_wpm_band(MANIFEST)
+    except WpmBandError as exc:
+        log.error("Invalid QC WPM band configuration: %s", exc)
+        return 1
+
     settings = TTSSettings.from_env(recipe_tts=T)
     missing = settings.missing()
     if missing:
@@ -571,17 +583,24 @@ def main() -> int:
         segments = chapter.get("segments", [])
         if not segments:
             continue
+        word_count = chapter_word_count(chapter)
         if ch_num in existing_checkpoints:
             cp_wav = existing_checkpoints[ch_num]
             cleanup_chapter_chunk_checkpoints(CHECKPOINT_DIR, ch_num)
-            chapter_info.append({"chapter": ch_num, "title": ch_title, "temp_dir": None, "wav": cp_wav, "mastered": cp_wav})
+            chapter_info.append({
+                "chapter": ch_num, "title": ch_title, "word_count": word_count,
+                "temp_dir": None, "wav": cp_wav, "mastered": cp_wav,
+            })
             log.info("Chapter %d loaded from checkpoint", ch_num)
             continue
 
         ch_temp_dir = pathlib.Path(temp_dir) / f"ch{ch_num:03d}"
         ch_temp_dir.mkdir(parents=True, exist_ok=True)
         chapter_temp[ch_num] = ch_temp_dir
-        chapter_info.append({"chapter": ch_num, "title": ch_title, "temp_dir": ch_temp_dir})
+        chapter_info.append({
+            "chapter": ch_num, "title": ch_title, "word_count": word_count,
+            "temp_dir": ch_temp_dir,
+        })
         chain, wav_list, next_idx = plan_chapter_chain(
             chapter, ch_num, next_idx, pronunciation, settings,
             chunk_size, CHECKPOINT_DIR,
@@ -710,10 +729,27 @@ def main() -> int:
              acx["measured"]["integrated_lufs"], acx["measured"]["true_peak_db"],
              acx["measured"]["noise_floor_db"], acx["acx_compliant"])
 
+    duration_gate = evaluate_duration_gate(
+        [
+            {
+                "chapter": ch["chapter"],
+                "title": ch["title"],
+                "word_count": ch.get("word_count"),
+                "duration_seconds": get_audio_duration(ch["mastered"]),
+            }
+            for ch in chapter_info
+        ],
+        whole_book_duration=full_duration,
+        band=wpm_band,
+    )
+    log.info("Duration gate: passed=%s band=%s reason=%s",
+             duration_gate["passed"], duration_gate["band"], duration_gate["reason"])
+
     layout["qc_report"].write_text(json.dumps({
         "acx_compliant": acx["acx_compliant"],
         "acx_measurements": acx["measured"],
         "acx_checks": acx["checks"],
+        "duration_gate": duration_gate,
         "failed_segments": 0,
         "total_chapters": len(chapter_info),
         "total_duration_seconds": round(full_duration, 1),
@@ -740,6 +776,10 @@ def main() -> int:
     }, indent=2))
 
     shutil.rmtree(temp_dir, ignore_errors=True)
+
+    if not duration_gate["passed"]:
+        log.error("DURATION GATE FAILED: %s", duration_gate["reason"])
+        return 1
 
     log.info("Recipe complete in %.1fs: %s", time.time() - start_time, layout["m4b"])
     return 0

@@ -127,7 +127,12 @@ def _install(monkeypatch, tmp_path, transcripts, *, fail_names=(), direction=Non
     monkeypatch.setattr(run, "build_m4b_from_wav", lambda *a, **kw: pathlib.Path(a[1]).write_bytes(b"fake m4b"))
     monkeypatch.setattr(run, "wav_to_mp3", lambda src, dst, *a, **kw: pathlib.Path(dst).write_bytes(b"fake mp3"))
     monkeypatch.setattr(run, "trim_to_duration", lambda src, dst, seconds: shutil.copy2(src, dst))
-    monkeypatch.setattr(run, "get_audio_duration", lambda path: 1.0)
+    # Two 3-word chapters at 1.0 s each = 180 WPM; full book = 6 words / 2.0 s
+    # = 180 WPM (inside the default 90-220 WPM QC band).
+    monkeypatch.setattr(
+        run, "get_audio_duration",
+        lambda path: 2.0 if pathlib.Path(path).name == "full.wav" else 1.0,
+    )
     monkeypatch.setattr(run, "room_tone_af", lambda head, tail: "")
     monkeypatch.setattr(
         run, "acx_verdict",
@@ -203,6 +208,9 @@ def test_indextts_gate_passes_a_clean_take(monkeypatch, tmp_path):
     assert block["credit"]["ok"] is True
     assert block["coverage"]["chapters_checked"] == block["coverage"]["chapters_total"] == 2
     assert block["needles"]["direction"] == 1
+    qc = json.loads((output_dir / "qc-report.json").read_text())
+    assert qc["duration_gate"]["passed"] is True
+    assert qc["duration_gate"]["whole_book"]["wpm"] == 180.0
 
 
 def test_indextts_gate_fails_an_empty_transcript(monkeypatch, tmp_path):
@@ -265,3 +273,21 @@ def test_indextts_gate_invalidates_an_unverified_restored_checkpoint(monkeypatch
     assert "seg-001.wav" not in calls
     block = json.loads((output_dir / "qc-report.json").read_text())["prompt_leak_gate"]
     assert block["verdict"] == "pass"
+
+
+def test_indextts_duration_gate_blocks_job_when_whole_book_is_truncated(monkeypatch, tmp_path):
+    output_dir, _ = _install(monkeypatch, tmp_path, {})
+    monkeypatch.setattr(
+        run, "get_audio_duration",
+        lambda path: 0.5 if pathlib.Path(path).name == "full.wav" else 1.0,
+    )
+
+    exit_code = run.main()
+
+    assert exit_code == 1
+    qc = json.loads((output_dir / "qc-report.json").read_text())
+    gate = qc["duration_gate"]
+    assert gate["passed"] is False
+    assert all(chapter["passed"] for chapter in gate["chapters"])
+    assert gate["whole_book"]["passed"] is False
+    assert gate["whole_book"]["wpm"] == 720.0
