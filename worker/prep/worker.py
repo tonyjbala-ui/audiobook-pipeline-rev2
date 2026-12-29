@@ -243,7 +243,15 @@ def author_intent_truth(
     if is_pdf and pdf_bytes:
         adjudication = adjudicate(pdf_bytes, sites, dpi=200, language=ocr_language)
     else:
-        adjudication = {"version": "0.1", "verdicts": [], "unreadable": 0}
+        # Born-digital source: there is no page raster to adjudicate against.
+        # Declare that explicitly instead of letting the gate infer it from an
+        # empty verdict list (#357).
+        adjudication = {
+            "version": "0.1",
+            "verdicts": [],
+            "unreadable": 0,
+            "applicable": False,
+        }
 
     out_pages, reverted = apply_verdicts(pages, adjudication["verdicts"], proposals)
     if reverted:

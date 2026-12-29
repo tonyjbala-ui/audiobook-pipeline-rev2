@@ -221,3 +221,93 @@ def test_describe_returns_a_usable_one_line_summary():
     assert "unattributed_changes=4" in red
     assert " | " in red
     assert "\n" not in red
+
+
+def test_born_digital_epub_with_no_verdicts_passes_on_typo_count():
+    epub = _epub_bytes(_CLEAN_LINES)
+    inventory = _inventory([
+        _site(1, "1919"), _site(1, "runciman"), _site(1, "colour"), _site(1, "zzzz"),
+    ])
+    adjudication = {
+        "version": "0.1", "verdicts": [], "unreadable": 0, "applicable": False,
+    }
+
+    result = quality_gate.evaluate(epub, inventory, adjudication, [], _LIMITS)
+
+    assert result["passed"] is True
+    assert result["errors"] == []
+    assert result["typos"] == 0
+    assert result["declared_sites"] == 4
+    assert result["adjudicated"] == 0
+
+
+def test_raster_source_with_no_verdicts_still_fails_including_digit_sites():
+    epub = _epub_bytes(_CLEAN_LINES)
+    inventory = _inventory([
+        _site(4, "1919"), _site(4, "1000"), _site(5, "runciman"), _site(6, "colour"),
+    ])
+
+    for adjudication in (
+        {"version": "0.1", "verdicts": [], "unreadable": 0},
+        {"version": "0.1", "verdicts": [], "unreadable": 0, "applicable": True},
+    ):
+        result = quality_gate.evaluate(epub, inventory, adjudication, [], _LIMITS)
+
+        assert result["passed"] is False
+        assert result["typos"] == 4
+        assert any("typos 4 exceed max_minor_typos=3" in e for e in result["errors"])
+        assert "1000" in result["errors"][0]
+
+
+def test_contradicted_verdicts_still_count_as_typos():
+    epub = _epub_bytes(_CLEAN_LINES)
+    inventory = _inventory([
+        _site(1, "alpha"), _site(2, "beta"), _site(3, "gamma"), _site(4, "delta"),
+    ])
+    verdicts = [
+        _verdict(1, "alpha", "contradicted"),
+        _verdict(2, "beta", "contradicted"),
+        _verdict(3, "gamma", "contradicted"),
+        _verdict(4, "delta", "contradicted"),
+    ]
+
+    for applicable in (None, False):
+        adjudication = {"version": "0.1", "verdicts": verdicts, "unreadable": 0}
+        if applicable is not None:
+            adjudication["applicable"] = applicable
+        result = quality_gate.evaluate(epub, inventory, adjudication, [], _LIMITS)
+
+        assert result["passed"] is False
+        assert result["typos"] == 4
+        assert any("typos 4 exceed max_minor_typos=3" in e for e in result["errors"])
+
+
+def test_unknown_verdicts_keep_current_behavior():
+    epub = _epub_bytes(_CLEAN_LINES)
+    inventory = _inventory([_site(1, "alpha"), _site(2, "beta")])
+    adjudication = {
+        "version": "0.1",
+        "verdicts": [
+            _verdict(1, "alpha", "unknown"),
+            _verdict(2, "beta", "confirmed"),
+        ],
+        "unreadable": 1,
+    }
+
+    result = quality_gate.evaluate(epub, inventory, adjudication, [], _LIMITS)
+
+    assert result["passed"] is True
+    assert result["typos"] == 0
+    assert result["verdicts_unknown"] == 1
+
+
+def test_born_digital_truth_pass_declares_raster_adjudication_not_applicable():
+    from worker.prep import worker
+
+    inventory, adjudication, _pages, _cleanup, _languages = worker.author_intent_truth(
+        b"", False, [], [], [], [], "eng", {}
+    )
+
+    assert adjudication["applicable"] is False
+    assert adjudication["verdicts"] == []
+    assert inventory["sites"] == []

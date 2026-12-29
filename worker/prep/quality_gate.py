@@ -140,6 +140,10 @@ def evaluate(epub_bytes: bytes, inventory: dict, adjudication: dict, cleanup_rec
 
     sites = list((inventory or {}).get("sites") or [])
     verdicts = list((adjudication or {}).get("verdicts") or [])
+    # Only the source can declare that raster adjudication does not apply.
+    # A missing signal means adjudication was applicable (fail closed); never
+    # infer "nothing to adjudicate" from an empty verdict list (#357).
+    adjudication_applicable = (adjudication or {}).get("applicable", True) is not False
     verdict_by_key = {}
     for verdict in verdicts:
         key = (int(verdict.get("page", 0)), str(verdict.get("word", "")).lower())
@@ -156,8 +160,12 @@ def evaluate(epub_bytes: bytes, inventory: dict, adjudication: dict, cleanup_rec
         key = (int(site["page"]), str(site["word"]).lower())
         verdict = verdict_by_key.get(key)
         status = (verdict or {}).get("verdict", "unknown")
-        if verdict is None or status == "contradicted":
-            typos.append("page %d %r (%s)" % (key[0], key[1], "no verdict" if verdict is None else status))
+        if verdict is None:
+            if not adjudication_applicable:
+                continue
+            typos.append("page %d %r (no verdict)" % key)
+        elif status == "contradicted":
+            typos.append("page %d %r (%s)" % (key[0], key[1], status))
     if len(typos) > max_typos:
         errors.append(
             "typos %d exceed max_minor_typos=%d: %s" % (len(typos), max_typos, "; ".join(typos[:20]))
