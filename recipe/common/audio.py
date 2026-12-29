@@ -7,12 +7,21 @@ the second engine arrived (consolidation issue tracks the old copy).
 
 from __future__ import annotations
 
+import array
 import logging
 import pathlib
 import shutil
 import subprocess
+import sys
+import wave
 
 log = logging.getLogger("recipe.audio")
+
+# crossfade_join supports the mono 16-bit PCM WAV shape all three recipes
+# produce (OpenAI TTS converts with pcm_s16le; CosyVoice/IndexTTS save
+# WAV at their native mono rate). Anything else fails loud instead of
+# guessing/resampling.
+JOIN_DURATION_TOLERANCE_S = 0.05
 
 
 def get_audio_duration(path: pathlib.Path) -> float:
@@ -32,39 +41,151 @@ def make_silence_wav(path: pathlib.Path, seconds: float, sample_rate: int) -> No
     subprocess.run(cmd, check=True, capture_output=True, text=True)
 
 
-def crossfade_join(wav_paths: list[pathlib.Path], output_path: pathlib.Path, overlap_ms: int) -> None:
-    """Join chunk WAVs with an acrossfade per the docs' tts.overlap_ms.
+def _wav_info(path: pathlib.Path) -> tuple[int, int, int, int]:
+    """Return (sample_rate, channels, sample_width, frames), validating the
+    mono 16-bit PCM shape crossfade_join handles."""
+    try:
+        with wave.open(str(path), "rb") as wav:
+            channels = wav.getnchannels()
+            sample_width = wav.getsampwidth()
+            sample_rate = wav.getframerate()
+            frames = wav.getnframes()
+            compression = wav.getcomptype()
+    except (wave.Error, EOFError, OSError) as exc:
+        raise ValueError(f"crossfade_join: cannot read WAV {path}: {exc}") from exc
+    if compression != "NONE" or sample_width != 2 or channels != 1:
+        raise ValueError(
+            f"crossfade_join: unsupported WAV format for {path}: "
+            f"{channels} channel(s), {sample_width * 8}-bit {compression}; "
+            "expected mono 16-bit PCM"
+        )
+    if sample_rate <= 0:
+        raise ValueError(f"crossfade_join: invalid sample rate {sample_rate} in {path}")
+    if frames <= 0:
+        raise ValueError(f"crossfade_join: empty WAV {path} (0 frames)")
+    return sample_rate, channels, sample_width, frames
 
-    HAZARD (measured 2026-11-22, issue #120 arc): the recipe image's
-    ffmpeg 7.1.5 truncates the accumulated stream when a NEXT input is
-    sub-second — a 0.3s gap file collapsed a ~190s chain to ~11s with
-    every call exiting 0. Never feed short clips into this chain; pad
-    pauses INTO the chunk wavs instead (see prepend_seam_pauses in the
-    ggardner recipe)."""
+
+def _mix_crossfade(prev: bytes, nxt: bytes, frames: int) -> bytes:
+    """Linear crossfade of two equal-length mono 16-bit PCM byte strings."""
+    if frames <= 0:
+        return b""
+    a = array.array("h")
+    a.frombytes(prev)
+    b = array.array("h")
+    b.frombytes(nxt)
+    if sys.byteorder != "little":
+        a.byteswap()
+        b.byteswap()
+    mixed = array.array("h", [0]) * frames
+    denom = frames - 1
+    for k in range(frames):
+        t = k / denom if denom else 0.5
+        value = int(round(a[k] * (1.0 - t) + b[k] * t))
+        mixed[k] = max(-32768, min(32767, value))
+    if sys.byteorder != "little":
+        mixed.byteswap()
+    return mixed.tobytes()
+
+
+def _assert_join_duration(
+    expected_frames: int,
+    actual_frames: int,
+    sample_rate: int,
+    output_path: pathlib.Path,
+) -> None:
+    expected_s = expected_frames / sample_rate
+    actual_s = actual_frames / sample_rate
+    if abs(actual_s - expected_s) > JOIN_DURATION_TOLERANCE_S:
+        raise RuntimeError(
+            f"crossfade_join: duration mismatch for {output_path}: "
+            f"expected {expected_s:.3f}s (sum of inputs minus effective overlaps), "
+            f"got {actual_s:.3f}s (diff {actual_s - expected_s:+.3f}s; "
+            f"tolerance {JOIN_DURATION_TOLERANCE_S:.3f}s)"
+        )
+
+
+def crossfade_join(wav_paths: list[pathlib.Path], output_path: pathlib.Path, overlap_ms: int) -> None:
+    """Join chunk WAVs in one pass with a linear PCM crossfade per seam.
+
+    #365: pure-Python mono 16-bit PCM join (the shape all three recipes
+    produce: OpenAI TTS pcm_s16le, CosyVoice/IndexTTS WAV saves). Each
+    seam crossfades the tail of the accumulated stream with the head of
+    the next clip for `overlap_ms` (0 = plain concat), clamped to the
+    shorter of the accumulated stream and the next clip so a sub-second
+    clip is never consumed. One pass, O(total frames), zero ffmpeg calls
+    — replacing the pairwise ffmpeg acrossfade chain that silently
+    truncated accumulated audio when a next input was sub-second (field:
+    Snow-Shoe Thompson job 94bb0371, ~80% of audio lost with every
+    ffmpeg call exiting 0). All inputs must share one sample rate and be
+    mono 16-bit PCM; unsupported or mismatched inputs raise ValueError.
+
+    After writing, the output duration is asserted against the sum of
+    input durations minus the effective seam overlaps; a mismatch beyond
+    JOIN_DURATION_TOLERANCE_S (50 ms) raises RuntimeError. Empty input
+    raises ValueError; a single input is passed through and checked.
+    """
     if not wav_paths:
         raise ValueError("no wavs to join")
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    if len(wav_paths) == 1:
-        shutil.copyfile(wav_paths[0], output_path)
-        return
-    d = max(1, overlap_ms) / 1000.0
-    current = wav_paths[0]
-    for i, nxt in enumerate(wav_paths[1:]):
-        joined = output_path.with_suffix(f".xf{i:03d}.tmp.wav")
-        cmd = [
-            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-            "-i", str(current), "-i", str(nxt),
-            "-filter_complex", f"acrossfade=d={d:.3f}:c1=tri:c2=tri", str(joined),
-        ]
-        try:
-            subprocess.run(cmd, check=True, capture_output=True, text=True)
-        except subprocess.CalledProcessError:
-            log.warning("crossfade join failed at pair %d; plain concat", i)
-            concat_wavs([current, nxt], joined)
-        if current != wav_paths[0]:
-            current.unlink(missing_ok=True)
-        current = joined
-    shutil.move(str(current), str(output_path))
+
+    infos = [_wav_info(pathlib.Path(p)) for p in wav_paths]
+    sample_rate = infos[0][0]
+    for path, info in zip(wav_paths, infos):
+        if info[0] != sample_rate:
+            raise ValueError(
+                f"crossfade_join: sample-rate mismatch: {path} is {info[0]} Hz, "
+                f"expected {sample_rate} Hz (all inputs must match)"
+            )
+
+    declared_overlap = max(0, int(overlap_ms)) * sample_rate // 1000
+    frame_counts = [info[3] for info in infos]
+    expected_frames = frame_counts[0]
+    for frames in frame_counts[1:]:
+        effective = min(declared_overlap, expected_frames, frames)
+        expected_frames = expected_frames + frames - effective
+
+    pending = b""
+    with wave.open(str(output_path), "wb") as out:
+        out.setnchannels(1)
+        out.setsampwidth(2)
+        out.setframerate(sample_rate)
+        for idx, path in enumerate(wav_paths):
+            frames = frame_counts[idx]
+            with wave.open(str(path), "rb") as inp:
+                data = inp.readframes(frames)
+            if len(data) != frames * 2:
+                raise ValueError(
+                    f"crossfade_join: short read from {path}: expected {frames} frames, "
+                    f"got {len(data)} bytes"
+                )
+            if idx == 0:
+                keep = min(declared_overlap, frames)
+                split = (frames - keep) * 2
+                out.writeframes(data[:split])
+                pending = data[split:]
+                continue
+            pending_frames = len(pending) // 2
+            effective = min(pending_frames, frames)
+            extra_bytes = (pending_frames - effective) * 2
+            mixed = _mix_crossfade(pending[extra_bytes:], data[: effective * 2], effective)
+            combined = pending[:extra_bytes] + mixed + data[effective * 2 :]
+            combined_frames = len(combined) // 2
+            keep = min(declared_overlap, combined_frames)
+            split = (combined_frames - keep) * 2
+            out.writeframes(combined[:split])
+            pending = combined[split:]
+        if pending:
+            out.writeframes(pending)
+
+    with wave.open(str(output_path), "rb") as check:
+        actual_frames = check.getnframes()
+        actual_rate = check.getframerate()
+    if actual_rate != sample_rate:
+        raise RuntimeError(
+            f"crossfade_join: output sample rate {actual_rate} Hz != expected {sample_rate} Hz"
+        )
+    _assert_join_duration(expected_frames, actual_frames, sample_rate, output_path)
 
 
 def concat_wavs(inputs: list[pathlib.Path], output: pathlib.Path) -> None:

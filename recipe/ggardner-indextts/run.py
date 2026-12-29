@@ -266,13 +266,12 @@ def prepend_seam_pauses(wav_list: list[pathlib.Path], temp_dir: pathlib.Path,
     ffmpeg adelay, so the crossfade consumes its overlap INSIDE the pause
     and the net inter-speech gap equals the declared seam_pause_ms.
 
-    Never feed short gap wavs into the pairwise acrossfade chain instead:
-    the recipe image's ffmpeg 7.1.5 TRUNCATES the accumulated stream when
-    the next input is sub-second (measured 2026-11-22: interleaved 0.3s
-    gap files collapsed a ~190s chapter chain to ~11s with every ffmpeg
-    call exiting 0). Padded wavs are full-length, the shape the chain has
-    always handled correctly. Pure file-planning; padded wavs land in the
-    chapter temp dir (removed with it at the end of the run)."""
+    This is pause shaping only. The old pairwise acrossfade chain's
+    sub-second truncation hazard (measured 2026-11-22) was removed in
+    #365: common.audio.crossfade_join is now a single-pass PCM join that
+    clamps overlaps on short clips and asserts output duration, so raw
+    short chunks are safe as well. Pure file-planning; padded wavs land
+    in the chapter temp dir (removed with it at the end of the run)."""
     pause_ms = declared_seam_pause_ms()
     overlap_ms = declared_overlap_ms()
     if len(wav_list) <= 1 or pause_ms <= 0:
