@@ -339,7 +339,7 @@ pronunciation:
 | `config` | string | Yes | Path to mastering chain YAML (DSP parameters) |
 | `target_rms_db` | float | Yes | Target RMS loudness in dB (ACX: -23 to -18) |
 | `max_peak_db` | float | Yes | True peak ceiling in dB (ACX: ≤ -3) |
-| `max_noise_floor_db` | float | Yes | Maximum noise floor in dB RMS (ACX: ≤ -60) |
+| `max_noise_floor_db` | float | Yes | Maximum noise floor in dB RMS (ACX: ≤ -60), measured as the 10th-percentile 0.1 s window RMS over non-digital-zero audio |
 | `room_tone_ms.head` | int | Yes | Room tone duration at chapter start (ms) |
 | `room_tone_ms.tail` | int | Yes | Room tone duration at chapter end (ms) |
 

@@ -41,11 +41,13 @@ CHAPTERS = [
     {"start_ms": 4000, "end_ms": 6000, "title": "Closing Credits"},
 ]
 
-# The pre-encode WAV this fixture feeds to the verdict is a 440 Hz sine with
-# a 2 s silence gap: measured in-window (I=-22.1 LUFS, TP=-18.1 dBTP,
-# floor=-inf dB). The shipped M4B encodes a +12 dB variant of it, so the
+# The pre-encode WAV this fixture feeds to the verdict is a 440 Hz sine over a
+# low-level room-tone noise bed (no digital-zero gap, so the fixed #367 noise
+# floor sees real silence): measured in-window (I≈-22 LUFS, TP≈-18 dBTP,
+# floor≈-75 dB). The shipped M4B encodes a +12 dB variant of it, so the
 # shipped bytes land out-of-window (I≈-10 LUFS) — the divergence #183 is about.
 WAV_FILTER = "atrim=0:4,apad=pad_dur=2"
+ROOM_TONE_AMPLITUDE = 0.0003  # ~ -75 dBFS RMS white-noise bed
 HOT_VOLUME_DB = 12
 
 
@@ -54,13 +56,17 @@ def _ffmpeg_available() -> bool:
 
 
 def _write_wav(path: pathlib.Path, seconds: float = 6, sr: int = 44100) -> None:
-    """A real sine WAV with a silence gap — in the ACX window as measured."""
+    """A real sine WAV over low-level room-tone noise — in the ACX window as measured."""
     path.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(
         [
             "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
             "-f", "lavfi", "-i", f"sine=frequency=440:sample_rate={sr}:duration={seconds}",
-            "-af", WAV_FILTER, "-ac", "1", "-ar", str(sr), str(path),
+            "-f", "lavfi", "-i",
+            f"anoisesrc=color=white:sample_rate={sr}:duration={seconds}:amplitude={ROOM_TONE_AMPLITUDE}",
+            "-filter_complex",
+            f"[0:a]{WAV_FILTER}[tone];[tone][1:a]amix=inputs=2:duration=longest:normalize=0[out]",
+            "-map", "[out]", "-ac", "1", "-ar", str(sr), str(path),
         ],
         check=True,
     )
@@ -240,9 +246,9 @@ def compliant_job(tmp_path_factory):
 def test_the_fixture_ships_an_out_of_window_m4b(job):
     """Guard the fixture itself: the divergence #183 is about must be real.
 
-    The pre-encode WAV is built in-window (440 Hz sine + silence gap:
-    I=-22.1 LUFS, TP=-18.1 dBTP, floor=-inf dB, verified with ffmpeg);
-    the shipped M4B encodes a +12 dB variant of it.
+    The pre-encode WAV is built in-window (440 Hz sine over a -75 dB
+    room-tone noise bed: I≈-22 LUFS, TP≈-18 dBTP, floor≈-75 dB, verified
+    with ffmpeg); the shipped M4B encodes a +12 dB variant of it.
     """
     _, output_dir, _ = job
     m4b = output_dir / "m4b" / "audiobook.m4b"

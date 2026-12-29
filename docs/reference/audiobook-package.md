@@ -347,7 +347,7 @@ An audiobook package is valid if and only if:
 1. **M4B container**: `ftyp` brand is `M4B `, `stik` atom is `2` inside `moov` → `udta` → `meta` → `ilst` (a `stik` anywhere else is ignored by players)
 2. **M4B audio**: AAC-LC, 44.1 kHz, consistent channels
 3. **MP3 chapters**: MP3, 192 kbps CBR, 44.1 kHz, consistent channels
-4. **Levels**: RMS -23 to -18 dB, peak ≤ -3 dB, noise floor ≤ -60 dB
+4. **Levels**: RMS -23 to -18 dB, peak ≤ -3 dB, noise floor ≤ -60 dB (10th-percentile 0.1 s RMS over non-digital-zero windows; digital-zero room-tone padding is excluded, and all-silent audio has no measurable floor and fails)
 5. **Chapters**: QuickTime chapter track present, Nero `chpl` present, timestamps accurate
 6. **Metadata**: Title, author, narrator, cover art present
 7. **Room tone**: 0.5–5 seconds at head and tail of each chapter

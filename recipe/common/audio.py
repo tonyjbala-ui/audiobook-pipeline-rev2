@@ -258,8 +258,24 @@ def measure_loudness(wav_path: pathlib.Path) -> dict[str, float | None]:
     return {"integrated_lufs": lufs, "true_peak_db": peak}
 
 
+NOISE_FLOOR_PERCENTILE = 0.10
+
+
 def measure_noise_floor(wav_path: pathlib.Path) -> float | None:
-    """Minimum per-window RMS across the file — the noise floor (dB)."""
+    """Low-percentile per-window RMS over non-silent content — the noise floor (dB).
+
+    FFmpeg's astats reports -inf for digital-zero windows, which is exactly
+    what room-tone head/tail padding (adelay/apad) produces. Taking min()
+    across every window therefore always returned -inf and the ACX
+    noise-floor gate could never fail (#367). Exclude digital-zero windows
+    and report the 10th-percentile RMS of the rest: that picks room tone
+    between speech rather than speech peaks, and needs more than 10% of the
+    windows to be quiet to game the gate. An all-digital-silence file has no
+    measurable floor and returns None (the gate fails closed; JSON reports
+    null, never -Infinity).
+    """
+    import math
+
     cmd = ["ffmpeg", "-hide_banner", "-nostats", "-i", str(wav_path),
            "-af", "astats=metadata=1:reset=1:length=0.1,ametadata=print:key=lavfi.astats.Overall.RMS_level:file=-",
            "-f", "null", "-"]
@@ -273,13 +289,18 @@ def measure_noise_floor(wav_path: pathlib.Path) -> float | None:
                 values.append(float(raw))
             except ValueError:
                 continue
-    return min(values) if values else None
+    audible = sorted(value for value in values if math.isfinite(value))
+    if not audible:
+        return None
+    rank = max(0, math.ceil(NOISE_FLOOR_PERCENTILE * len(audible)) - 1)
+    return audible[rank]
 
 
 def acx_verdict(full_wav: pathlib.Path) -> dict:
     """Measure the final audiobook against the documented ACX spec:
     -23..-18 LUFS, true peak <= -3 dB, noise floor <= -60 dB. Measured,
-    never asserted."""
+    never asserted. A file with no non-silent windows has no measurable
+    floor (None) and fails the noise-floor check."""
     loud = measure_loudness(full_wav)
     floor = measure_noise_floor(full_wav)
     lufs, peak = loud.get("integrated_lufs"), loud.get("true_peak_db")
