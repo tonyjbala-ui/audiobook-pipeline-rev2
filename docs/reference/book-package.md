@@ -16,8 +16,9 @@ s3://bucket/packages/{job_id}/
 ├── fidelity-report.json   ← Cleanup fidelity metrics
 ├── ocr-quality.json       ← Per-page OCR quality records
 ├── abbyy-quality.json     ← ABBYY quality summary (when ABBYY OCR was used)
-├── lexicon.pls           ← Optional operator pronunciation lexicon (W3C PLS 1.0, #352)
-├── lexicon.json          ← Optional operator pronunciation lexicon (JSON glossary, #352)
+├── generated-lexicon.json ← System-generated pronunciation lexicon (JSON glossary, #352)
+├── lexicon.pls           ← Optional operator override pronunciation lexicon (W3C PLS 1.0, #352)
+├── lexicon.json          ← Optional operator override pronunciation lexicon (JSON glossary, #352)
 └── manifest.json          ← Package metadata, artifacts, checksums, validation
 ```
 
@@ -225,9 +226,21 @@ recipe-suggestion endpoint.
   `unknown` verdict. Born-digital sources (EPUB/DOCX) have no page raster to
   read, so the file records `"applicable": false` with no verdicts. A
   contradicted repair is reverted and logged in `cleanup-log.json`.
-- `lexicon.pls` / `lexicon.json` — optional operator-authored per-book
-  pronunciation lexicons (W3C PLS 1.0 and JSON glossary forms; #352). They are
-  admitted as optional package artifacts and consumed only by the recipe's
+- `generated-lexicon.json` — the system-generated per-book pronunciation
+  lexicon (#352), in the JSON glossary format `recipe/common/lexicon.py`
+  consumes. Prep selects candidates only from `declared-inventory.json`
+  (alphabetic dictionary-miss sites), runs one or more LLM calls over those
+  candidates with book context using the job's coordinator-owned LLM endpoint,
+  and writes proposed alias respellings and phonemes where reliably producible.
+  Its `report` array records generation-time drops/skips (including
+  `llm_unavailable` when no endpoint answers); these never fail the prep job.
+  Generation is best-effort, not a publication requirement: the artifact is
+  optional in the package contract.
+- `lexicon.pls` / `lexicon.json` — optional operator-authored override
+  pronunciation lexicons (W3C PLS 1.0 and JSON glossary forms; #352). Absence is
+  the normal path. When present, override entries win over generated entries
+  for the same grapheme and keep fail-loud validation. All three lexicon files
+  are admitted as optional package artifacts and consumed only by the recipe's
   performance layer: entries become the annotated script's pronunciation
   component, the clean script and EPUB are never edited, and engine uptake is
   declared per recipe in `engine/capabilities.yaml` (`pronunciation:`).
@@ -270,10 +283,12 @@ package-contract gate validate:
    - Kept non-narrated frontmatter/backmatter pages/items are accounted for by the page ledger and EPUB; they need not appear in `script.json`.
 5. **Chapter consistency**: Narrated chapter count, order, and titles agree across `book.epub`, `script.json`, and `page-ledger.json`. Non-narrated frontmatter/backmatter sections in `book.epub` and the ledger are expected and excluded from parity with `script.json`.
 6. **Manifest/artifact integrity**: Required/conditional artifacts for the quality profile are present, listed in `artifacts`, and match their recorded SHA-256 checksums; JSON artifacts parse.
-   Optional `lexicon.pls` / `lexicon.json` artifacts are integrity-checked when
-   present; the recipe validates their entries against `script.json` before
-   synthesis and fails loudly on entries that match nothing, conflict, fail
-   word validation, or cannot be honored by the recipe engine.
+   Optional `generated-lexicon.json` / `lexicon.pls` / `lexicon.json` artifacts
+   are integrity-checked when present; the recipe validates their entries
+   against `script.json` before synthesis. Operator override entries fail loudly
+   on entries that match nothing, conflict, fail word validation, or cannot be
+   honored by the recipe engine; generated entries failing validation are
+   dropped with a report entry and never fail the job.
 7. **Publication quality bar**: `quality_gate.evaluate` reads `book.epub`, `declared-inventory.json`, `adjudication.json` and `cleanup-log.json`. It computes `unattributed_changes` from kept repairs without a confirmed verdict, counts declared sites with no verdict or a contradicted verdict as typos when raster adjudication applies (the signal defaults to applicable when absent), and does not count no-verdict sites when the source declares `"applicable": false` (born-digital EPUB/DOCX). Unknown verdicts keep their existing non-typo behavior at site level. It also scans the XHTML for scanner debris. A book fails with `quality_bar_failed` when typos exceed `validation.quality_bar.max_minor_typos` (3), when garbage is present and `allow_garbage` is false, when a kept repair has no verdict, or when a contradicted proposal was not reverted. Errors name the failing sites. The prep worker runs this gate before any upload and before `/complete`; it is not part of convert admission.
 
 If any validation fails, the job is marked `failed` with detailed error
@@ -289,10 +304,12 @@ TTS workers consume the book package as follows:
 3. Read `script.json` to get the text to narrate
 4. Read `cover.jpg` for the cover art
 5. Read `metadata.json` for the book metadata
-6. Read optional `lexicon.pls` / `lexicon.json` if present and validate entries
-   against the clean script; render readings only in the TTS performance layer
-   per the recipe's declared `pronunciation` uptake (never edit `script.json`
-   or `book.epub`; unhonorable entries fail the convert job loudly)
+6. Read optional `generated-lexicon.json` plus any optional operator override
+   `lexicon.pls` / `lexicon.json`, validate entries against the clean script,
+   and render readings only in the TTS performance layer per the recipe's
+   declared `pronunciation` uptake (never edit `script.json` or `book.epub`).
+   Override entries win and fail loud; generated entries failing validation
+   are dropped with a report entry
 7. Apply the voice recipe and performance style to each segment
 8. Produce the audiobook package
 

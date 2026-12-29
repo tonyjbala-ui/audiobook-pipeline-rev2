@@ -72,6 +72,7 @@ QUALITY_PROFILES: dict[str, dict] = {
             "pronunciations",
             "declared_inventory",
             "adjudication",
+            "pronunciation_lexicon_generated",
             "pronunciation_lexicon_pls",
             "pronunciation_lexicon_json",
         ),
@@ -96,8 +97,10 @@ ARTIFACT_LOGICAL_NAMES: dict[str, str] = {
     "pronunciations.json": "pronunciations",
     "declared-inventory.json": "declared_inventory",
     "adjudication.json": "adjudication",
-    # #352: optional operator per-book pronunciation lexicon inputs consumed by
-    # the recipe's performance layer (never edits script.json/EPUB).
+    # #352: system-generated per-book pronunciation lexicon written by prep,
+    # plus optional operator override files consumed by the recipe's
+    # performance layer (never edits script.json/EPUB).
+    "generated-lexicon.json": "pronunciation_lexicon_generated",
     "lexicon.pls": "pronunciation_lexicon_pls",
     "lexicon.json": "pronunciation_lexicon_json",
 }

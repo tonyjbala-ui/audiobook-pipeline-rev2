@@ -962,7 +962,8 @@ class TestQualityProfileArtifactClasses:
         assert set(profile["conditional"]) == {"abbyy_quality", "ocr_quality"}
         assert set(profile["optional"]) == {
             "fidelity_report", "pronunciations", "declared_inventory", "adjudication",
-            "pronunciation_lexicon_pls", "pronunciation_lexicon_json",
+            "pronunciation_lexicon_generated", "pronunciation_lexicon_pls",
+            "pronunciation_lexicon_json",
         }
 
     def test_undeclared_conditions_do_not_require_conditional_artifacts(self):
@@ -1006,6 +1007,17 @@ class TestQualityProfileArtifactClasses:
         files = make_package_files()
         manifest = make_manifest(files)
         assert _check(files, manifest) == []
+
+    def test_generated_lexicon_artifact_is_optional_and_integrity_checked(self):
+        files = {
+            **make_package_files(),
+            "generated-lexicon.json": json.dumps({"entries": [], "report": []}),
+        }
+        manifest = build_manifest("job-1", files)
+        assert manifest["artifacts"]["pronunciation_lexicon_generated"] == "generated-lexicon.json"
+        assert _check(files, manifest) == []
+        manifest["checksums"]["generated-lexicon.json"] = "bad-checksum"
+        assert "package_corrupt" in _codes(_check(files, manifest))
 
     def test_optional_artifact_is_integrity_checked_when_present(self):
         files = make_package_files()

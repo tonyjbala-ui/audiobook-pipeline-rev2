@@ -1155,6 +1155,14 @@ def test_prep_worker_uses_analyzer(tmp_path):
     assert (out / "cover.jpg").exists()
     cover_data = (out / "cover.jpg").read_bytes()
     assert cover_data[:2] == b"\xff\xd8"
+    # #352 generation half: no LLM client on the stub analyzer skips with a
+    # report entry in the generated artifact; the prep job still completes.
+    generated = json.loads((out / "generated-lexicon.json").read_text())
+    assert generated["entries"] == []
+    assert generated["report"]
+    assert generated["report"][0]["code"] in {"llm_unavailable", "no_candidates"}
+    manifest = json.loads((out / "manifest.json").read_text())
+    assert manifest["artifacts"]["pronunciation_lexicon_generated"] == "generated-lexicon.json"
 
 
 def test_storage_download_upload_roundtrip(tmp_path):

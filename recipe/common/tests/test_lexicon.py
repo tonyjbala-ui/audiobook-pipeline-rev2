@@ -386,3 +386,216 @@ def test_pls_alias_entry_flows_through_openai_plain_text_capabilities(tmp_path):
     assert apply_pronunciation(
         script["chapters"][0]["segments"][1]["text"], openai, "seg-002"
     ) == "The Shee walked home."
+
+
+
+# --- system-generated lexicon + optional operator override (#352 generation) ---
+
+
+def test_generated_lexicon_drops_invalid_entries_with_report():
+    script = script_for(
+        "The Sidhe crossed the Inishark road and met Unhonorable."
+    )
+    before = copy.deepcopy(script)
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        package = pathlib.Path(td)
+        (package / "generated-lexicon.json").write_text(json.dumps({
+            "version": 1,
+            "source": "system-generated",
+            "entries": [
+                {"grapheme": "Sidhe", "phoneme": "SH IY1", "alphabet": "cmu"},
+                # no-match
+                {"grapheme": "Absent", "phoneme": "AE1 B S AH0 N T", "alphabet": "cmu"},
+                # conflict (both entries dropped)
+                {"grapheme": "Inishark", "phoneme": "IH1 N IH0 SH AA0 RK", "alphabet": "cmu"},
+                {"grapheme": "Inishark", "phoneme": "IH1 N IH0 SH AA0 R K", "alphabet": "cmu"},
+                # unhonorable on a phoneme-capable recipe (alias-only)
+                {"grapheme": "Unhonorable", "alias": "Un-hon-orable"},
+                # fails word validation
+                {"grapheme": "Bad!", "phoneme": "B AE1 D", "alphabet": "cmu"},
+            ],
+            "report": [],
+        }))
+        component = load_pronunciation_component(
+            package,
+            script,
+            RECIPE_ROOT / "michael-cosyvoice" / "engine" / "capabilities.yaml",
+        )
+    assert script == before  # clean script never edited
+    assert [e["grapheme"] for e in component["entries"]] == ["Sidhe"]
+    dropped_codes = {entry["code"] for entry in component["dropped"]}
+    assert {
+        "no_match",
+        "conflict",
+        "unsupported_reading",
+        "word_validation",
+    } <= dropped_codes
+    assert all(entry["origin"] == "generated" for entry in component["dropped"])
+
+
+def test_generated_unhonorable_entry_drops_per_recipe_uptake():
+    script = script_for("The Sidhe walked home.")
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        package = pathlib.Path(td)
+        (package / "generated-lexicon.json").write_text(json.dumps({
+            "entries": [
+                {"grapheme": "Sidhe", "phoneme": "SH IY1", "alphabet": "cmu"},
+            ],
+        }))
+        # Phoneme-only entry is unhonorable on the plain-text alias engine:
+        # dropped with report, job proceeds.
+        openai = load_pronunciation_component(
+            package, script, RECIPE_ROOT / "openai-tts" / "engine" / "capabilities.yaml",
+        )
+    assert openai["entries"] == []
+    assert [d["code"] for d in openai["dropped"]] == ["unsupported_reading"]
+
+
+def test_operator_override_wins_over_generated_entry():
+    script = script_for("The Sidhe walked home.")
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        package = pathlib.Path(td)
+        (package / "generated-lexicon.json").write_text(json.dumps({
+            "entries": [
+                {"grapheme": "Sidhe", "phoneme": "SH IY1", "alphabet": "cmu"},
+            ],
+        }))
+        (package / "lexicon.json").write_text(json.dumps({
+            "Sidhe": {"phoneme": "S IH1 D", "alphabet": "cmu"},
+        }))
+        component = load_pronunciation_component(
+            package,
+            script,
+            RECIPE_ROOT / "michael-cosyvoice" / "engine" / "capabilities.yaml",
+        )
+    assert len(component["entries"]) == 1
+    assert component["entries"][0]["reading"] == "S IH1 D"
+    assert component["dropped"] == []
+
+
+def test_generated_alias_dropped_and_operator_alias_wins_on_openai_recipe():
+    script = script_for("The Sidhe walked home.")
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        package = pathlib.Path(td)
+        (package / "generated-lexicon.json").write_text(json.dumps({
+            "entries": [{"grapheme": "Sidhe", "alias": "Shee"}],
+        }))
+        (package / "lexicon.pls").write_text(
+            '<lexicon xmlns="http://www.w3.org/2005/01/pronunciation-lexicon">'
+            "<lexeme><grapheme>Sidhe</grapheme><alias>Sigh</alias></lexeme></lexicon>"
+        )
+        component = load_pronunciation_component(
+            package, script, RECIPE_ROOT / "openai-tts" / "engine" / "capabilities.yaml",
+        )
+    assert component["entries"][0]["reading"] == "Sigh"
+    assert apply_pronunciation(
+        script["chapters"][0]["segments"][1]["text"], component, "seg-002"
+    ) == "The Sigh walked home."
+
+
+def test_operator_override_keeps_fail_loud_behavior():
+    script = script_for("The Sidhe walked home.")
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        package = pathlib.Path(td)
+        # Valid generated entry for Sidhe; operator override names an absent word.
+        (package / "generated-lexicon.json").write_text(json.dumps({
+            "entries": [{"grapheme": "Sidhe", "phoneme": "SH IY1", "alphabet": "cmu"}],
+        }))
+        (package / "lexicon.json").write_text(json.dumps({
+            "Absent": {"phoneme": "AE1 B S AH0 N T", "alphabet": "cmu"},
+        }))
+        with pytest.raises(LexiconError) as exc:
+            load_pronunciation_component(
+                package,
+                script,
+                RECIPE_ROOT / "michael-cosyvoice" / "engine" / "capabilities.yaml",
+            )
+    assert [issue.code for issue in exc.value.issues] == ["no_match"]
+
+
+def test_malformed_generated_lexicon_reports_and_does_not_fail():
+    script = script_for("The Sidhe walked home.")
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        package = pathlib.Path(td)
+        (package / "generated-lexicon.json").write_text("{not json")
+        component = load_pronunciation_component(
+            package, script, RECIPE_ROOT / "michael-cosyvoice" / "engine" / "capabilities.yaml",
+        )
+    assert component["entries"] == []
+    assert [d["code"] for d in component["dropped"]] == ["parse_error"]
+
+
+def test_end_to_end_generated_package_artifact_consumed_by_recipes():
+    """Prep inventory -> generated-lexicon.json package artifact -> recipe loader."""
+    from worker.prep.pronunciation_lexicon import generate_pronunciation_lexicon
+
+    script = script_for("The Sidhe walked the Inishark road.")
+    before = copy.deepcopy(script)
+    inventory = {
+        "version": "0.1",
+        "languages": ["eng"],
+        "sites": [
+            {"page": 1, "word": "sidhe", "count": 1, "positions": [4], "class": "unknown"},
+            {"page": 1, "word": "inishark", "count": 1, "positions": [23], "class": "unknown"},
+        ],
+    }
+
+    class FakeClient:
+        settings = type("S", (), {"configured": True, "model": "fake"})()
+
+        def chat_json(self, *, system, user, temperature=None, max_tokens=None):
+            return {
+                "entries": [
+                    {
+                        "grapheme": "sidhe",
+                        "alias": "Shee",
+                        "phoneme": "SH IY1",
+                        "alphabet": "cmu",
+                    },
+                    {
+                        "grapheme": "inishark",
+                        "alias": "Innish-ark",
+                        "phoneme": "IH1 N IH0 SH AA0 RK",
+                        "alphabet": "cmu",
+                    },
+                ]
+            }
+
+    artifact = generate_pronunciation_lexicon(
+        inventory=inventory,
+        title="The Road", author="A. Author", language="en",
+        context={"subject_summary": "A journey."},
+        llm_client=FakeClient(),
+    )
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        package = pathlib.Path(td)
+        (package / "script.json").write_text(json.dumps(script))
+        (package / "generated-lexicon.json").write_text(json.dumps(artifact))
+        cosy = load_pronunciation_component(
+            package, script, RECIPE_ROOT / "michael-cosyvoice" / "engine" / "capabilities.yaml",
+        )
+        index = load_pronunciation_component(
+            package, script, RECIPE_ROOT / "ggardner-indextts" / "engine" / "capabilities.yaml",
+        )
+        openai = load_pronunciation_component(
+            package, script, RECIPE_ROOT / "openai-tts" / "engine" / "capabilities.yaml",
+        )
+    assert script == before
+    clean = script["chapters"][0]["segments"][1]["text"]
+    assert apply_pronunciation(clean, cosy, "seg-002") == (
+        "The [SH][IY1] walked the [IH1][N][IH0][SH][AA0][RK] road."
+    )
+    assert apply_pronunciation(clean, index, "seg-002") == (
+        "The <Sidhe|SH IY1> walked the <Inishark|IH1 N IH0 SH AA0 RK> road."
+    )
+    assert apply_pronunciation(clean, openai, "seg-002") == (
+        "The Shee walked the Innish-ark road."
+    )
+    assert script == before

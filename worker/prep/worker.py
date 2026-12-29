@@ -45,6 +45,7 @@ from worker.prep.metadata_enrich import enrich_metadata
 from worker.prep.narrator_script import build_narrator_script, validate_script
 from worker.prep.page_ledger import build_page_ledger, validate_page_ledger
 from worker.prep.pdf_parser import classify_page, detect_chapters, parse_pdf
+from worker.prep.pronunciation_lexicon import generate_pronunciation_lexicon
 from worker.prep.textutils import has_spaced_letter_debris
 
 logger = logging.getLogger("worker.prep")
@@ -1465,6 +1466,29 @@ class PrepWorker:
             except Exception as e:
                 logger.warning("Chapter analysis failed: %s", e)
         llm_analysis["chapters"] = chapter_analysis
+        # #352 generation half: system-generated pronunciation lexicon from the
+        # already-computed declared inventory (candidates only, book context,
+        # same per-job LLM client/endpoint as the other prep LLM stages).
+        # Best-effort: unavailable endpoint / bad reply / invalid entries are
+        # reported in the artifact, never a job failure.
+        pronunciation_lexicon = generate_pronunciation_lexicon(
+            inventory=inventory,
+            title=title,
+            author=author,
+            language=language,
+            context={
+                "subject_summary": llm_analysis.get("subject_summary") or "",
+                "author_tone": llm_analysis.get("author_tone") or "",
+            },
+            llm_client=getattr(self.analyzer, "client", None),
+        )
+        logger.info(
+            "Pronunciation lexicon generation: candidates=%d entries=%d report=%d llm_calls=%d",
+            pronunciation_lexicon.get("generator", {}).get("candidate_count", 0),
+            len(pronunciation_lexicon.get("entries") or []),
+            len(pronunciation_lexicon.get("report") or []),
+            pronunciation_lexicon.get("generator", {}).get("llm_calls", 0),
+        )
         self._end_stage("analyze_ms")
 
         logger.info("Building EPUB...")
@@ -1582,6 +1606,7 @@ class PrepWorker:
             "abbyy_quality": abbyy_summaries,
             "declared_inventory": inventory,
             "adjudication": adjudication,
+            "pronunciation_lexicon": pronunciation_lexicon,
         }
 
         # #124: the coordinator chose the backend for this job; the queue
@@ -1599,6 +1624,7 @@ class PrepWorker:
             "fidelity-report.json": json.dumps(package["fidelity"]),
             "declared-inventory.json": json.dumps(package["declared_inventory"]),
             "adjudication.json": json.dumps(package["adjudication"]),
+            "generated-lexicon.json": json.dumps(package["pronunciation_lexicon"]),
             "ocr-quality.json": json.dumps(package["ocr_quality_pages"]),
             "cover.jpg": package["cover"],
         }

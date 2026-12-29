@@ -232,10 +232,14 @@ pronunciation:
     reason: "phoneme path exists; alias-only entries are rejected loudly"
 ```
 
-- **Per-book input:** operator-authored `lexicon.pls` (W3C PLS 1.0) and/or
-  `lexicon.json` (JSON glossary mapping or list of entries) supplied as
-  optional top-level files in the book package; both are optional artifacts in
-  the package contract. No per-recipe or global lexicon layer is defined.
+- **Per-book input:** prep writes a system-generated
+  `generated-lexicon.json` from the declared inventory (candidates only, book
+  context, job LLM endpoint; #352 generation half). Optional operator-authored
+  `lexicon.pls` (W3C PLS 1.0) and/or `lexicon.json` (JSON glossary mapping or
+  list of entries) are override files only: absence is the normal path, and
+  override entries win over generated entries for the same grapheme. All three
+  are optional top-level artifacts in the package contract. No per-recipe or
+  global lexicon layer is defined.
 - **Performance-layer only (principle 3):** entries are validated against the
   clean narrator script, compiled into the annotated script's `pronunciation`
   component (metadata keyed by segment ID and clean-script word span with a
@@ -250,16 +254,21 @@ pronunciation:
   is true — currently `openai-tts`, whose plain-text `/v1/audio/speech` request
   has no phoneme or instruct channel. That decision is explicit in its
   capabilities, never silent text editing.
-- **Validation fails loud:** malformed files, conflicting entries (same
-  grapheme with different readings), entries with invalid word surfaces,
-  entries matching nothing in the clean script, unsupported phoneme alphabets,
-  and entries the recipe engine cannot honor all fail the recipe before
-  synthesis; nothing is silently dropped or shipped. The successful run records
-  a compact `pronunciation` summary (entry/occurrence counts and uptake) in
-  `qc-report.json` and the full component in `annotated-script.json`.
-- **Real-engine quality:** phoneme rendering is verified by unit/integration
-  tests on the bridge; audible pronunciation quality still requires an ear
-  verdict on a GPU/sandbox run.
+- **Validation:** operator override entries fail loud — malformed files,
+  conflicting entries (same grapheme with different readings), entries with
+  invalid word surfaces, entries matching nothing in the clean script,
+  unsupported phoneme alphabets, and entries the recipe engine cannot honor
+  fail the recipe before synthesis. Generated entries are best-effort: an
+  entry failing conflict/no-match/unhonorable/word validation is dropped with a
+  report entry (and an unavailable LLM endpoint skips generation with a report
+  entry in `generated-lexicon.json`), never failing the job. The successful
+  run records a compact `pronunciation` summary (entry/occurrence counts,
+  uptake, and dropped report entries) in `qc-report.json` and the full
+  component in `annotated-script.json`.
+- **Real-engine quality:** phoneme rendering and generated readings are
+  verified by mocked-LLM unit/integration tests on the bridge; audible
+  pronunciation quality of generated readings still requires an ear verdict on
+  a GPU/sandbox run.
 
 ### styles
 
