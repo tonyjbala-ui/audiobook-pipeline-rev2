@@ -100,7 +100,7 @@ Supervisor heartbeat response:
 
 ### Install
 
-1. Install Docker Engine. `audiobookctl` installs `docker-ce`. Do not install database packages or a certificate client on the host.
+1. Install Docker Engine and the Compose plugin. On a fresh Debian/Ubuntu host `audiobookctl` configures Docker's apt repo and installs `docker-ce` and `docker-compose-plugin`; when Docker and Compose are already ready it skips the packages, and on Docker Desktop/WSL2 it installs neither. Do not install database packages or a certificate client on the host.
 2. Run coordinator install. It writes `/etc/audiobook/coordinator.env` and copies the compose project to `/opt/audiobook/coordinator`. The unit runs `docker compose -f /opt/audiobook/coordinator/docker-compose.dev.yml up -d`.
 3. That compose project runs Redis, PostgreSQL, and the coordinator. The coordinator creates tables on startup, including `nodes`. The database user and database name come from the compose file.
 4. Create bucket `audiobook-pipeline` on the operator-provided external S3 endpoint. The product stack does not deploy storage; provision the store out of band (see [S3 provisioning](../how-to/s3-provisioning.md)).
@@ -127,7 +127,7 @@ The supervisor is a container started by `audiobook-supervisor.service`. The uni
 
 ### Install
 
-1. Install Docker Engine. On a TTS node, install the NVIDIA container toolkit and confirm `docker run --gpus all nvidia/cuda:12.4.1-base-ubuntu22.04 nvidia-smi` prints the GPU. The installer does not install the NVIDIA driver.
+1. Install Docker Engine. On a TTS node, the installer adds `nvidia-container-toolkit` when the toolkit binaries are absent and Docker is present or absent (a fresh Debian/Ubuntu host gets NVIDIA's apt repo configured first); confirm `docker run --gpus all nvidia/cuda:12.4.1-base-ubuntu22.04 nvidia-smi` prints the GPU. The installer does not install the NVIDIA driver.
 2. Do not install a supervisor virtualenv. `audiobookctl` writes the supervisor image build under `/opt/audiobook/supervisor` and starts it with `docker run`.
 3. Pick `node_id`. Lowercase slug, unique in this coordinator. Example: `gpu-study` or `vps-prep-1`. Write it to `/etc/audiobook/node_id`.
 4. On the coordinator, as an operator:

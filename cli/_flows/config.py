@@ -13,8 +13,26 @@ from cli.policy import PolicyError, validate_api_url, validate_redis_advertise
 from cli.realhost import SUPPORTED_DISTROS
 
 
-def coordinator_packages(state: dict) -> list[str]:
-    return ["docker-ce"]
+def _docker_packages(host) -> list[str]:
+    """Logical packages needed for the host's actual Docker state (#349).
+
+    Docker Desktop on WSL2 owns Docker and Compose, so no apt packages are
+    requested there. A native host with Docker ready skips docker-ce but still
+    asks for the Compose plugin when it is missing: ``docker info`` succeeding
+    says nothing about the plugin.
+    """
+    if getattr(host, "docker_desktop_wsl2", False):
+        return []
+    names = []
+    if not host.docker_ready:
+        names.append("docker-ce")
+    if not host.docker_ready or not getattr(host, "compose_ready", True):
+        names.append("docker-compose-plugin")
+    return names
+
+
+def coordinator_packages(state: dict, host) -> list[str]:
+    return _docker_packages(host)
 
 
 def node_packages(state: dict, host, windows: bool) -> tuple[int, list[str]]:
@@ -24,8 +42,10 @@ def node_packages(state: dict, host, windows: bool) -> tuple[int, list[str]]:
         if not host.docker_ready:
             names.append("Docker.DockerDesktop")
         return EXIT_OK, names
-    names = ["docker-ce"]
-    if "convert" in queues and host.nvidia_smi():
+    names = _docker_packages(host)
+    # Toolkit presence is checked directly, independent of docker_ready: a
+    # native GPU node with Docker ready but no toolkit still needs the package.
+    if "convert" in queues and host.nvidia_smi() and not getattr(host, "nvidia_toolkit_ready", False):
         names.append("nvidia-container-toolkit")
     return EXIT_OK, names
 

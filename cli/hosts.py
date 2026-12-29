@@ -14,6 +14,11 @@ class MemoryHost:
     distro: str = "ubuntu"
     gpu: bool = True
     docker_ready: bool = True
+    # Docker Desktop on WSL2 provides docker/compose without a
+    # docker.service unit; generated systemd units must not Require it.
+    docker_desktop_wsl2: bool = False
+    compose_ready: bool = True
+    nvidia_toolkit_ready: bool = False
     reboot_pending: bool = False
     ips: list[str] = field(default_factory=lambda: ["127.0.0.1"])
     files: dict[str, str | bytes] = field(default_factory=dict)

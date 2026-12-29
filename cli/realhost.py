@@ -8,21 +8,53 @@ import sys
 from pathlib import Path
 
 # --- support matrix (#127) -------------------------------------------------
-# The flows ask for the logical package name "docker-ce"; RealHost maps it to
-# the distro's real docker packages:
-#   debian/ubuntu: docker-ce (Docker's own repo packages); the compose plugin
-#     the coordinator unit needs arrives via the deb's recommends.
-#   arch: docker (engine + CLI). Arch's docker package does NOT pull in the
-#     `docker compose` plugin; it is the separate docker-compose package.
+# The flows ask for logical package names; RealHost maps them to the distro's
+# real packages:
+#   debian/ubuntu: docker-ce (Docker's own repo packages) and
+#     docker-compose-plugin from the same repo.
+#   arch: docker (engine + CLI) and docker-compose (Compose v2). Arch's
+#     docker package does NOT pull in the `docker compose` plugin.
 #   fedora: moby-engine (engine), docker-cli, docker-compose (Compose v2).
 #     Fedora ships no package named "docker" — this is the official F41+ set
 #     (docs.fedoraproject.org/en-US/quick-docs/installing-docker).
 DOCKER_PACKAGES: dict[str, tuple[str, ...]] = {
     "debian": ("docker-ce",),
     "ubuntu": ("docker-ce",),
-    "arch": ("docker", "docker-compose"),
-    "fedora": ("moby-engine", "docker-cli", "docker-compose"),
+    "arch": ("docker",),
+    "fedora": ("moby-engine", "docker-cli"),
 }
+COMPOSE_PACKAGES: dict[str, tuple[str, ...]] = {
+    "debian": ("docker-compose-plugin",),
+    "ubuntu": ("docker-compose-plugin",),
+    "arch": ("docker-compose",),
+    "fedora": ("docker-compose",),
+}
+_LOGICAL_PACKAGES: dict[str, dict[str, tuple[str, ...]]] = {
+    "docker-ce": DOCKER_PACKAGES,
+    "docker-compose-plugin": COMPOSE_PACKAGES,
+}
+
+# Debian/Ubuntu Docker packages live only in Docker's apt repo (#349). The key
+# and source are written once; existing matching entries are left untouched so
+# reruns never duplicate the repo or re-download the key. Tradeoff: the fresh
+# host needs network access to download.docker.com, but keeps the documented
+# docker-ce/docker-compose-plugin package set and matches the sandbox golden
+# image instead of distro docker.io packages whose compose name and version
+# vary across Debian/Ubuntu releases.
+DOCKER_APT_PACKAGES = frozenset({
+    "docker-ce",
+    "docker-ce-cli",
+    "containerd.io",
+    "docker-buildx-plugin",
+    "docker-compose-plugin",
+})
+DOCKER_KEY_PATH = Path("/etc/apt/keyrings/docker.asc")
+DOCKER_LIST_PATH = Path("/etc/apt/sources.list.d/docker.list")
+NVIDIA_TOOLKIT_REPO_PACKAGES = frozenset({"nvidia-container-toolkit"})
+NVIDIA_KEY_URL = "https://nvidia.github.io/libnvidia-container/gpgkey"
+NVIDIA_LIST_URL = "https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list"
+NVIDIA_KEY_PATH = Path("/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg")
+NVIDIA_LIST_PATH = Path("/etc/apt/sources.list.d/nvidia-container-toolkit.list")
 
 # Distro -> package manager for the linux install path.
 _PACKAGE_MANAGERS: dict[str, str] = {
@@ -33,6 +65,12 @@ _PACKAGE_MANAGERS: dict[str, str] = {
 }
 
 SUPPORTED_DISTROS = tuple(DOCKER_PACKAGES)
+
+_ARCH_MAP = {
+    "x86_64": "amd64",
+    "aarch64": "arm64",
+    "armv7l": "armhf",
+}
 
 
 class _Units:
@@ -80,7 +118,10 @@ class RealHost:
         self.units = _Units("/etc/systemd/system")
         self.tasks = _Tasks()
         self.reboot_pending = _reboot_pending()
+        self.docker_desktop_wsl2 = _docker_desktop_wsl2()
         self.docker_ready = _docker_ready()
+        self.compose_ready = _compose_ready()
+        self.nvidia_toolkit_ready = _nvidia_toolkit_ready()
 
     def is_root(self) -> bool:
         if self.os_name == "windows":
@@ -154,23 +195,41 @@ class RealHost:
                     check=True,
                 )
         else:
-            subprocess.run(self._package_install_command(names), check=True)
+            command = self._package_install_command(names)
+            resolved = self._resolve_package_names(names)
+            if self.distro in ("debian", "ubuntu"):
+                changed = False
+                if any(name in DOCKER_APT_PACKAGES for name in resolved):
+                    changed = self._ensure_docker_apt_repo() or changed
+                if any(name in NVIDIA_TOOLKIT_REPO_PACKAGES for name in resolved):
+                    changed = self._ensure_nvidia_apt_repo() or changed
+                if changed:
+                    subprocess.run(["apt-get", "update"], check=True)
+            subprocess.run(command, check=True)
         self.reboot_pending = _reboot_pending()
+        self.docker_desktop_wsl2 = _docker_desktop_wsl2()
         self.docker_ready = _docker_ready()
+        self.compose_ready = _compose_ready()
+        self.nvidia_toolkit_ready = _nvidia_toolkit_ready()
+
+    def _resolve_package_names(self, names: list[str]) -> list[str]:
+        resolved: list[str] = []
+        for name in names:
+            mapping = _LOGICAL_PACKAGES.get(name)
+            if mapping is not None:
+                resolved.extend(mapping.get(self.distro, (name,)))
+            else:
+                resolved.append(name)
+        return resolved
 
     def _package_install_command(self, names: list[str]) -> list[str]:
         """Package-manager command for the detected distro (#127).
 
-        The logical name "docker-ce" maps to the distro's real docker packages
-        (DOCKER_PACKAGES); anything else passes through unchanged. Unsupported
+        Logical names map to the distro's real packages (DOCKER_PACKAGES,
+        COMPOSE_PACKAGES); anything else passes through unchanged. Unsupported
         distros fail fast naming themselves.
         """
-        resolved: list[str] = []
-        for name in names:
-            if name == "docker-ce":
-                resolved.extend(DOCKER_PACKAGES.get(self.distro, (name,)))
-            else:
-                resolved.append(name)
+        resolved = self._resolve_package_names(names)
         manager = _PACKAGE_MANAGERS.get(self.distro)
         if manager is None:
             raise RuntimeError(
@@ -182,6 +241,67 @@ class RealHost:
         if manager == "pacman":
             return ["pacman", "-S", "--noconfirm", "--needed", *resolved]
         return ["dnf", "install", "-y", *resolved]
+
+    def _ensure_docker_apt_repo(self) -> bool:
+        """Configure Docker's apt repo and key once; return True when written."""
+        if self.distro not in ("debian", "ubuntu"):
+            return False
+        repo = f"https://download.docker.com/linux/{self.distro}"
+        key_path = Path(DOCKER_KEY_PATH)
+        list_path = Path(DOCKER_LIST_PATH)
+        existing = list_path.read_text() if list_path.exists() else ""
+        if (
+            key_path.exists()
+            and key_path.stat().st_size > 0
+            and repo in existing
+            and "signed-by=" in existing
+        ):
+            return False
+        key_path.parent.mkdir(parents=True, exist_ok=True)
+        key_path.write_bytes(_download_bytes(repo + "/gpg"))
+        key_path.chmod(0o644)
+        arch = _ARCH_MAP.get(platform.machine(), platform.machine())
+        line = (
+            f"deb [arch={arch} signed-by={key_path}] "
+            f"{repo} {_apt_codename()} stable\n"
+        )
+        list_path.parent.mkdir(parents=True, exist_ok=True)
+        list_path.write_text(line)
+        return True
+
+    def _ensure_nvidia_apt_repo(self) -> bool:
+        """Configure NVIDIA's toolkit apt repo once; return True when written."""
+        if self.distro not in ("debian", "ubuntu"):
+            return False
+        key_path = Path(NVIDIA_KEY_PATH)
+        list_path = Path(NVIDIA_LIST_PATH)
+        existing = list_path.read_text() if list_path.exists() else ""
+        if (
+            key_path.exists()
+            and key_path.stat().st_size > 0
+            and "nvidia.github.io/libnvidia-container" in existing
+            and f"signed-by={key_path}" in existing
+        ):
+            return False
+        key_path.parent.mkdir(parents=True, exist_ok=True)
+        key_path.write_bytes(_download_bytes(NVIDIA_KEY_URL))
+        key_path.chmod(0o644)
+        lines = []
+        for raw in _download_bytes(NVIDIA_LIST_URL).decode().splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("deb ") and "signed-by=" not in line:
+                line = line.replace("deb ", f"deb [signed-by={key_path}] ", 1)
+            lines.append(line)
+        if not lines:
+            lines = [
+                f"deb [signed-by={key_path}] "
+                "https://nvidia.github.io/libnvidia-container/stable/deb/$(ARCH) /"
+            ]
+        list_path.parent.mkdir(parents=True, exist_ok=True)
+        list_path.write_text("\n".join(lines) + "\n")
+        return True
 
     def install_unit(self, name: str, text: str) -> None:
         path = Path("/etc/systemd/system") / name
@@ -288,3 +408,75 @@ def _docker_ready() -> bool:
         return False
     result = subprocess.run(["docker", "info"], capture_output=True, check=False)
     return result.returncode == 0
+
+
+def _compose_ready() -> bool:
+    """Probe the compose plugin directly; docker info does not prove it exists."""
+    if not shutil.which("docker"):
+        return False
+    result = subprocess.run(
+        ["docker", "compose", "version"], capture_output=True, check=False
+    )
+    return result.returncode == 0
+
+
+def _nvidia_toolkit_ready() -> bool:
+    """Toolkit presence from its binaries, independent of Docker readiness."""
+    return bool(
+        shutil.which("nvidia-ctk")
+        or shutil.which("nvidia-container-runtime")
+        or shutil.which("nvidia-container-cli")
+    )
+
+
+def _is_wsl2() -> bool:
+    if os.environ.get("WSL_DISTRO_NAME"):
+        return True
+    try:
+        version = Path("/proc/version").read_text().lower()
+    except OSError:
+        return False
+    return "microsoft" in version or "wsl" in version
+
+
+def _docker_desktop_wsl2() -> bool:
+    """True on WSL2 or Docker Desktop, where no docker.service unit exists."""
+    if _is_wsl2() or Path("/mnt/wsl/docker-desktop").exists():
+        return True
+    if shutil.which("docker"):
+        result = subprocess.run(
+            ["docker", "context", "show"], capture_output=True, text=True, check=False
+        )
+        if result.returncode == 0 and result.stdout.strip() in {
+            "desktop-linux",
+            "desktop-windows",
+        }:
+            return True
+    return False
+
+
+def _download_bytes(url: str) -> bytes:
+    import urllib.request
+
+    with urllib.request.urlopen(url, timeout=30) as response:
+        return response.read()
+
+
+def _apt_codename() -> str:
+    path = Path("/etc/os-release")
+    text = path.read_text() if path.exists() else ""
+    fields: dict[str, str] = {}
+    for line in text.splitlines():
+        key, sep, value = line.partition("=")
+        if sep:
+            fields[key.strip().lower()] = value.strip().strip("\"'").lower()
+    codename = (
+        fields.get("version_codename")
+        or fields.get("ubuntu_codename")
+        or fields.get("debian_codename")
+    )
+    if not codename:
+        raise RuntimeError(
+            "cannot determine the Debian/Ubuntu codename from /etc/os-release"
+        )
+    return codename

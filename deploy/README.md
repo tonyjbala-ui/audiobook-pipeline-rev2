@@ -51,12 +51,19 @@ The CLI installs and manages Docker through the distribution's own package manag
 
 | Distro | Package manager | Docker packages installed | Notes |
 | --- | --- | --- | --- |
-| debian | `apt-get` | `docker-ce` | Docker's own repository packages. |
-| ubuntu | `apt-get` | `docker-ce` | Same as debian. |
+| debian | `apt-get` | `docker-ce`, `docker-compose-plugin` | Docker's own repository packages. On a fresh host the CLI writes Docker's apt signing key and source entry (idempotently) before installing. |
+| ubuntu | `apt-get` | `docker-ce`, `docker-compose-plugin` | Same as debian. |
 | arch | `pacman` | `docker`, `docker-compose` | Arch's `docker` package does not pull in the `docker compose` plugin; the separate `docker-compose` package provides it. Omarchy (`ID_LIKE=arch`) is detected as arch. |
 | fedora | `dnf` | `moby-engine`, `docker-cli`, `docker-compose` | Fedora ships no package named `docker`; this is the official F41+ set. |
 
 Unknown distros fail fast: install and uninstall refuse to run and name the detected distro in the error. Detection reads `/etc/os-release` (ID, then ID_LIKE); fedora derivatives such as rhel, almalinux, rocky, and centos are named as themselves and are not supported.
+
+The installer branches on the host's actual Docker state rather than assuming a prebuilt image (#349):
+
+- Docker absent: on Debian/Ubuntu the CLI configures Docker's apt repo and key, then installs `docker-ce` and `docker-compose-plugin`. This needs network access to download.docker.com, but keeps one documented package set across releases instead of distro `docker.io` packages whose Compose package name and version vary.
+- Docker present natively: package installation is skipped when Docker and the Compose plugin are both ready; if the plugin is missing the CLI installs only `docker-compose-plugin` (a successful `docker info` does not prove Compose exists).
+- Docker Desktop on WSL2: apt packages are not installed; generated units use `Wants=docker.service` because that host has no `docker.service` unit, while native Linux keeps `Requires=docker.service` for cold-boot ordering.
+- NVIDIA container toolkit: checked directly from installed binaries, independently of Docker readiness. A Docker-ready GPU `convert` node without the toolkit still installs it (with NVIDIA's apt repo configured on fresh Debian/Ubuntu).
 
 ## How to install standalone
 
@@ -168,7 +175,7 @@ sudo cp deploy/examples/node.example.yaml /etc/audiobook/node.yaml
 sudo PYTHONPATH=. python3 -m cli node install --state /etc/audiobook/node.yaml
 ```
 
-This installs Docker if it is missing — `docker-ce` on Debian/Ubuntu, the distro's own packages elsewhere (see the support matrix) — writes `/etc/audiobook/node.env`, and installs `audiobook-supervisor.service`. The service writes `/etc/audiobook/hardware.json` from `nvidia-smi` when the driver is present, builds the supervisor image, and runs that container with `/var/run/docker.sock` mounted.
+This installs Docker if it is missing — on Debian/Ubuntu it configures Docker's apt repo and installs `docker-ce` plus `docker-compose-plugin`; elsewhere it uses the distro's own packages (see the support matrix) — skips Docker packages when Docker and Compose are already ready, writes `/etc/audiobook/node.env`, and installs `audiobook-supervisor.service`. The service writes `/etc/audiobook/hardware.json` from `nvidia-smi` when the driver is present, builds the supervisor image, and runs that container with `/var/run/docker.sock` mounted.
 
 6. Confirm the supervisor is running.
 
@@ -183,7 +190,7 @@ Do everything in the prep section, with these differences.
 
 - Install the NVIDIA driver before the CLI. `nvidia-smi` must print the GPU.
 - Invite with `--queues convert`, or `--queues prep,convert` when the same machine does both. Set `queues` in the state file to match.
-- On Linux, the package list adds `nvidia-container-toolkit`.
+- On Linux, the package list adds `nvidia-container-toolkit` when NVIDIA's toolkit binaries are absent, even if Docker is already ready. On a fresh Debian/Ubuntu host the CLI first configures NVIDIA's toolkit apt repo and key.
 - On Windows, after install, set `gpu` in `C:\ProgramData\audiobook\hardware.json`. The installer writes `gpu` as null.
 
 #### GPU pinning (`GPU_DEVICE`)

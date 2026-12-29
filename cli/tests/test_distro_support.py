@@ -85,7 +85,7 @@ def test_supported_distros_are_the_documented_matrix():
 
 
 @pytest.fixture
-def captured_runs(monkeypatch):
+def captured_runs(monkeypatch, tmp_path):
     runs = []
 
     def fake_run(argv, **kwargs):
@@ -93,11 +93,26 @@ def captured_runs(monkeypatch):
         return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
 
     monkeypatch.setattr(realhost.subprocess, "run", fake_run)
+    # Keep repo setup inside tmp_path and avoid network access in tests.
+    monkeypatch.setattr(realhost, "DOCKER_KEY_PATH", tmp_path / "docker.asc")
+    monkeypatch.setattr(realhost, "DOCKER_LIST_PATH", tmp_path / "docker.list")
+    monkeypatch.setattr(realhost, "NVIDIA_KEY_PATH", tmp_path / "nvidia.asc")
+    monkeypatch.setattr(realhost, "NVIDIA_LIST_PATH", tmp_path / "nvidia.list")
+
+    def fake_download(url):
+        if "nvidia" in url and url.endswith(".list"):
+            return b"deb https://nvidia.github.io/libnvidia-container/stable/deb/$(ARCH) /\n"
+        return b"FAKEKEY\n"
+
+    monkeypatch.setattr(realhost, "_download_bytes", fake_download)
+    monkeypatch.setattr(realhost, "_apt_codename", lambda: "noble")
     return runs
 
 
 def _real_host(distro, monkeypatch):
     monkeypatch.setattr(realhost, "_distro", lambda: distro)
+    # Keep host detection deterministic regardless of the test machine.
+    monkeypatch.setattr(realhost, "_is_wsl2", lambda: False)
     return RealHost()
 
 
@@ -108,9 +123,52 @@ def test_debian_family_installs_docker_ce_with_apt(distro, captured_runs, monkey
     assert ["apt-get", "install", "-y", "docker-ce"] in captured_runs
 
 
+@pytest.mark.parametrize("distro", ["debian", "ubuntu"])
+def test_debian_fresh_host_configures_docker_repo_before_install(
+    distro, captured_runs, monkeypatch
+):
+    host = _real_host(distro, monkeypatch)
+    host.install_packages(["docker-ce", "docker-compose-plugin"])
+    repo_file = Path(realhost.DOCKER_LIST_PATH)
+    key_file = Path(realhost.DOCKER_KEY_PATH)
+    repo_text = repo_file.read_text()
+    assert f"https://download.docker.com/linux/{distro}" in repo_text
+    assert "noble stable" in repo_text
+    assert f"signed-by={key_file}" in repo_text
+    assert key_file.read_bytes() == b"FAKEKEY\n"
+    assert repo_text.count("download.docker.com") == 1
+    update_index = captured_runs.index(["apt-get", "update"])
+    install_index = captured_runs.index(
+        ["apt-get", "install", "-y", "docker-ce", "docker-compose-plugin"]
+    )
+    assert update_index < install_index
+
+    # Rerun is idempotent: no duplicate source entry, no key rewrite, no
+    # extra apt-get update.
+    before_runs = list(captured_runs)
+    assert host._ensure_docker_apt_repo() is False
+    assert repo_file.read_text() == repo_text
+    assert captured_runs == before_runs
+
+
+def test_debian_fresh_gpu_host_configures_nvidia_repo(captured_runs, monkeypatch):
+    host = _real_host("ubuntu", monkeypatch)
+    host.install_packages(["nvidia-container-toolkit"])
+    list_file = Path(realhost.NVIDIA_LIST_PATH)
+    key_file = Path(realhost.NVIDIA_KEY_PATH)
+    text = list_file.read_text()
+    assert "nvidia.github.io/libnvidia-container" in text
+    assert f"signed-by={key_file}" in text
+    assert key_file.read_bytes() == b"FAKEKEY\n"
+    update_index = captured_runs.index(["apt-get", "update"])
+    install_index = captured_runs.index(["apt-get", "install", "-y", "nvidia-container-toolkit"])
+    assert update_index < install_index
+    assert host._ensure_nvidia_apt_repo() is False
+
+
 def test_arch_installs_distribution_docker_with_pacman(captured_runs, monkeypatch):
     host = _real_host("arch", monkeypatch)
-    host.install_packages(["docker-ce"])
+    host.install_packages(["docker-ce", "docker-compose-plugin"])
     # Arch's docker package does not pull in the `docker compose` plugin; it is
     # the separate docker-compose package (verified on the live Omarchy host).
     assert ["pacman", "-S", "--noconfirm", "--needed", "docker", "docker-compose"] in captured_runs
@@ -119,7 +177,7 @@ def test_arch_installs_distribution_docker_with_pacman(captured_runs, monkeypatc
 
 def test_fedora_installs_distribution_docker_with_dnf(captured_runs, monkeypatch):
     host = _real_host("fedora", monkeypatch)
-    host.install_packages(["docker-ce"])
+    host.install_packages(["docker-ce", "docker-compose-plugin"])
     # Fedora ships no package named "docker"; moby-engine is the engine,
     # docker-cli the CLI, docker-compose the Compose v2 plugin (F41+ official set).
     assert ["dnf", "install", "-y", "moby-engine", "docker-cli", "docker-compose"] in captured_runs
@@ -131,6 +189,47 @@ def test_unknown_distro_install_fails_fast_naming_itself(captured_runs, monkeypa
     with pytest.raises(RuntimeError, match="centos"):
         host.install_packages(["docker-ce"])
     assert not any(run[0] in {"apt-get", "pacman", "dnf"} for run in captured_runs)
+
+
+def test_compose_ready_probes_the_plugin_not_just_docker_info(monkeypatch):
+    calls = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(list(argv))
+        # docker info succeeds, but `docker compose version` fails.
+        code = 0 if argv == ["docker", "info"] else 1
+        return subprocess.CompletedProcess(argv, code, stdout="", stderr="")
+
+    monkeypatch.setattr(realhost.subprocess, "run", fake_run)
+    monkeypatch.setattr(realhost.shutil, "which", lambda name: "/usr/bin/docker")
+    assert realhost._docker_ready() is True
+    assert realhost._compose_ready() is False
+    assert ["docker", "compose", "version"] in calls
+
+
+def test_nvidia_toolkit_ready_checks_toolkit_binaries(monkeypatch):
+    monkeypatch.setattr(
+        realhost.shutil,
+        "which",
+        lambda name: "/usr/bin/nvidia-ctk" if name == "nvidia-ctk" else None,
+    )
+    assert realhost._nvidia_toolkit_ready() is True
+    monkeypatch.setattr(realhost.shutil, "which", lambda name: None)
+    assert realhost._nvidia_toolkit_ready() is False
+
+
+def test_docker_desktop_wsl2_detects_wsl_and_desktop_context(monkeypatch):
+    monkeypatch.setenv("WSL_DISTRO_NAME", "Ubuntu")
+    assert realhost._is_wsl2() is True
+    monkeypatch.setattr(realhost, "_is_wsl2", lambda: False)
+    assert realhost._docker_desktop_wsl2() is False
+
+    def fake_run(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, 0, stdout="desktop-linux\n", stderr="")
+
+    monkeypatch.setattr(realhost.subprocess, "run", fake_run)
+    monkeypatch.setattr(realhost.shutil, "which", lambda name: "/usr/bin/docker")
+    assert realhost._docker_desktop_wsl2() is True
 
 
 # --- install/uninstall flows -------------------------------------------------
@@ -183,14 +282,19 @@ class _FakeApi:
 
 @pytest.mark.parametrize("distro", ["debian", "ubuntu", "arch", "fedora"])
 def test_supported_distros_install_coordinator(distro):
-    host = MemoryHost(os_name="linux", distro=distro)
+    host = MemoryHost(
+        os_name="linux",
+        distro=distro,
+        docker_ready=False,
+        compose_ready=False,
+    )
     messages = []
     result = install_coordinator(host, _coordinator_state(), messages)
     assert result["code"] == EXIT_OK
     assert result["changed"] is True
     assert "audiobook-coordinator.service" in host.units
-    # The flow still asks for the logical name; RealHost maps it per distro.
-    assert host.packages == ["docker-ce"]
+    # The flow still asks for the logical names; RealHost maps them per distro.
+    assert host.packages == ["docker-ce", "docker-compose-plugin"]
 
 
 @pytest.mark.parametrize("distro", ["debian", "ubuntu", "arch", "fedora"])

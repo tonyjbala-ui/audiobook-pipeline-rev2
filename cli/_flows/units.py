@@ -111,22 +111,27 @@ def _supervisor_hours_stale(host, prefix: str, state: dict | None) -> bool:
     return current != working_hours_from_state(state)
 
 
-def _coordinator_unit(prefix: str) -> str:
+def _coordinator_unit(prefix: str, docker_desktop_wsl2: bool = False) -> str:
     # [Unit]/[Install] match the unit style actually installed on the drill
     # host (192.168.1.201, hand-written 2026-12-03): the generator must emit
     # an enableable unit, because RealHost.install_unit ends with
     # `systemctl enable --now` — which fails outright without [Install] —
     # and reboot tolerance (#146) needs WantedBy=multi-user.target. The
-    # docker ordering is what makes a cold boot deterministic: compose only
-    # runs once the daemon is up, so the restart: unless-stopped policies in
-    # the compose file are what keep the stack alive afterwards.
+    # docker ordering is what makes a cold boot deterministic on native
+    # Linux: Requires=docker.service guarantees the daemon starts before this
+    # oneshot compose start (it has no restart), and the restart:
+    # unless-stopped policies in the compose file keep the stack alive
+    # afterwards. Docker Desktop on WSL2 has no docker.service unit, so there
+    # the ordering weakens to Wants= and the unit still starts (#349).
+    if docker_desktop_wsl2:
+        docker_deps = "After=docker.service network-online.target\nWants=docker.service network-online.target\n"
+    else:
+        docker_deps = "After=docker.service network-online.target\nRequires=docker.service\nWants=network-online.target\n"
     return (
         "[Unit]\n"
         "Description=Audiobook Pipeline Coordinator (rev2)\n"
-        "After=docker.service network-online.target\n"
-        "Requires=docker.service\n"
-        "Wants=network-online.target\n"
-        "\n"
+        + docker_deps
+        + "\n"
         "[Service]\n"
         "Type=oneshot\n"
         "RemainAfterExit=yes\n"
@@ -149,17 +154,21 @@ def _node_task() -> str:
     )
 
 
-def _node_unit(prefix: str) -> str:
+def _node_unit(prefix: str, docker_desktop_wsl2: bool = False) -> str:
     # Same [Unit]/[Install] shape as the coordinator unit (#146): an
     # enableable unit that only starts once the docker daemon is up, so the
     # ExecStartPre build chain below runs deterministically on a cold boot.
+    # Docker Desktop on WSL2 has no docker.service unit to Require, so it
+    # uses Wants= instead (#349).
+    if docker_desktop_wsl2:
+        docker_deps = "After=docker.service network-online.target\nWants=docker.service network-online.target\n"
+    else:
+        docker_deps = "After=docker.service network-online.target\nRequires=docker.service\nWants=network-online.target\n"
     return (
         "[Unit]\n"
         "Description=Audiobook Pipeline Node Supervisor (rev2)\n"
-        "After=docker.service network-online.target\n"
-        "Requires=docker.service\n"
-        "Wants=network-online.target\n"
-        "\n"
+        + docker_deps
+        + "\n"
         "[Service]\n"
         # ExecStartPre rebuilds every image; the TTS build alone installs
         # torch + CUDA wheels and runs minutes past systemd's 90s default,

@@ -52,14 +52,16 @@ def install_coordinator(host, state: dict, messages: list[str], force: bool = Fa
     existing = parse_env(host.read(paths["coordinator_env"]))
     rendered = render_coordinator_env(state, existing)
     text = dump_env(rendered)
-    unit = _coordinator_unit(paths["coordinator_prefix"])
+    unit = _coordinator_unit(
+        paths["coordinator_prefix"], getattr(host, "docker_desktop_wsl2", False)
+    )
     same = host.read(paths["coordinator_env"]) == text and paths["coordinator_unit"] in host.units
     if same and not force:
         messages.append("coordinator unchanged")
         return {"code": EXIT_OK, "changed": False}
     if same and force:
         messages.append("coordinator unchanged (forced redeploy)")
-    host.install_packages(coordinator_packages(state))
+    host.install_packages(coordinator_packages(state, host))
     host.write(paths["coordinator_env"], text)
     # Also write a .env file in the coordinator prefix so manual `docker compose`
     # invocations (outside systemd) can find the credentials. Must be readable
@@ -136,7 +138,12 @@ def install_node(host, state: dict, api, messages: list[str], force: bool = Fals
         host.install_task(paths["node_task"], _node_task())
     else:
         _install_supervisor_files(host, paths["node_prefix"], state)
-        host.install_unit(paths["node_unit"], _node_unit(paths["node_prefix"]))
+        host.install_unit(
+            paths["node_unit"],
+            _node_unit(
+                paths["node_prefix"], getattr(host, "docker_desktop_wsl2", False)
+            ),
+        )
     messages.append("node installed")
     return {"code": EXIT_OK, "changed": True}
 

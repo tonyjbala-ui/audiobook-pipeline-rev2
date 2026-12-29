@@ -93,7 +93,8 @@ def test_coordinator_install_hides_the_operator_key_and_is_stable():
     secret = parse_env(env)["API_KEY_OPERATOR"]
     assert secret not in " ".join(messages)
     assert linux_paths()["coordinator_unit"] in host.units
-    assert host.packages == ["docker-ce"]
+    # MemoryHost defaults to a ready native Docker + Compose host (#349).
+    assert host.packages == []
     unit = host.units[linux_paths()["coordinator_unit"]]
     assert "docker compose -f /opt/audiobook/coordinator/docker-compose.dev.yml up -d" in unit
     assert "coordinator.main" not in unit
@@ -485,7 +486,7 @@ def test_windows_node_task_and_prep_without_gpu():
     prep = MemoryHost(gpu=False, ips=["10.0.0.5"])
     assert install_node(prep, node_state(queues=["prep"]), FakeApi(), [])["code"] == EXIT_OK
     assert "nvidia-container-toolkit" not in prep.packages
-    assert prep.packages == ["docker-ce"]
+    assert prep.packages == []
     node_unit = prep.units["audiobook-supervisor.service"]
     assert "/var/run/docker.sock" in node_unit
     assert "TimeoutStartSec=1800" in node_unit
@@ -712,15 +713,42 @@ def test_node_install_does_not_probe_llm_endpoint(monkeypatch):
     assert linux_paths()["node_unit"] in host.units
 
 
-def test_residue_packages_are_docker_and_the_toolkit():
-    assert coordinator_packages({}) == ["docker-ce"]
-    assert coordinator_packages({"tls": {"mode": "acme"}}) == ["docker-ce"]
-    prep_code, prep_packages = node_packages({"queues": ["prep"]}, MemoryHost(gpu=False), False)
+def test_packages_follow_detected_host_state():
+    fresh = MemoryHost(docker_ready=False, compose_ready=False, gpu=False)
+    assert coordinator_packages({}, fresh) == ["docker-ce", "docker-compose-plugin"]
+    assert coordinator_packages({"tls": {"mode": "acme"}}, fresh) == [
+        "docker-ce",
+        "docker-compose-plugin",
+    ]
+    native = MemoryHost(docker_ready=True, compose_ready=True, gpu=False)
+    assert coordinator_packages({}, native) == []
+    desktop = MemoryHost(
+        docker_ready=True, compose_ready=True, docker_desktop_wsl2=True, gpu=False
+    )
+    assert coordinator_packages({}, desktop) == []
+    # A Docker-ready host can still lack the Compose plugin: docker info
+    # succeeding does not prove `docker compose` works.
+    no_compose = MemoryHost(docker_ready=True, compose_ready=False, gpu=False)
+    assert coordinator_packages({}, no_compose) == ["docker-compose-plugin"]
+    assert node_packages({"queues": ["prep"]}, no_compose, False) == (
+        EXIT_OK,
+        ["docker-compose-plugin"],
+    )
+
+    prep_code, prep_packages = node_packages(
+        {"queues": ["prep"]}, MemoryHost(docker_ready=False, gpu=False), False
+    )
     assert prep_code == EXIT_OK
-    assert prep_packages == ["docker-ce"]
-    convert_code, convert_packages = node_packages({"queues": ["convert"]}, MemoryHost(gpu=True), False)
+    assert prep_packages == ["docker-ce", "docker-compose-plugin"]
+    convert_code, convert_packages = node_packages(
+        {"queues": ["convert"]}, MemoryHost(docker_ready=False, gpu=True), False
+    )
     assert convert_code == EXIT_OK
-    assert convert_packages == ["docker-ce", "nvidia-container-toolkit"]
+    assert convert_packages == [
+        "docker-ce",
+        "docker-compose-plugin",
+        "nvidia-container-toolkit",
+    ]
     assert "python3" not in convert_packages
     ready_code, ready_packages = node_packages({"queues": ["prep"]}, MemoryHost(os_name="windows", docker_ready=True, gpu=False), True)
     assert ready_code == EXIT_OK
@@ -729,6 +757,71 @@ def test_residue_packages_are_docker_and_the_toolkit():
     missing_code, missing_packages = node_packages({"queues": ["prep"]}, missing, True)
     assert missing_code == EXIT_OK
     assert missing_packages == ["Docker.DockerDesktop"]
+
+
+def test_toolkit_check_is_decoupled_from_docker_ready():
+    # Docker ready, toolkit missing: still install the toolkit on a convert node.
+    ready_without_toolkit = MemoryHost(
+        docker_ready=True,
+        compose_ready=True,
+        gpu=True,
+        nvidia_toolkit_ready=False,
+    )
+    code, packages = node_packages(
+        {"queues": ["convert"]}, ready_without_toolkit, False
+    )
+    assert code == EXIT_OK
+    assert packages == ["nvidia-container-toolkit"]
+    # Toolkit present: no package even on a fresh Docker-absent node.
+    toolkit_present = MemoryHost(
+        docker_ready=True,
+        compose_ready=True,
+        gpu=True,
+        nvidia_toolkit_ready=True,
+    )
+    assert node_packages({"queues": ["convert"]}, toolkit_present, False) == (
+        EXIT_OK,
+        [],
+    )
+    # Prep-only node never asks for the toolkit.
+    assert node_packages({"queues": ["prep"]}, ready_without_toolkit, False) == (
+        EXIT_OK,
+        [],
+    )
+
+
+def test_fresh_host_coordinator_installs_docker_repo_packages():
+    host = MemoryHost(docker_ready=False, compose_ready=False, gpu=False)
+    assert install_coordinator(host, coordinator_state(), [])["code"] == EXIT_OK
+    assert host.packages == ["docker-ce", "docker-compose-plugin"]
+
+
+def test_desktop_wsl2_host_skips_docker_packages_and_uses_wants():
+    host = MemoryHost(
+        docker_ready=True,
+        compose_ready=True,
+        docker_desktop_wsl2=True,
+        gpu=False,
+    )
+    assert install_coordinator(host, coordinator_state(), [])["code"] == EXIT_OK
+    assert host.packages == []
+    unit = host.units[linux_paths()["coordinator_unit"]]
+    assert "After=docker.service network-online.target" in unit
+    assert "Wants=docker.service network-online.target" in unit
+    assert "Requires=docker.service" not in unit
+
+    node = MemoryHost(
+        docker_ready=True,
+        compose_ready=True,
+        docker_desktop_wsl2=True,
+        gpu=False,
+        ips=["10.0.0.5"],
+    )
+    assert install_node(node, node_state(queues=["prep"]), FakeApi(), [])["code"] == EXIT_OK
+    assert node.packages == []
+    node_unit = node.units["audiobook-supervisor.service"]
+    assert "Wants=docker.service network-online.target" in node_unit
+    assert "Requires=docker.service" not in node_unit
 
 
 def test_linux_package_command_is_apt():
@@ -753,7 +846,7 @@ def test_gpu_less_convert_node_is_allowed_without_node_endpoint_config():
     state = {"queues": ["prep", "convert"]}
     code, packages = node_packages(state, MemoryHost(gpu=False), False)
     assert code == EXIT_OK
-    assert packages == ["docker-ce"]
+    assert packages == []
 
 
 def test_render_node_env_sets_gpu_skip_and_no_tts_api():

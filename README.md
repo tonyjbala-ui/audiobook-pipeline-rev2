@@ -43,8 +43,8 @@ Components: coordinator (FastAPI), Redis (queue), Postgres (state), supervisor (
 - Debian or Ubuntu (coordinator and Linux nodes). Windows can run a node only.
 - Root on Linux, Administrator on Windows.
 - Python 3 already installed.
-- Docker (CLI installs it when missing).
-- NVIDIA driver on any host that runs convert jobs. The CLI checks `nvidia-smi` and does not install the driver.
+- Docker and the Compose plugin (the CLI installs them when missing, configuring Docker's apt repo on fresh Debian/Ubuntu; it detects native Docker and Docker Desktop/WSL2 instead of installing over them).
+- NVIDIA driver on any host that runs convert jobs. The CLI checks `nvidia-smi` and does not install the driver; on convert nodes it installs `nvidia-container-toolkit` when its binaries are missing.
 
 ### One-command install (install.sh)
 
