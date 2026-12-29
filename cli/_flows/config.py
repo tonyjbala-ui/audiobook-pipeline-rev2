@@ -24,8 +24,15 @@ def node_packages(state: dict, host, windows: bool) -> tuple[int, list[str]]:
         if not host.docker_ready:
             names.append("Docker.DockerDesktop")
         return EXIT_OK, names
-    names = ["docker-ce"]
-    if "convert" in queues and host.nvidia_smi():
+    names = []
+    if not getattr(host, "docker_ready", False):
+        names.append("docker-ce")
+    if (
+        "convert" in queues
+        and state.get("gpu_images", False)
+        and host.nvidia_smi()
+        and not getattr(host, "docker_ready", False)
+    ):
         names.append("nvidia-container-toolkit")
     return EXIT_OK, names
 

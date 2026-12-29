@@ -59,7 +59,10 @@ def install_coordinator(host, state: dict, messages: list[str], force: bool = Fa
         return {"code": EXIT_OK, "changed": False}
     if same and force:
         messages.append("coordinator unchanged (forced redeploy)")
-    host.install_packages(coordinator_packages(state))
+    packages = coordinator_packages(state)
+    if getattr(host, "docker_ready", False):
+        packages = [pkg for pkg in packages if pkg != "docker-ce"]
+    host.install_packages(packages)
     host.write(paths["coordinator_env"], text)
     # Also write a .env file in the coordinator prefix so manual `docker compose`
     # invocations (outside systemd) can find the credentials. Must be readable
