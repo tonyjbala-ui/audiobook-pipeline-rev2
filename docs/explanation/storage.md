@@ -129,12 +129,14 @@ worker that produced the bundle.
 
 ## Resume checkpoints under the job prefix (#196)
 
-Chapter checkpoints — the recipe's mastered-chapter WAVs, and prep's per-page
-OCR records — are resume state, not payload. They live under the job's own
-storage prefix at `{tree}/{job_id}/checkpoint/`, beside the artifact tree they
-belong to (`audio/{job_id}/checkpoint/` for convert, `packages/{job_id}/`-side
-for the prep worker's local page records), and are pruned once the job
-succeeds:
+Chapter checkpoints — the recipe's mastered-chapter WAVs, prep's per-page OCR
+records, and openai-tts's per-chunk resume WAVs (flat
+`chapter-NNN-chunk-IIII-<hash>.wav` files that roll up into
+`chapter-NNN.wav` on chapter completion, #362) — are resume state, not
+payload. They live under the job's own storage prefix at
+`{tree}/{job_id}/checkpoint/`, beside the artifact tree they belong to
+(`audio/{job_id}/checkpoint/` for convert, `packages/{job_id}/`-side for the
+prep worker's local page records), and are pruned once the job succeeds:
 
 - The convert worker mounts the job's checkpoint directory into the recipe
   container at `/checkpoint` (`CHECKPOINT_DIR`), so the recipe never writes

@@ -10,21 +10,28 @@ Stages:
      engine declares no annotation contract (no inline tags, no instruct
      channel), so this pass runs clean-text only.
   2. TTS via the OpenAI-compatible API (recipe/openai-tts/tts_api.py): one
-     speech call per 300-char chunk, chunks serial within a chapter. The
-     response bytes are converted to a mono WAV at the declared sample
-     rate (24000) with ffmpeg before the pipeline's standard mastering.
-  3. Mastering (ffmpeg loudnorm to -18 LUFS + room tone).
+     speech call per chunk, chunks serial within a chapter. Chunk size and
+     retry/backoff are configured from recipe.yaml/env (#363). Each completed
+     chunk is written atomically to a per-chunk checkpoint in CHECKPOINT_DIR
+     keyed by its text and audio-determining config (#362); a resumed run never
+     re-calls a completed chunk. The response bytes are converted to a mono WAV
+     at the declared sample rate (24000) with ffmpeg before the pipeline's
+     standard mastering.
+  3. Mastering (ffmpeg loudnorm to -18 LUFS + room tone). On chapter
+     completion the per-chunk checkpoints roll up into the mastered
+     chapter-NNN.wav checkpoint and are cleaned up.
   4. Packaging (M4B with stik=2 + nero chapters, per-chapter MP3s, credits,
-     retail sample). Chapter checkpoints are written to CHECKPOINT_DIR
-     per completed chapter.
+     retail sample).
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -53,7 +60,7 @@ from common.audio import (
     wav_to_mp3,
 )
 from common.pkg import build_m4b_from_wav, chapter_filename, output_layout
-from common.text import chunk_text, filter_narrated_chapters
+from common.text import chunk_text, filter_narrated_chapters, merge_short_fragments
 from common.lexicon import (
     LexiconError,
     apply_pronunciation,
@@ -93,8 +100,57 @@ TTS_SAMPLE_RATE = int(T.get("sample_rate", 24000) or 24000)
 PACK_SAMPLE_RATE = 44100
 MP3_BITRATE = str(T.get("bitrate", "192k"))
 AAC_BITRATE = "96k"
-MAX_CHARS_PER_TTS = int(T.get("chunk_size", 300) or 300)
+DEFAULT_CHUNK_SIZE = 1200
+DEFAULT_MIN_CHUNK_CHARS = 35
+DEFAULT_HARD_MAX_CHARS = 4096
 RETAIL_SAMPLE_SECONDS = 60
+_CHAPTER_CHECKPOINT_RE = re.compile(r"^chapter-(\d+)\.wav$")
+
+
+def _positive_int(value: Any, default: int) -> int:
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return default
+    return parsed if parsed >= 1 else default
+
+
+def declared_chunk_size(recipe_tts: dict | None = None) -> int:
+    tts = recipe_tts if isinstance(recipe_tts, dict) else T
+    return _positive_int(tts.get("chunk_size"), DEFAULT_CHUNK_SIZE)
+
+
+def configured_chunk_size(
+    environ: dict | None = None, recipe_tts: dict | None = None
+) -> int:
+    """Chunk size precedence: endpoint env override > recipe.yaml > default 1200."""
+    env = environ if environ is not None else os.environ
+    raw = env.get("TTS_API_CHUNK_SIZE")
+    if raw is not None and str(raw).strip() != "":
+        try:
+            value = int(str(raw).strip())
+        except (TypeError, ValueError):
+            value = 0
+        if value >= 1:
+            return value
+    return declared_chunk_size(recipe_tts)
+
+
+def configured_min_chunk_chars(recipe_tts: dict | None = None) -> int:
+    tts = recipe_tts if isinstance(recipe_tts, dict) else T
+    try:
+        value = int(tts.get("min_chunk_chars", DEFAULT_MIN_CHUNK_CHARS))
+    except (TypeError, ValueError):
+        value = DEFAULT_MIN_CHUNK_CHARS
+    return max(0, value)
+
+
+def configured_hard_max_chars(recipe_tts: dict | None = None) -> int:
+    tts = recipe_tts if isinstance(recipe_tts, dict) else T
+    return _positive_int(tts.get("hard_max_chars"), DEFAULT_HARD_MAX_CHARS)
+
+
+MAX_CHARS_PER_TTS = declared_chunk_size()
 
 
 def declared_overlap_ms() -> int:
@@ -155,10 +211,24 @@ def convert_to_wav(data: bytes, fmt: str, out_wav: pathlib.Path, sample_rate: in
 
 
 def synthesize_chunk(client: SpeechClient, text: str, out_wav: pathlib.Path) -> None:
-    """One speech call for one chunk. Raises on config or API failure."""
-    data = client.speech(text)
-    fmt = client.settings.response_format
-    convert_to_wav(data, fmt, out_wav, TTS_SAMPLE_RATE)
+    """One speech call for one chunk, written atomically (write-then-rename).
+
+    The final out_wav path only appears after the response was converted to a
+    complete WAV, so a crash mid-write leaves only a hidden temp file that can
+    never be mistaken for a completed chunk checkpoint.
+    """
+    out_wav = pathlib.Path(out_wav)
+    out_wav.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out_wav.with_name(f".{out_wav.name}.{os.getpid()}.tmp.wav")
+    try:
+        data = client.speech(text)
+        fmt = client.settings.response_format
+        convert_to_wav(data, fmt, tmp, TTS_SAMPLE_RATE)
+        if not tmp.is_file() or tmp.stat().st_size == 0:
+            raise RuntimeError("TTS conversion produced no audio")
+        os.replace(tmp, out_wav)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def make_silence_wav_stub(out_wav: pathlib.Path, seconds: float) -> None:
@@ -167,16 +237,196 @@ def make_silence_wav_stub(out_wav: pathlib.Path, seconds: float) -> None:
     make_silence_wav(out_wav, seconds, TTS_SAMPLE_RATE)
 
 
-def synthesize_chapter(client: SpeechClient, chain: list[tuple]) -> None:
-    """Synthesize one chapter's chunks serially. Raises on failure — the
-    author's words are never silently dropped."""
-    for idx, text, out_path in chain:
+def chunk_cache_key(
+    text: str, settings: TTSSettings, sample_rate: int = TTS_SAMPLE_RATE
+) -> str:
+    """Hash the inputs that determine a chunk's audio (#362).
+
+    A change to the chunk text (script text, chunking, applied pronunciation)
+    or to recipe/endpoint audio config (model, voice, base URL, response
+    format, output sample rate) yields a different key, so stale audio is
+    never silently reused.
+    """
+    payload = {
+        "version": 1,
+        "text": text,
+        "model": settings.model,
+        "voice": settings.voice,
+        "base_url": settings.base_url,
+        "response_format": settings.response_format,
+        "sample_rate": int(sample_rate),
+    }
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(encoded).hexdigest()[:16]
+
+
+def chunk_checkpoint_path(
+    checkpoint_dir: pathlib.Path,
+    chapter_num: int,
+    chunk_index: int,
+    text: str,
+    settings: TTSSettings,
+    sample_rate: int = TTS_SAMPLE_RATE,
+) -> pathlib.Path:
+    """Flat chapter-prefixed name so the worker's chapter-*.wav checkpoint
+    persistence/restore handles per-chunk checkpoints without changes."""
+    key = chunk_cache_key(text, settings, sample_rate)
+    return pathlib.Path(checkpoint_dir) / (
+        f"chapter-{chapter_num:03d}-chunk-{chunk_index:04d}-{key}.wav"
+    )
+
+
+def chunk_checkpoint_is_complete(path: pathlib.Path) -> bool:
+    try:
+        return path.is_file() and path.stat().st_size > 0
+    except OSError:
+        return False
+
+
+def cleanup_chapter_chunk_checkpoints(
+    checkpoint_dir: pathlib.Path, chapter_num: int
+) -> int:
+    removed = 0
+    for path in pathlib.Path(checkpoint_dir).glob(f"chapter-{chapter_num:03d}-chunk-*.wav"):
         try:
-            synthesize_chunk(client, text, pathlib.Path(out_path))
+            path.unlink()
+            removed += 1
+        except FileNotFoundError:
+            pass
+    return removed
+
+
+def cleanup_stale_chapter_chunks(
+    checkpoint_dir: pathlib.Path,
+    chapter_num: int,
+    expected_names: set[str],
+) -> int:
+    removed = 0
+    for path in pathlib.Path(checkpoint_dir).glob(f"chapter-{chapter_num:03d}-chunk-*.wav"):
+        if path.name in expected_names:
+            continue
+        log.warning(
+            "Chapter %d: invalidating stale chunk checkpoint %s "
+            "(script, chunking, recipe/voice/endpoint, or format changed)",
+            chapter_num, path.name,
+        )
+        try:
+            path.unlink()
+            removed += 1
+        except FileNotFoundError:
+            pass
+    return removed
+
+
+def load_chapter_checkpoints(
+    checkpoint_dir: pathlib.Path, narrated_chapter_nums: set[int]
+) -> dict[int, pathlib.Path]:
+    """Load mastered chapter-NNN.wav checkpoints; ignore per-chunk files."""
+    existing: dict[int, pathlib.Path] = {}
+    for path in pathlib.Path(checkpoint_dir).glob("chapter-*.wav"):
+        match = _CHAPTER_CHECKPOINT_RE.fullmatch(path.name)
+        if not match:
+            continue
+        ch_num = int(match.group(1))
+        if ch_num not in narrated_chapter_nums:
+            log.info("Ignoring checkpoint %s (chapter %d not in narrated script)", path.name, ch_num)
+            continue
+        existing[ch_num] = path
+    return existing
+
+
+def plan_chapter_chain(
+    chapter: dict[str, Any],
+    chapter_num: int,
+    start_index: int,
+    pronunciation: dict[str, Any],
+    settings: TTSSettings,
+    chunk_size: int,
+    checkpoint_dir: pathlib.Path,
+    *,
+    min_chunk_chars: int = DEFAULT_MIN_CHUNK_CHARS,
+    hard_max_chars: int = DEFAULT_HARD_MAX_CHARS,
+) -> tuple[list[tuple[int, str, str]], list[pathlib.Path], int]:
+    """Build the chunk chain for one chapter and invalidate stale chunks."""
+    chain: list[tuple[int, str, str]] = []
+    wav_list: list[pathlib.Path] = []
+    expected_names: set[str] = set()
+    next_idx = start_index
+    chunk_index = 0
+    chapter_chunks: list[str] = []
+    for i, seg in enumerate(chapter.get("segments", [])):
+        seg_id = seg.get("id", f"seg-{i:03d}")
+        text = seg.get("text", "").strip()
+        if not text:
+            continue
+        tts_text = apply_pronunciation(text, pronunciation, seg_id)
+        chunks = chunk_text(
+            tts_text,
+            chunk_size,
+            min_chunk_chars=0,
+            hard_max_chars=hard_max_chars,
+            avoid_abbreviation_splits=True,
+        )
+        chapter_chunks.extend(chunks)
+    # Merge short fragments across segment boundaries too (e.g. a trailing
+    # one-word segment such as "uncovered." attaches to the previous chunk).
+    chapter_chunks = merge_short_fragments(
+        chapter_chunks,
+        max_chars=chunk_size,
+        min_chunk_chars=min_chunk_chars,
+        hard_max_chars=hard_max_chars,
+    )
+    for chunk in chapter_chunks:
+        cp_path = chunk_checkpoint_path(
+            checkpoint_dir, chapter_num, chunk_index, chunk, settings
+        )
+        chain.append((next_idx, chunk, str(cp_path)))
+        wav_list.append(cp_path)
+        expected_names.add(cp_path.name)
+        next_idx += 1
+        chunk_index += 1
+    cleanup_stale_chapter_chunks(checkpoint_dir, chapter_num, expected_names)
+    return chain, wav_list, next_idx
+
+
+def synthesize_chapter(client: SpeechClient, chain: list[tuple]) -> None:
+    """Synthesize one chapter's chunks serially, skipping completed checkpoints.
+
+    Raises on failure — the author's words are never silently dropped.
+    """
+    for idx, text, out_path in chain:
+        path = pathlib.Path(out_path)
+        if chunk_checkpoint_is_complete(path):
+            log.info("TTS chunk %d already checkpointed (%s); skipping call", idx, path.name)
+            continue
+        try:
+            synthesize_chunk(client, text, path)
         except Exception as exc:  # noqa: BLE001 - re-raised with chunk context
             raise RuntimeError(
                 f"TTS chunk {idx} failed (endpoint {client.settings.speech_url()}): {exc}"
             ) from exc
+
+
+def rollup_chapter_checkpoint(
+    checkpoint_dir: pathlib.Path,
+    chapter_num: int,
+    mastered_wav: pathlib.Path,
+) -> pathlib.Path:
+    """Atomically install the mastered chapter checkpoint, then clean its chunks."""
+    cp_path = pathlib.Path(checkpoint_dir) / f"chapter-{chapter_num:03d}.wav"
+    tmp_path = cp_path.with_name(f".{cp_path.name}.{os.getpid()}.tmp.wav")
+    try:
+        shutil.copy2(mastered_wav, tmp_path)
+        os.replace(tmp_path, cp_path)
+    finally:
+        tmp_path.unlink(missing_ok=True)
+    removed = cleanup_chapter_chunk_checkpoints(checkpoint_dir, chapter_num)
+    if removed:
+        log.info(
+            "Chapter %d: rolled up and removed %d per-chunk checkpoint(s)",
+            chapter_num, removed,
+        )
+    return cp_path
 
 
 # ---------------------------------------------------------------------------
@@ -217,11 +467,20 @@ def main() -> int:
         log.error("Input directory %s does not exist", INPUT_DIR)
         return 1
 
-    settings = TTSSettings.from_env()
+    settings = TTSSettings.from_env(recipe_tts=T)
     missing = settings.missing()
     if missing:
         log.error("Missing required TTS API config: %s", ", ".join(missing))
         return 1
+    chunk_size = configured_chunk_size()
+    min_chunk_chars = configured_min_chunk_chars()
+    hard_max_chars = configured_hard_max_chars()
+    log.info(
+        "TTS config: chunk_size=%d min_chunk_chars=%d hard_max_chars=%d "
+        "max_retries=%d retry_backoff=%.1fs..%.1fs",
+        chunk_size, min_chunk_chars, hard_max_chars,
+        settings.max_retries, settings.retry_base_seconds, settings.retry_max_seconds,
+    )
 
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     (OUTPUT_DIR / "m4b").mkdir(parents=True, exist_ok=True)
@@ -296,16 +555,7 @@ def main() -> int:
         for idx, ch in enumerate(candidate_chapters(script), start=1)
     }
     chapter_info: list[dict[str, Any]] = []
-    existing_checkpoints: dict[int, pathlib.Path] = {}
-    for f in CHECKPOINT_DIR.glob("chapter-*.wav"):
-        try:
-            ch_num = int(f.stem.split("-")[1])
-        except (ValueError, IndexError):
-            continue
-        if ch_num not in narrated_chapter_nums:
-            log.info("Ignoring checkpoint %s (chapter %d not in narrated script)", f.name, ch_num)
-            continue
-        existing_checkpoints[ch_num] = f
+    existing_checkpoints = load_chapter_checkpoints(CHECKPOINT_DIR, narrated_chapter_nums)
     if existing_checkpoints:
         log.info("Loaded %d chapter checkpoints from %s", len(existing_checkpoints), CHECKPOINT_DIR)
 
@@ -323,6 +573,7 @@ def main() -> int:
             continue
         if ch_num in existing_checkpoints:
             cp_wav = existing_checkpoints[ch_num]
+            cleanup_chapter_chunk_checkpoints(CHECKPOINT_DIR, ch_num)
             chapter_info.append({"chapter": ch_num, "title": ch_title, "temp_dir": None, "wav": cp_wav, "mastered": cp_wav})
             log.info("Chapter %d loaded from checkpoint", ch_num)
             continue
@@ -331,21 +582,11 @@ def main() -> int:
         ch_temp_dir.mkdir(parents=True, exist_ok=True)
         chapter_temp[ch_num] = ch_temp_dir
         chapter_info.append({"chapter": ch_num, "title": ch_title, "temp_dir": ch_temp_dir})
-        wav_list: list[pathlib.Path] = []
-        chain: list[tuple] = []
-        for i, seg in enumerate(segments):
-            seg_id = seg.get("id", f"seg-{i:03d}")
-            text = seg.get("text", "").strip()
-            if not text:
-                continue
-            tts_text = apply_pronunciation(text, pronunciation, seg_id)
-            chunks = chunk_text(tts_text, MAX_CHARS_PER_TTS)
-            for j, chunk in enumerate(chunks):
-                wav_name = f"{seg_id}-{j:02d}.wav" if len(chunks) > 1 else f"{seg_id}.wav"
-                wav_path = ch_temp_dir / wav_name
-                chain.append((next_idx, chunk, str(wav_path)))
-                wav_list.append(wav_path)
-                next_idx += 1
+        chain, wav_list, next_idx = plan_chapter_chain(
+            chapter, ch_num, next_idx, pronunciation, settings,
+            chunk_size, CHECKPOINT_DIR,
+            min_chunk_chars=min_chunk_chars, hard_max_chars=hard_max_chars,
+        )
         chapter_wav_lists[ch_num] = wav_list
         if chain:
             chains[ch_num] = chain
@@ -358,58 +599,58 @@ def main() -> int:
     opening_wav = credits_dir / "opening.wav"
     closing_wav = credits_dir / "closing.wav"
 
-    synthesis_start = time.time()
-    for ch_num, chain in chains.items():
-        try:
-            synthesize_chapter(client, chain)
-        except RuntimeError as exc:
-            # The author's words must not be silently dropped (principle 2):
-            # fail the chapter loudly, never degrade to silence.
-            log.error("Chapter %d: %s", ch_num, exc)
-            raise
+    synthesis_seconds = 0.0
+    mastered_dir = pathlib.Path(temp_dir) / "mastered"
+    mastered_dir.mkdir(parents=True, exist_ok=True)
+    rt_af = room_tone_af(declared_room_tone_head_ms(), declared_room_tone_tail_ms())
+
+    # Synthesize, join, master, and roll up one chapter at a time: chapter 1
+    # becomes a mastered chapter checkpoint with its per-chunk state removed
+    # before chapter 2 starts, so a later failure never strands completed work.
+    for ch in chapter_info:
+        if "mastered" in ch:
+            continue
+        ch_num = ch["chapter"]
+        chain = chains.get(ch_num, [])
+        if chain:
+            synthesis_start = time.time()
+            try:
+                synthesize_chapter(client, chain)
+            except RuntimeError as exc:
+                # The author's words must not be silently dropped (principle 2):
+                # fail the chapter loudly, never degrade to silence.
+                log.error("Chapter %d: %s", ch_num, exc)
+                raise
+            synthesis_seconds += time.time() - synthesis_start
+        wav_list = chapter_wav_lists.get(ch_num, [])
+        if not wav_list:
+            continue
+        ch_wav = ch["temp_dir"] / f"chapter-{ch_num:03d}.wav"
+        crossfade_join(wav_list, ch_wav, declared_overlap_ms())
+        ch["wav"] = ch_wav
+        log.info("Chapter %d complete", ch_num)
+
+        # Stage 3: Mastering
+        mastered = mastered_dir / f"chapter-{ch_num:03d}.wav"
+        master_wav(ch_wav, mastered, declared_target_lufs(), PACK_SAMPLE_RATE, rt_af)
+        rollup_chapter_checkpoint(CHECKPOINT_DIR, ch_num, mastered)
+        ch["mastered"] = mastered
+        log.info("Chapter %d mastered and checkpointed", ch_num)
+
+    if not any("mastered" in ch for ch in chapter_info):
+        log.error("No chapters were generated")
+        return 1
+
+    mastered_opening = mastered_dir / "opening.wav"
+    mastered_closing = mastered_dir / "closing.wav"
+    credits_start = time.time()
     for name, text, wav in (("Opening", opening_text, opening_wav), ("Closing", closing_text, closing_wav)):
         try:
             synthesize_chunk(client, text, wav)
         except Exception as exc:  # noqa: BLE001 - credits degrade to silence
             log.warning("%s credits TTS failed (%s), using silence", name, exc)
             make_silence_wav_stub(wav, 2.0)
-    synthesis_seconds = time.time() - synthesis_start
-
-    for ch in chapter_info:
-        if "mastered" in ch:
-            continue
-        wav_list = chapter_wav_lists.get(ch["chapter"], [])
-        if not wav_list:
-            continue
-        ch_wav = ch["temp_dir"] / f"chapter-{ch['chapter']:03d}.wav"
-        crossfade_join(wav_list, ch_wav, declared_overlap_ms())
-        ch["wav"] = ch_wav
-        log.info("Chapter %d complete", ch["chapter"])
-
-    if not any("wav" in ch for ch in chapter_info):
-        log.error("No chapters were generated")
-        return 1
-
-    # Stage 3: Mastering
-    log.info("Mastering audio...")
-    mastered_dir = pathlib.Path(temp_dir) / "mastered"
-    mastered_dir.mkdir(parents=True, exist_ok=True)
-    rt_af = room_tone_af(declared_room_tone_head_ms(), declared_room_tone_tail_ms())
-
-    for ch in chapter_info:
-        if "mastered" in ch:
-            continue
-        mastered = mastered_dir / f"chapter-{ch['chapter']:03d}.wav"
-        master_wav(ch["wav"], mastered, declared_target_lufs(), PACK_SAMPLE_RATE, rt_af)
-        cp_path = CHECKPOINT_DIR / f"chapter-{ch['chapter']:03d}.wav"
-        tmp_path = cp_path.with_suffix(".tmp")
-        shutil.copy2(mastered, tmp_path)
-        tmp_path.rename(cp_path)
-        ch["mastered"] = mastered
-        log.info("Chapter %d mastered and checkpointed", ch["chapter"])
-
-    mastered_opening = mastered_dir / "opening.wav"
-    mastered_closing = mastered_dir / "closing.wav"
+    synthesis_seconds += time.time() - credits_start
     master_wav(opening_wav, mastered_opening, declared_target_lufs(), PACK_SAMPLE_RATE, rt_af)
     master_wav(closing_wav, mastered_closing, declared_target_lufs(), PACK_SAMPLE_RATE, rt_af)
 

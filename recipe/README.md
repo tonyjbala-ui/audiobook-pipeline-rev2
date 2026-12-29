@@ -92,8 +92,10 @@ Contract between the TTS worker and the recipe container:
   `neutral`), `COVER_ART=/input/cover.jpg`, the `LLM_*` variables when the
   node runs an annotation LLM, and the `TTS_API_*` variables (`TTS_API_BASE_URL`,
   `TTS_API_KEY`, `TTS_API_MODEL`, `TTS_API_VOICE`, `TTS_API_RESPONSE_FORMAT`,
-  `TTS_API_TIMEOUT_SECONDS`) for the `openai-tts` API engine — these come from
-  the coordinator's claim-time endpoint handoff, not node config.
+  `TTS_API_TIMEOUT_SECONDS`, optional `TTS_API_CHUNK_SIZE` endpoint override,
+  and retry overrides `TTS_API_MAX_RETRIES` / `TTS_API_RETRY_BASE_SECONDS` /
+  `TTS_API_RETRY_MAX_SECONDS`) for the `openai-tts` API engine — these come
+  from the coordinator's claim-time endpoint handoff, not node config.
 
 Inside the container, `run.py` runs four stages in order:
 
@@ -277,7 +279,7 @@ recipes: a licensed or public-domain reference, transcript on file.
 |---|---|---|
 | **annotation** | The LLM performance-director pass: it reads clean script chunks and returns performance cues without touching the text | `engine/annotation-prompt.j2`, `common/annotation.py`, `common/annotate_exec.py` |
 | **annotation contract** | The declared statement of what ONE engine can consume — inline tag vocabulary, direction channel, punctuation rules, retries — from which the annotation prompt is built (#112). Swap engines, the prompt follows the declaration | `engine/capabilities.yaml` → `annotation_contract` |
-| **chunk** | The unit of TTS work: a sentence-boundary slice of a chapter (~300 characters per call in both recipes) | `tts.chunk_size`, `common/text.py chunk_text` |
+| **chunk** | The unit of TTS work: a sentence-boundary slice of a chapter (openai-tts defaults to 1200 chars via `tts.chunk_size`, endpoint override wins; GPU recipes default to 300; short trailing fragments merge up to `hard_max_chars`, abbreviations/initials don't force boundaries) | `tts.chunk_size`, `tts.min_chunk_chars`, `tts.hard_max_chars`, `common/text.py chunk_text` |
 | **inline tags** | Engine-native in-text tokens interpreted, not spoken (`[breath]`, `[laughter]` on CosyVoice). IndexTTS-2.5 has none — any bracket would be read aloud, so its contract declares an empty vocabulary and the prompt forbids brackets | `annotation_contract.inline_tags`; `engine/markup-examples.md` |
 | **instruct channel** | Natural-language delivery direction attached to the synthesis call (CosyVoice `inference_instruct2`: `You are a helpful assistant. <direction><|endofprompt|>`). Trained on SHORT directions — CosyVoice allows ≤ 12 words, IndexTTS ≤ 8; long comma-spliced instructs leak into the narration | `annotation_contract.instruct_channel`; the style templates are the instruct text on CosyVoice |
 | **emotion channels** | IndexTTS-2.5 steers expression through three disentangled-from-timbre channels: `emo_text` (short natural-language emotion phrase, translated by the bundled QwenEmotion 0.6B), `emo_vector` (8 floats: happy, angry, sad, afraid, disgusted, melancholic, surprised, calm), `emo_audio` (a separate emotion-reference recording). `emo_alpha` (0–1) is the conditioning-strength knob | `recipe.yaml tts.emotion_mode`, `emotion_vector`, `emo_alpha`; `engine/capabilities.yaml emotion` |

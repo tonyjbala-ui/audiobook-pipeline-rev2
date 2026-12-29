@@ -662,6 +662,8 @@ class TTSWorker:
                         ),
                     }
                 )
+                if endpoint.get("chunk_size"):
+                    env["TTS_API_CHUNK_SIZE"] = str(endpoint["chunk_size"])
 
             # Persistent model cache: mount <storage_root>/models into the
             # recipe container at /models and point HF_HOME there, so engine

@@ -120,6 +120,17 @@ def test_api_engine_job_skips_gpu_and_uses_claim_endpoint_env(tmp_path, monkeypa
     assert env["TTS_API_VOICE"] == "alloy"
     assert env["TTS_API_RESPONSE_FORMAT"] == "wav"
     assert env["TTS_API_TIMEOUT_SECONDS"] == "90"
+    assert "TTS_API_CHUNK_SIZE" not in env
+
+
+def test_api_engine_forwards_endpoint_chunk_size_override(tmp_path, monkeypatch):
+    runner = StubRunner(code=0)
+    worker, package = _worker(tmp_path, monkeypatch, runner)
+    job = _job({"endpoint": {"chunk_size": 500}})
+    job["package_url"] = "file://" + package + "/"
+
+    worker.process_job(job)
+    assert runner.calls[0]["env"]["TTS_API_CHUNK_SIZE"] == "500"
 
 
 def test_normal_job_keeps_gpu_required_and_does_not_receive_tts_env(tmp_path, monkeypatch):

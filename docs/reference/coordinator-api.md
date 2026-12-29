@@ -58,11 +58,14 @@ recipes bound to that model.
   "api_key": "…",
   "model": "fish_audio",
   "response_format": "wav",
-  "timeout_seconds": 120
+  "timeout_seconds": 120,
+  "chunk_size": 1200
 }
 ```
 
-`GET /tts-endpoints`, `GET /tts-endpoints/{id}`,
+`chunk_size` is optional (characters per speech call); when present it is
+forwarded to the recipe as `TTS_API_CHUNK_SIZE` and overrides the recipe's
+default (#363). `GET /tts-endpoints`, `GET /tts-endpoints/{id}`,
 `POST /tts-endpoints/{id}/refresh`, and `DELETE /tts-endpoints/{id}` manage
 the collection. A failed refresh marks the model unavailable and removes its
 recipes from the served manifest.

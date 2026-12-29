@@ -34,8 +34,44 @@ recipe and endpoint details to the worker on the authenticated claim response,
 and the worker configures the recipe container with `TTS_API_*` env vars
 (`TTS_API_BASE_URL`, `TTS_API_KEY`, `TTS_API_MODEL`, `TTS_API_VOICE`,
 `TTS_API_RESPONSE_FORMAT` default `wav`, `TTS_API_TIMEOUT_SECONDS` default
-`120`). A GPU-less node keeps the `convert` queue while the coordinator has a
-live endpoint model.
+`120`, optional `TTS_API_CHUNK_SIZE` when the endpoint declares a
+`chunk_size` override). A GPU-less node keeps the `convert` queue while the
+coordinator has a live endpoint model.
+
+### Resilience, chunk sizing, and resumability (#362, #363)
+
+- **Chunk sizing:** precedence is endpoint `chunk_size` (claim handoff to
+  `TTS_API_CHUNK_SIZE`) > `recipe.yaml tts.chunk_size` > 1200 chars. The
+  default was raised from 300 to 1200: field data (Snow-Shoe Thompson, 11,859
+  words, one chapter) made 330+ calls at 300 chars and could not fit a
+  Google Tier 1 100 req/day allowance; 1200 chars brings that book to roughly
+  80-100 calls and stays under the 4096-char OpenAI speech input limit.
+  Larger chunks improve call count/quota and seam prosody but lose more audio
+  per failed call; per-chunk checkpoints and retry cap that loss. Fragments
+  under `tts.min_chunk_chars` (default 35) merge into a neighbour chunk while
+  the result stays within `min(tts.hard_max_chars, chunk_size +
+  min_chunk_chars)` (`hard_max_chars` default 4096), and common abbreviations/initials
+  (`Mr.`, `Dr.`, `U.S.`, `John A.`) do not force boundaries. The abbreviation
+  guard is heuristic; a real sentence end after an abbreviation is kept with
+  the next sentence, while the word-boundary split still enforces the size
+  limit.
+- **Retry/backoff:** HTTP 429 and 5xx responses retry up to
+  `tts.retry.max_retries` (default 4 retries, 5 attempts) with capped
+  exponential backoff (`base_delay_seconds` 1.0, `max_delay_seconds` 30.0),
+  overridable via `TTS_API_MAX_RETRIES`, `TTS_API_RETRY_BASE_SECONDS`, and
+  `TTS_API_RETRY_MAX_SECONDS`. A valid `Retry-After` header (seconds or
+  HTTP-date) is honored exactly; non-transient 4xx is not retried. Exhaustion
+  fails loudly with status, attempts, max retries, last Retry-After/backoff,
+  and body detail.
+- **Per-chunk checkpoints:** each completed chunk is written atomically to
+  `CHECKPOINT_DIR/chapter-NNN-chunk-IIII-<hash>.wav`; the hash covers chunk
+  text and audio-determining config (model, voice, base URL, response format,
+  sample rate). Resume skips completed chunks and never re-calls them; stale
+  hashes are invalidated loudly and only affected chunks are re-called. The
+  flat `chapter-*.wav` names ride the existing worker checkpoint
+  persistence/restore. When a chapter masters, chunks roll up into mastered
+  `chapter-NNN.wav` and are removed; existing chapter checkpoints still load
+  and orphan chunk files are cleaned.
 
 ## Storage
 
@@ -285,8 +321,13 @@ pronunciation:
 | `sample_rate` | int | Yes | Audio sample rate (Hz) |
 | `bitrate` | string | Yes | Audio bitrate |
 | `format` | string | Yes | Output format: `mp3`, `wav`, `m4a` |
-| `chunk_size` | int | Yes | Characters per TTS call |
+| `chunk_size` | int | No | Characters per TTS call (openai-tts default 1200; GPU recipes default 300; endpoint override wins for openai-tts) |
+| `min_chunk_chars` | int | No | Merge shorter fragments into a neighbour chunk (openai-tts default 35; 0 disables) |
+| `hard_max_chars` | int | No | Absolute ceiling for a merged chunk (openai-tts default 4096) |
 | `overlap_ms` | int | No | Crossfade between chunks |
+| `retry.max_retries` | int | No | Retries after the first attempt on HTTP 429/5xx (openai-tts default 4) |
+| `retry.base_delay_seconds` | float | No | Exponential backoff base (openai-tts default 1.0) |
+| `retry.max_delay_seconds` | float | No | Exponential backoff cap (openai-tts default 30.0; explicit Retry-After is honored as-is) |
 
 ### mastering
 

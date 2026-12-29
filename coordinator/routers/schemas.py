@@ -159,6 +159,11 @@ class TTSEndpointIn(BaseModel):
     )
     response_format: str = Field(default="wav")
     timeout_seconds: int = Field(default=120, ge=1)
+    chunk_size: int | None = Field(
+        default=None,
+        ge=1,
+        description="Optional per-endpoint TTS chunk size in characters; overrides the recipe default",
+    )
 
 
 class TTSEndpointOut(BaseModel):
@@ -168,6 +173,7 @@ class TTSEndpointOut(BaseModel):
     voices: list[str]
     response_format: str
     timeout_seconds: int
+    chunk_size: int | None = None
     available: bool
     status: str
     last_error: str

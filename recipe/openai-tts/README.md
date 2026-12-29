@@ -10,8 +10,10 @@ ACX mastering, M4B/MP3 packaging, credits, retail sample).
 
 The coordinator owns the live TTS endpoint collection (#303). This recipe
 declares `model: {source: endpoint, id: fish_audio}` and is enabled only while
-an announced endpoint advertises that model. An operator announces the
-endpoint at `POST /api/v1/tts-endpoints`; the coordinator interrogates
+an announced endpoint advertises that model. An endpoint may also declare an
+optional `chunk_size` override, forwarded to the recipe as
+`TTS_API_CHUNK_SIZE`. An operator announces the endpoint at
+`POST /api/v1/tts-endpoints`; the coordinator interrogates
 `/v1/models` and `/v1/audio/voices?model=...`, serves the resulting voice
 manifest at `GET /api/v1/recipes`, and hands the resolved recipe and endpoint
 details to the TTS worker over the authenticated claim response.
@@ -27,6 +29,10 @@ claim handoff; no node-level endpoint config exists.
 | `TTS_API_VOICE` | (none) | Optional named voice id; the endpoint's default voice is used when unset |
 | `TTS_API_RESPONSE_FORMAT` | `wav` | Audio response format |
 | `TTS_API_TIMEOUT_SECONDS` | `120` | Per-request timeout |
+| `TTS_API_CHUNK_SIZE` | (recipe default) | Optional per-endpoint chunk size override from the coordinator claim handoff; takes precedence over `recipe.yaml tts.chunk_size` |
+| `TTS_API_MAX_RETRIES` | `4` | Retries after the first attempt on HTTP 429/5xx (`recipe.yaml tts.retry.max_retries` default) |
+| `TTS_API_RETRY_BASE_SECONDS` | `1.0` | Base delay for capped exponential backoff |
+| `TTS_API_RETRY_MAX_SECONDS` | `30.0` | Cap for computed exponential backoff (explicit `Retry-After` is honored as-is) |
 
 ## Job shape
 
@@ -39,9 +45,52 @@ Everything else stays GPU-or-fail.
 
 ## Contract
 
-- One speech call per chunk (`tts.chunk_size`, default 300 chars).
+- One speech call per chunk. Chunk size precedence is endpoint override
+  (`TTS_API_CHUNK_SIZE` from the coordinator claim `chunk_size`) >
+  `recipe.yaml tts.chunk_size` > 1200 chars. The default was raised from 300
+  to 1200 chars (#363): field data from Snow-Shoe Thompson (11,859 words, one
+  chapter) showed 330+ API calls at 300 chars (~1 req/3 s on OpenRouter) and
+  could not finish within a direct Google Tier 1 100 req/day allowance.
+  1200 chars cuts that book to roughly 80-100 calls with fewer seams and
+  stays well under the 4096-char OpenAI `/v1/audio/speech` input limit.
+  Tradeoff: call count/quota and seam prosody improve with larger chunks while
+  failure granularity grows; per-chunk checkpoints and retry/backoff bound the
+  loss to the in-flight chunk. Operators on endpoints with a lower input cap
+  can set `chunk_size` on the endpoint or in `recipe.yaml`.
+- Short trailing fragments (under `tts.min_chunk_chars`, default 35 chars) are
+  merged into the previous chunk (or the following chunk for a leading
+  fragment) while the result stays within the merge ceiling
+  `min(tts.hard_max_chars, chunk_size + min_chunk_chars)`; `tts.hard_max_chars`
+  defaults to 4096 (the OpenAI speech input limit). If a configured hard
+  ceiling leaves no room, the fragment stays separate rather than exceeding
+  it. Chunk splitting
+  uses a feasible abbreviation guard so `Mr.`, `Dr.`, `U.S.`, `e.g.`, and
+  initials such as `John A. Smith` do not force a boundary. The guard is
+  heuristic: a period after a listed abbreviation or initial that truly ends
+  a sentence is kept with the next text; the word-boundary split still
+  enforces the size cap.
 - Response bytes are converted to mono WAV at 24000 Hz with ffmpeg before
   the standard mastering chain.
+- Retry/backoff (#363): HTTP 429 and 5xx responses retry up to
+  `tts.retry.max_retries` (default 4 retries, 5 attempts total) with capped
+  exponential backoff (`base_delay_seconds` 1.0, `max_delay_seconds` 30.0).
+  A valid `Retry-After` header (delta-seconds or HTTP-date) is honored
+  exactly instead of the computed backoff. Non-transient 4xx responses are
+  never retried. Exhaustion fails loudly with HTTP status, attempt count,
+  max retries, last Retry-After/backoff, and response detail; no chunk is
+  silently skipped and partial audio is never returned as success.
+- Per-chunk checkpoints (#362): each completed chunk is written atomically
+  (write-then-rename) to a flat
+  `CHECKPOINT_DIR/chapter-NNN-chunk-IIII-<hash>.wav` file before the next call.
+  The hash covers chunk text plus model, voice, base URL, response format,
+  and output sample rate, so changed script/chunking/recipe/voice/endpoint
+  config never silently reuses stale audio; mismatched files are invalidated
+  with a warning and only affected chunks are re-called. Resume skips any
+  completed chunk checkpoint and never re-calls it. The flat
+  `chapter-*.wav` naming is persisted/restored by the existing worker
+  checkpoint mechanism. Once a chapter masters, the chunk files roll up into
+  the existing mastered `chapter-NNN.wav` checkpoint and are removed; loading
+  an existing chapter checkpoint ignores chunk files and cleans orphans.
 - Pronunciation lexicon uptake (#352) is declared explicitly in
   `engine/capabilities.yaml`: this plain-text-only endpoint has no phoneme or
   instruct channel, so operator alias respellings are applied in the

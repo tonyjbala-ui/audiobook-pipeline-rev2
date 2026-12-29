@@ -43,6 +43,7 @@ class TTSEndpoint:
     voices: tuple[str, ...] = ()
     response_format: str = "wav"
     timeout_seconds: int = 120
+    chunk_size: int | None = None
     available: bool = False
     status: str = "pending"
     last_error: str = ""
@@ -51,7 +52,7 @@ class TTSEndpoint:
 
     def snapshot(self) -> dict:
         """Full record for the authenticated claim handoff (includes key)."""
-        return {
+        snapshot = {
             "endpoint_id": self.endpoint_id,
             "base_url": self.base_url,
             "api_key": self.api_key,
@@ -60,6 +61,9 @@ class TTSEndpoint:
             "response_format": self.response_format,
             "timeout_seconds": self.timeout_seconds,
         }
+        if self.chunk_size is not None:
+            snapshot["chunk_size"] = self.chunk_size
+        return snapshot
 
     def public(self) -> dict:
         """Operator-facing metadata; never includes the endpoint key."""
@@ -70,6 +74,7 @@ class TTSEndpoint:
             "voices": list(self.voices),
             "response_format": self.response_format,
             "timeout_seconds": self.timeout_seconds,
+            "chunk_size": self.chunk_size,
             "available": self.available,
             "status": self.status,
             "last_error": self.last_error,
@@ -251,6 +256,15 @@ class TTSEndpointRegistry:
             timeout_seconds = max(1, int(body.get("timeout_seconds") or 120))
         except (TypeError, ValueError):
             timeout_seconds = 120
+        raw_chunk_size = body.get("chunk_size")
+        chunk_size: int | None = None
+        if raw_chunk_size is not None and str(raw_chunk_size).strip() != "":
+            try:
+                parsed_chunk_size = int(raw_chunk_size)
+            except (TypeError, ValueError):
+                parsed_chunk_size = 0
+            if parsed_chunk_size >= 1:
+                chunk_size = parsed_chunk_size
 
         try:
             model, voices = self._probe(
@@ -276,6 +290,7 @@ class TTSEndpointRegistry:
             voices=voices,
             response_format=response_format,
             timeout_seconds=timeout_seconds,
+            chunk_size=chunk_size,
             available=True,
             status="available",
             last_checked_at=iso(utcnow()),

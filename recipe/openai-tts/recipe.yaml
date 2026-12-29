@@ -36,10 +36,25 @@ styles:
 tts:
   sample_rate: 24000     # declared output rate; API audio is converted to mono WAV at this rate
   voice: ""              # voice id comes from the coordinator claim handoff, not from this file
-  chunk_size: 300        # characters per speech call
+  # #363: 1200 chars (was 300). Field call-count data: Snow-Shoe Thompson
+  # (11,859 words, 1 chapter) made 330+ calls at 300 chars, exceeding a
+  # Google Tier 1 100 req/day allowance. 1200 cuts calls roughly 3-4x
+  # (about 80-100 calls for that book) with fewer seams, still well under
+  # the 4096-char OpenAI /v1/audio/speech input limit. Per-endpoint
+  # `chunk_size` in the coordinator claim handoff overrides this via
+  # TTS_API_CHUNK_SIZE. Tradeoff: larger chunks reduce quota pressure and
+  # seam count but lose more audio per failed call; per-chunk checkpoints
+  # and retry bound that loss to the in-flight chunk.
+  chunk_size: 1200
+  min_chunk_chars: 35    # #363: shorter fragments merge into a neighbour chunk
+  hard_max_chars: 4096   # absolute endpoint limit; merge never exceeds this
   overlap_ms: 200        # seam blend between chunks (same as the GPU recipes)
   bitrate: "192k"
   format: "mp3"
+  retry:                 # #363: bounded retry/backoff in tts_api.py
+    max_retries: 4       # retries after the first attempt (5 attempts total)
+    base_delay_seconds: 1.0
+    max_delay_seconds: 30.0
 
 mastering:
   target_rms_db: -18.0   # LUFS integrated (ACX: -23 to -18) — same ceiling target as the GPU recipes

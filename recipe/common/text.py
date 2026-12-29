@@ -12,20 +12,101 @@ import re
 from typing import Any
 
 
-def chunk_text(text: str, max_chars: int = 300) -> list[str]:
+# Common abbreviations whose trailing period does not end a sentence. This is
+# a feasible guard, not a full NLP sentence segmenter: an abbreviation that
+# genuinely ends a sentence (for example "He works for Acme Inc. Then he
+# left.") is kept with the following text. The word-boundary split below still
+# enforces the size limit, so a missed boundary can never produce an
+# oversized TTS call.
+_ABBREVIATIONS = frozenset({
+    "mr", "mrs", "ms", "miss", "dr", "prof", "sr", "jr", "st", "mt",
+    "rev", "gen", "col", "capt", "lt", "sgt", "gov", "sen", "rep",
+    "pres", "hon", "vs", "etc", "eg", "ie", "cf", "fig", "figs",
+    "ch", "vol", "pp", "p", "approx", "dept", "univ", "inc", "ltd", "co",
+    "corp", "ave", "blvd", "rd", "ln", "ct", "apt", "supt", "messrs",
+})
+_TOKEN_BEFORE_PERIOD_RE = re.compile(r"([A-Za-z][A-Za-z.]*)$")
+
+
+def _is_abbreviation_boundary(before_period: str) -> bool:
+    """True when the period just seen follows an abbreviation or initial."""
+    match = _TOKEN_BEFORE_PERIOD_RE.search(before_period)
+    if not match:
+        return False
+    token = match.group(1)
+    core = token.rstrip(".")
+    if not core:
+        return False
+    # Dotted abbreviations and initials: U.S, e.g, i.e, Ph.D, a.m, John A.
+    if "." in core and core.replace(".", "").isalpha():
+        return True
+    if len(core) == 1 and core.isupper():
+        return True
+    return core.casefold() in _ABBREVIATIONS
+
+
+def _split_sentences(text: str, *, avoid_abbreviation_splits: bool) -> list[str]:
+    text = text.strip()
+    if not text:
+        return []
+    if not avoid_abbreviation_splits:
+        return [s for s in re.split(r"(?<=[.!?])\s+", text) if s]
+    parts: list[str] = []
+    start = 0
+    for match in re.finditer(r"([.!?])(\s+)", text):
+        punctuation = match.group(1)
+        if punctuation == "." and _is_abbreviation_boundary(text[: match.start()]):
+            continue
+        piece = text[start : match.start() + 1].strip()
+        if piece:
+            parts.append(piece)
+        start = match.end()
+    tail = text[start:].strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def chunk_text(
+    text: str,
+    max_chars: int = 300,
+    *,
+    min_chunk_chars: int = 0,
+    hard_max_chars: int | None = None,
+    avoid_abbreviation_splits: bool = True,
+) -> list[str]:
     """Split text into chunks at sentence boundaries, respecting max_chars.
 
     If a single sentence exceeds max_chars, split at word boundaries.
     Returns non-empty strings that concatenate (with spaces) to
     approximately the original text.
+
+    ``avoid_abbreviation_splits`` keeps common abbreviations and initials
+    ("Mr.", "Dr.", "John A.") from forcing a sentence boundary.
+
+    ``min_chunk_chars`` enables fragment merging: a short fragment (shorter
+    than this threshold) is merged into the previous chunk when the result
+    fits within the merge ceiling ``min(hard_max_chars, max_chars +
+    min_chunk_chars)``. ``max_chars`` is a soft packing target once merging
+    is enabled; ``hard_max_chars`` is the absolute endpoint ceiling. A short
+    leading fragment is merged into the following chunk under the same
+    ceiling. If a configured hard ceiling leaves no room for a merge, the
+    fragment stays separate rather than exceeding it.
     """
+    max_chars = max(1, int(max_chars))
+    min_chunk_chars = max(0, int(min_chunk_chars))
+    if hard_max_chars is None:
+        hard_max_chars = max_chars + min_chunk_chars
+    hard_max_chars = max(max_chars, int(hard_max_chars))
     text = text.strip()
     if not text:
         return []
     if len(text) <= max_chars:
         return [text]
 
-    sentences = re.split(r"(?<=[.!?])\s+", text)
+    sentences = _split_sentences(
+        text, avoid_abbreviation_splits=avoid_abbreviation_splits
+    )
     chunks: list[str] = []
     current = ""
     for sentence in sentences:
@@ -56,12 +137,75 @@ def chunk_text(text: str, max_chars: int = 300) -> list[str]:
                 buf = word
         if buf:
             final.append(buf)
-    return final
+
+    return merge_short_fragments(
+        final,
+        max_chars=max_chars,
+        min_chunk_chars=min_chunk_chars,
+        hard_max_chars=hard_max_chars,
+    )
 
 
-def split_sentences(text: str) -> list[str]:
+def merge_short_fragments(
+    chunks: list[str],
+    max_chars: int = 300,
+    *,
+    min_chunk_chars: int = 0,
+    hard_max_chars: int | None = None,
+) -> list[str]:
+    """Merge short fragments into a neighbour chunk within the size ceiling.
+
+    ``min_chunk_chars == 0`` returns the chunks unchanged. Non-trailing short
+    fragments merge into the previous chunk when they fit ``min(hard_max_chars,
+    max_chars + min_chunk_chars)``; otherwise they attach to the next chunk.
+    A trailing fragment may use the full ``hard_max_chars`` ceiling so a short
+    tail is only left standalone when it would exceed the hard endpoint limit.
+    """
+    max_chars = max(1, int(max_chars))
+    min_chunk_chars = max(0, int(min_chunk_chars))
+    if hard_max_chars is None:
+        hard_max_chars = max_chars + min_chunk_chars
+    hard_max_chars = max(max_chars, int(hard_max_chars))
+    final = [chunk for chunk in chunks if str(chunk).strip()]
+    if min_chunk_chars <= 0 or len(final) <= 1:
+        return final
+    merge_ceiling = min(hard_max_chars, max_chars + min_chunk_chars)
+    merged: list[str] = []
+    for chunk in final:
+        if (
+            merged
+            and len(chunk) < min_chunk_chars
+            and len(merged[-1]) + 1 + len(chunk) <= merge_ceiling
+        ):
+            merged[-1] = merged[-1] + " " + chunk
+        else:
+            merged.append(chunk)
+    # Leading and middle short fragments can attach to the following chunk.
+    result: list[str] = []
+    for index, chunk in enumerate(merged):
+        if (
+            len(chunk) < min_chunk_chars
+            and index + 1 < len(merged)
+            and len(chunk) + 1 + len(merged[index + 1]) <= merge_ceiling
+        ):
+            merged[index + 1] = chunk + " " + merged[index + 1]
+        else:
+            result.append(chunk)
+    if (
+        len(result) > 1
+        and len(result[-1]) < min_chunk_chars
+        and len(result[-2]) + 1 + len(result[-1]) <= hard_max_chars
+    ):
+        result[-2] = result[-2] + " " + result[-1]
+        result.pop()
+    return result
+
+
+def split_sentences(text: str, *, avoid_abbreviation_splits: bool = True) -> list[str]:
     """Sentence fragments of a chunk, using chunk_text's own rule."""
-    return [s for s in re.split(r"(?<=[.!?])\s+", text.strip()) if s]
+    return _split_sentences(
+        text, avoid_abbreviation_splits=avoid_abbreviation_splits
+    )
 
 
 def normalize_for_comparison(text: str) -> str:

@@ -42,7 +42,7 @@ pronunciation:
 limitations:
   - "No inline tags, no instruct/emotion channel, no inline pause markers — plain text only"
   - "No cross-chunk prosody: each speech call is independent; chapters are the seam"
-  - "Max input characters per request bounded by the endpoint (this recipe chunks at 300 chars)"
+  - "Max input characters per request bounded by the endpoint (this recipe chunks at 1200 chars by default; configurable per recipe or endpoint; hard max 4096)"
   - "No zero-shot cloning: the voice is the configured named voice id"
   - "No phoneme path; operator pronunciation uptake is alias respelling only, declared in pronunciation.alias_respelling"
 
