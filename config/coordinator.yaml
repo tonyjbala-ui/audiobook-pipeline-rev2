@@ -22,7 +22,7 @@ postgres:
 
 s3:
   endpoint: "${S3_ENDPOINT}"
-  bucket: "audiobook-pipeline"
+  bucket: "${S3_BUCKET}"
   access_key: "${S3_ACCESS_KEY}"
   secret_key: "${S3_SECRET_KEY}"
   region: "us-east-1"
