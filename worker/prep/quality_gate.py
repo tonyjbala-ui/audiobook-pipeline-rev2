@@ -152,11 +152,19 @@ def evaluate(epub_bytes: bytes, inventory: dict, adjudication: dict, cleanup_rec
         )
 
     typos = []
+    # When raster adjudication actually ran, every un-verdicted site is a
+    # defect. On born-digital EPUBs there are no scanned page images to
+    # adjudicate (verdict_by_key is empty), so un-verdicted dictionary misses
+    # (years, British spellings, proper nouns) must not fail the gate.
+    has_adjudication = bool(verdict_by_key)
     for site in sites:
-        key = (int(site["page"]), str(site["word"]).lower())
+        word = str(site["word"]).lower()
+        if word.isdigit():
+            continue
+        key = (int(site["page"]), word)
         verdict = verdict_by_key.get(key)
         status = (verdict or {}).get("verdict", "unknown")
-        if verdict is None or status == "contradicted":
+        if status == "contradicted" or (verdict is None and has_adjudication):
             typos.append("page %d %r (%s)" % (key[0], key[1], "no verdict" if verdict is None else status))
     if len(typos) > max_typos:
         errors.append(
