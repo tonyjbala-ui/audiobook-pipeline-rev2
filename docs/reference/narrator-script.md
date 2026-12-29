@@ -220,3 +220,7 @@ These are added by the **voice recipe** at the TTS stage. The script is the raw 
    contract check runs inside `validate_script()` before the LLM analysis
    stage, so a coverage gap fails the job without burning analysis calls
    (issue #316).
+8. A chapter's first body segment must not repeat its chapter title after a
+   `header` segment. `validate_script()` reports a duplicate-title error when
+   the opening body text is the title itself or starts with the title followed
+   by a delimiter (`:`, `.`, `—`, `–`, `-`). Header-only chapters are valid.

@@ -156,18 +156,60 @@ def _extract_metadata(opf: ET.Element) -> dict:
     }
 
 
+_SKIP_TAGS = frozenset({
+    "head", "title", "script", "style", "meta", "link",
+    "img", "svg", "noscript", "template",
+})
+_BLOCK_TAGS = frozenset({
+    "h1", "h2", "h3", "h4", "h5", "h6",
+    "p", "div", "li", "blockquote", "section", "article",
+    "header", "footer", "tr", "br", "hr", "dt", "dd", "figcaption",
+})
+
+
+def _local_tag(tag: object) -> str:
+    if not isinstance(tag, str):
+        return ""
+    if "}" in tag:
+        return tag.rsplit("}", 1)[-1].lower()
+    return tag.lower()
+
+
 def _extract_text(root: ET.Element) -> str:
-    parts = []
-    for el in root.iter():
-        if el.tag.endswith("}img") or el.tag == "img":
-            continue
+    """Extract readable body text preserving block/heading boundaries.
+
+    Skips non-spoken tags (<head>, <title>, <script>, <style>, <svg>, etc.)
+    so EPUB <title> metadata is never read aloud before the chapter heading,
+    and emits blank-line breaks around block elements so headings stay
+    separate from the opening paragraph for downstream deduplication.
+    """
+    chunks: list[str] = []
+
+    def _walk(el: ET.Element) -> None:
+        tag = _local_tag(el.tag)
+        if tag in _SKIP_TAGS:
+            return
+        is_block = tag in _BLOCK_TAGS
+        if is_block:
+            chunks.append("\n\n")
         if el.text:
-            parts.append(el.text)
-        if el.tail:
-            parts.append(el.tail)
-    text = " ".join(parts)
-    text = re.sub(r"\s+", " ", text)
-    return text.strip()
+            chunks.append(el.text)
+        for child in el:
+            _walk(child)
+            if child.tail:
+                chunks.append(child.tail)
+        if is_block:
+            chunks.append("\n\n")
+
+    _walk(root)
+    raw = "".join(chunks)
+    # Collapse horizontal whitespace inside each block while keeping block breaks.
+    paragraphs = []
+    for block in re.split(r"\n\s*\n", raw):
+        cleaned = re.sub(r"\s+", " ", block).strip()
+        if cleaned:
+            paragraphs.append(cleaned)
+    return "\n\n".join(paragraphs)
 
 
 def classify_epub_item(page: dict) -> tuple[str, str]:

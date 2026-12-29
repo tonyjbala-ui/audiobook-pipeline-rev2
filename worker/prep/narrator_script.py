@@ -138,6 +138,7 @@ def build_narrator_script(
         segment_counter += 1
 
         # Section content
+        at_opening = True
         for page_num in ch["pages"]:
             page = page_by_num.get(page_num)
             if page is None or not page["text"]:
@@ -172,6 +173,19 @@ def build_narrator_script(
                     and not _looks_like_body_text(para)
                 ):
                     continue
+                # Strip a heading merged onto the front of the opening sentence
+                # (e.g. "The Evil Eye. A woman was..." after header "Chapter Four. The Evil Eye.")
+                # The opening window closes after this first body paragraph
+                # regardless of whether a strip occurred, so a later legitimate
+                # repeat of the title is preserved.
+                if at_opening:
+                    at_opening = False
+                    if not ch.get("frontmatter"):
+                        stripped = strip_leading_heading(para, ch)
+                        if stripped != para:
+                            para = stripped.strip()
+                            if not para or len(para) < 3:
+                                continue
                 segment_counter += 1
                 narrated_page_nums.add(page_num)
                 segments.append(
@@ -238,12 +252,15 @@ def _chapter_header(ch: dict) -> str:
     """The chapter's header as spoken — one heading, never a doubled label."""
     if ch.get("synthetic"):
         return f"{ch.get('title', 'The Complete Text')}."
-    title = ch.get("title", "")
+    title = str(ch.get("title", "")).strip()
     label = label_from_heading_line(ch.get("label")) if ch.get("label") else None
     if label and label.casefold() == title.casefold():
         return f"{title}."
     if label:
         return f"{label}. {title}."
+    # If title already begins with "Chapter <num>", don't prepend a second one.
+    if re.match(r"^chapter\s+(?:\d+|[ivxlc]+|[a-z]+)\b", title, re.IGNORECASE):
+        return title if title.endswith((".", "!", "?")) else f"{title}."
     return f"Chapter {_number_word(ch['number'])}. {title}."
 
 
@@ -331,6 +348,57 @@ def is_chapter_heading(text: str, ch: dict) -> bool:
     return False
 
 
+def strip_leading_heading(text: str, ch: dict) -> str:
+    """Strip a duplicated chapter heading prefixed onto an opening paragraph.
+
+    Requires an explicit delimiter ('.', ':', '—', '–', '-') after the heading
+    so prose that merely starts with the same words as the title (e.g.
+    'The May Festival was the greatest...') is never truncated.
+    """
+    if ch.get("frontmatter"):
+        return text
+    orig = re.sub(r"\s+", " ", text.strip())
+    if not orig:
+        return orig
+    # Try longest forms first so 'Chapter 4. The Evil Eye.' strips completely
+    # rather than leaving 'The Evil Eye.' behind.
+    candidates: list[str] = []
+    title = label_from_heading_line(ch.get("title")) if ch.get("title") else None
+    label = label_from_heading_line(ch.get("label")) if ch.get("label") else None
+    n = ch.get("number", 0)
+    if title:
+        for ordinal in (_number_word(n), str(n)):
+            candidates.append(f"Chapter {ordinal}. {title}")
+            candidates.append(f"Chapter {ordinal}: {title}")
+        if label and label.casefold() != title.casefold():
+            candidates.append(f"{label}. {title}")
+        candidates.append(title)
+    if label:
+        candidates.append(label)
+    # Dedupe preserving longest-first order
+    seen: set[str] = set()
+    ordered = []
+    for c in sorted(candidates, key=len, reverse=True):
+        key = c.casefold()
+        if key not in seen:
+            seen.add(key)
+            ordered.append(c)
+
+    for cand in ordered:
+        pattern = re.compile(
+            rf"^{re.escape(cand)}\s*[.:\u2014\u2013-]\s+(?P<rest>\S.*)$",
+            re.IGNORECASE,
+        )
+        m = pattern.match(orig)
+        if m:
+            rest = m.group("rest").strip()
+            # Only strip when what remains looks like prose/another clause,
+            # not a tiny fragment.
+            if len(rest) >= 3:
+                return rest
+    return orig
+
+
 _is_chapter_heading = is_chapter_heading
 
 
@@ -365,6 +433,19 @@ def validate_script(script: dict, ledger: dict) -> list[str]:
     for ch in script.get("chapters", []):
         if not ch.get("segments"):
             errors.append(f"Chapter {ch.get('chapter')} has no segments")
+        else:
+            segs = ch.get("segments", [])
+            if len(segs) >= 2 and segs[0].get("content_type") == "header":
+                title_norm = re.sub(r"\s+", " ", str(ch.get("title") or "")).strip().rstrip(".:!?").casefold()
+                first_body = re.sub(r"\s+", " ", str(segs[1].get("text") or "")).strip().casefold()
+                if title_norm and len(title_norm) >= 4:
+                    if first_body.rstrip(".:!?") == title_norm or re.match(
+                        rf"^{re.escape(title_norm)}\s*[.:\u2014\u2013-]\s+",
+                        first_body,
+                    ):
+                        errors.append(
+                            f"Chapter {ch.get('chapter')} duplicates its title in the opening body segment"
+                        )
         for seg in ch.get("segments", []):
             if not seg.get("id"):
                 errors.append("Segment missing id")
