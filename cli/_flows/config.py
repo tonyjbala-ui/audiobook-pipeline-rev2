@@ -24,8 +24,15 @@ def node_packages(state: dict, host, windows: bool) -> tuple[int, list[str]]:
         if not host.docker_ready:
             names.append("Docker.DockerDesktop")
         return EXIT_OK, names
-    names = ["docker-ce"]
-    if "convert" in queues and host.nvidia_smi():
+    names = []
+    if not getattr(host, "docker_ready", False):
+        names.append("docker-ce")
+    if (
+        "convert" in queues
+        and state.get("gpu_images", False)
+        and host.nvidia_smi()
+        and not getattr(host, "docker_ready", False)
+    ):
         names.append("nvidia-container-toolkit")
     return EXIT_OK, names
 
@@ -40,6 +47,7 @@ def render_coordinator_env(state: dict, existing: dict) -> dict:
         "REDIS_BIND": state.get("redis_bind") or "127.0.0.1",
         "REDIS_ADVERTISE": state.get("redis_advertise") or state.get("redis_bind") or "127.0.0.1",
         "S3_ENDPOINT": state.get("s3_endpoint") or "",
+        "S3_BUCKET": state.get("s3_bucket") or "",
         # Black-box external S3 (never deployed by the install): the keys are
         # delivered only when the state file carries them, matching
         # config/coordinator.yaml's ${S3_ACCESS_KEY} / ${S3_SECRET_KEY}. _keep
