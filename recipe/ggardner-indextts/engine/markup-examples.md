@@ -32,3 +32,14 @@ Timbre comes from the speaker reference; emotion comes from the channel
 above — they can be different speakers, even different languages. In
 this recipe: Gardner's clip carries the voice; the annotation's
 per-segment directions carry the feeling.
+
+## Pronunciation control (performance layer, #352)
+
+IndexTTS-2.5 supports inline `<word|reading>` annotations for Pinyin,
+CMU phonemes, and Japanese Kana (HF model card; `infer_v2_5.py`
+`PRONUNCIATION_ANNOTATION_PATTERN`). Operator `lexicon.pls` /
+`lexicon.json` phoneme entries are rendered in this form in the performance
+layer only (e.g. `<Sidhe|SH IY1>`); the clean narrator script and EPUB are
+never edited. Alias respelling is not used because this engine has a
+phoneme path. This is not part of the LLM annotation vocabulary above:
+the annotator emits directions, not pronunciation markup.

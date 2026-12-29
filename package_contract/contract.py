@@ -67,7 +67,14 @@ QUALITY_PROFILES: dict[str, dict] = {
             "abbyy_quality": ("validation.abbyy_used", True),
             "ocr_quality": ("validation.ocr_used", True),
         },
-        "optional": ("fidelity_report", "pronunciations", "declared_inventory", "adjudication"),
+        "optional": (
+            "fidelity_report",
+            "pronunciations",
+            "declared_inventory",
+            "adjudication",
+            "pronunciation_lexicon_pls",
+            "pronunciation_lexicon_json",
+        ),
     },
 }
 
@@ -89,6 +96,10 @@ ARTIFACT_LOGICAL_NAMES: dict[str, str] = {
     "pronunciations.json": "pronunciations",
     "declared-inventory.json": "declared_inventory",
     "adjudication.json": "adjudication",
+    # #352: optional operator per-book pronunciation lexicon inputs consumed by
+    # the recipe's performance layer (never edits script.json/EPUB).
+    "lexicon.pls": "pronunciation_lexicon_pls",
+    "lexicon.json": "pronunciation_lexicon_json",
 }
 
 # Violation codes (issue #126 deliverable 7 categories + acceptance).

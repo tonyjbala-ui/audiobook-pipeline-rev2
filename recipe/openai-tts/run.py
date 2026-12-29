@@ -40,6 +40,7 @@ from common.annotate_exec import (
     load_llm_settings,
     merge_annotation_stats,
     probe_llm,
+    write_annotated_script,
 )
 from common.audio import (
     acx_verdict,
@@ -53,6 +54,12 @@ from common.audio import (
 )
 from common.pkg import build_m4b_from_wav, chapter_filename, output_layout
 from common.text import chunk_text, filter_narrated_chapters
+from common.lexicon import (
+    LexiconError,
+    apply_pronunciation,
+    lexicon_summary,
+    load_pronunciation_component,
+)
 
 from tts_api import SpeechClient, TTSSettings
 
@@ -239,6 +246,21 @@ def main() -> int:
     if not contract.configured:
         log.info("No annotation contract declared — clean text, no directions")
 
+    # #352: operator per-book pronunciation lexicon -> annotated script's
+    # pronunciation component (metadata only; this plain-text engine declares
+    # alias respelling as its uptake path; clean script/EPUB untouched).
+    try:
+        pronunciation = load_pronunciation_component(INPUT_DIR, script, CAPABILITIES_PATH)
+    except LexiconError as exc:
+        log.error("Pronunciation lexicon rejected: %s", exc)
+        return 1
+    if pronunciation.get("entries"):
+        log.info(
+            "Pronunciation lexicon: %d entries, uptake=%s, applied=%s",
+            len(pronunciation["entries"]), pronunciation["uptake"].get("engine"),
+            pronunciation.get("applied"),
+        )
+
     llm_settings = load_llm_settings()
     llm_endpoint = probe_llm(llm_settings) if llm_settings else None
     if llm_settings and llm_endpoint:
@@ -248,14 +270,22 @@ def main() -> int:
             log.error("LLM endpoint UNREACHABLE (%s) — annotation pass skipped (#118)", llm_endpoint["error"])
 
     annotation_stats: dict[str, int] = {}
+    annotation_cues: dict[str, dict[str, Any]] = {}
     if llm_settings and contract.configured and (llm_endpoint or {}).get("reachable"):
         chapters_to_annotate = candidate_chapters(script)
         for ch in chapters_to_annotate:
-            _, stats = annotate_chapter(
+            cues_map, stats = annotate_chapter(
                 ch, contract, llm_settings, style, style_description(style),
                 ANNOTATION_PROMPT_PATH, MARKUP_EXAMPLES_PATH)
+            annotation_cues.update(cues_map)
             merge_annotation_stats(annotation_stats, stats)
         log.info("Annotation pass complete: %s", annotation_stats)
+    write_annotated_script(
+        OUTPUT_DIR / "annotated-script.json",
+        contract.engine,
+        annotation_cues,
+        pronunciation,
+    )
 
     client = SpeechClient(settings)
 
@@ -308,8 +338,10 @@ def main() -> int:
             text = seg.get("text", "").strip()
             if not text:
                 continue
-            for j, chunk in enumerate(chunk_text(text, MAX_CHARS_PER_TTS)):
-                wav_name = f"{seg_id}-{j:02d}.wav" if len(chunk_text(text, MAX_CHARS_PER_TTS)) > 1 else f"{seg_id}.wav"
+            tts_text = apply_pronunciation(text, pronunciation, seg_id)
+            chunks = chunk_text(tts_text, MAX_CHARS_PER_TTS)
+            for j, chunk in enumerate(chunks):
+                wav_name = f"{seg_id}-{j:02d}.wav" if len(chunks) > 1 else f"{seg_id}.wav"
                 wav_path = ch_temp_dir / wav_name
                 chain.append((next_idx, chunk, str(wav_path)))
                 wav_list.append(wav_path)
@@ -462,6 +494,7 @@ def main() -> int:
         },
         "llm_annotation": llm_settings is not None,
         "annotation": {"engine_contract": contract.engine if contract.configured else None, "stats": annotation_stats},
+        "pronunciation": lexicon_summary(pronunciation),
         "elapsed_seconds": round(time.time() - start_time, 1),
     }, indent=2))
 

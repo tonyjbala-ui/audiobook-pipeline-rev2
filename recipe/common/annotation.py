@@ -35,6 +35,8 @@ from typing import Any
 
 import yaml
 
+from common.lexicon import render_occurrence_text, selected_occurrences
+
 
 class AnnotationRejected(Exception):
     """The LLM's returned chunk does not preserve the source words."""
@@ -273,27 +275,96 @@ def extract_cues_from_response(
     return cues
 
 
-def compose_tts_text(clean_text: str, cues: dict[str, Any] | None) -> str:
+def compose_tts_text(
+    clean_text: str,
+    cues: dict[str, Any] | None,
+    *,
+    pronunciation: dict[str, Any] | None = None,
+    segment_id: str | None = None,
+) -> str:
     """Recompose the engine input from the CLEAN text plus cues.
 
-    Pure function of (clean_text, cues): inserts declared tags after
-    their anchored source words. No second text copy ever exists.
+    Pure function of (clean_text, cues[, pronunciation component, segment]): inserts
+    declared tags after their anchored source words and renders this segment's
+    pronunciation readings. No second text copy ever exists; the clean script
+    passed in is never mutated.
     """
-    if not cues or not cues.get("tags"):
+    tags = list(cues.get("tags") or []) if cues else []
+    spans = selected_occurrences(pronunciation, segment_id) if pronunciation and segment_id else []
+    if not tags and not spans:
         return clean_text
-    words = clean_text.split()
-    # after_word_index counts word CORES; map core index -> whitespace
-    # word index (both count words the same way: split() on the clean
-    # text and normalize_words on it agree for normal prose).
-    core_count = 0
-    out: list[str] = []
-    for word in words:
-        out.append(word)
-        core_count += len(_WORD_CORE.findall(word.lower()))
-        for tag in cues["tags"]:
-            if tag.get("after_word_index") == core_count:
-                out.append(str(tag["tag"]))
-    return " ".join(out)
+    if not spans:
+        words = clean_text.split()
+        # after_word_index counts word CORES; map core index -> whitespace
+        # word index (both count words the same way: split() on the clean
+        # text and normalize_words on it agree for normal prose).
+        core_count = 0
+        out: list[str] = []
+        for word in words:
+            out.append(word)
+            core_count += len(_WORD_CORE.findall(word.lower()))
+            for tag in tags:
+                if tag.get("after_word_index") == core_count:
+                    out.append(str(tag["tag"]))
+        return " ".join(out)
+
+    # Pronunciation spans are char offsets into the CLEAN segment. Build the
+    # transformed performance text plus a clean-offset -> output-offset map so
+    # cue tags stay anchored to the source words they followed.
+    pieces: list[tuple[int, int, str, bool]] = []
+    pos = 0
+    for start, end, entry in spans:
+        if start < pos:
+            continue
+        if start > pos:
+            pieces.append((pos, start, clean_text[pos:start], False))
+        pieces.append((start, end, render_occurrence_text(clean_text[start:end], entry), True))
+        pos = end
+    if pos < len(clean_text):
+        pieces.append((pos, len(clean_text), clean_text[pos:], False))
+
+    mapped: list[tuple[int, int, int, int, bool]] = []
+    out_parts: list[str] = []
+    out_pos = 0
+    for orig_start, orig_end, text, replaced in pieces:
+        mapped.append((orig_start, orig_end, out_pos, out_pos + len(text), replaced))
+        out_parts.append(text)
+        out_pos += len(text)
+    transformed = "".join(out_parts)
+
+    def map_pos(orig_pos: int) -> int:
+        if not mapped:
+            return len(transformed)
+        if orig_pos <= mapped[0][0]:
+            return mapped[0][2]
+        for os, oe, out_start, out_end, replaced in mapped:
+            if os <= orig_pos <= oe:
+                if replaced and orig_pos > os:
+                    return out_end
+                if replaced:
+                    return out_start
+                return out_start + (orig_pos - os)
+        return len(transformed)
+
+    cores = list(_WORD_CORE.finditer(clean_text.lower()))
+    insertions: dict[int, list[str]] = {}
+    for tag in tags:
+        index = int(tag.get("after_word_index", 0))
+        if index <= 0:
+            continue
+        orig_pos = cores[index - 1].end() if index <= len(cores) else len(clean_text)
+        insertions.setdefault(map_pos(orig_pos), []).append(str(tag["tag"]))
+
+    result: list[str] = []
+    last = 0
+    for at in sorted(insertions):
+        result.append(transformed[last:at])
+        prefix = " " if at > 0 and transformed[at - 1:at] and not transformed[at - 1].isspace() else ""
+        for tag_text in insertions[at]:
+            result.append(prefix + tag_text)
+        last = at
+    result.append(transformed[last:])
+    return "".join(result)
 
 
 def sanitize_direction(direction: str, max_words: int) -> str:

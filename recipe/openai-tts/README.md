@@ -42,6 +42,11 @@ Everything else stays GPU-or-fail.
 - One speech call per chunk (`tts.chunk_size`, default 300 chars).
 - Response bytes are converted to mono WAV at 24000 Hz with ffmpeg before
   the standard mastering chain.
+- Pronunciation lexicon uptake (#352) is declared explicitly in
+  `engine/capabilities.yaml`: this plain-text-only endpoint has no phoneme or
+  instruct channel, so operator alias respellings are applied in the
+  performance layer only; phoneme entries fail loudly. The clean script and
+  EPUB are never edited.
 - Fail loudly (nonzero exit) on missing config or a failed speech call; the
   worker reports the endpoint's HTTP status code through `/jobs/{id}/fail`.
 

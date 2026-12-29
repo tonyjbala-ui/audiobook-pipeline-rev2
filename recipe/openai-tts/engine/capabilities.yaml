@@ -18,11 +18,33 @@ voice:
 # prosody: the endpoint receives plain text plus a voice id.
 inline_markup: none
 
+# ---------------------------------------------------------------------------
+# Pronunciation uptake (#352): this engine is plain-text-only — no markup or
+# instruct channel exists to carry phonemes. That makes the respelling
+# decision explicit here: alias respellings ARE declared, applied ONLY in
+# the performance layer (TTS request input), never to script.json/EPUB.
+# Phoneme entries cannot be honored and fail loudly.
+# ---------------------------------------------------------------------------
+pronunciation:
+  phoneme:
+    supported: false
+    reason: >
+      /v1/audio/speech accepts plain text only; there is no phoneme markup
+      or instruct channel. Phoneme entries fail loudly rather than being
+      silently dropped or emulated by text edits.
+  alias_respelling:
+    supported: true
+    reason: >
+      Plain-text-only endpoint: operator alias respellings are rendered in
+      the performance layer only (composed TTS request text), declared
+      explicitly because no phoneme path exists.
+
 limitations:
   - "No inline tags, no instruct/emotion channel, no inline pause markers — plain text only"
   - "No cross-chunk prosody: each speech call is independent; chapters are the seam"
   - "Max input characters per request bounded by the endpoint (this recipe chunks at 300 chars)"
   - "No zero-shot cloning: the voice is the configured named voice id"
+  - "No phoneme path; operator pronunciation uptake is alias respelling only, declared in pronunciation.alias_respelling"
 
 # ---------------------------------------------------------------------------
 # The annotation contract the SYSTEM reads (#112). This engine consumes no

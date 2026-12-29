@@ -300,19 +300,28 @@ def merge_annotation_stats(target: dict[str, int], source: dict[str, int]) -> No
         target[key] = target.get(key, 0) + value
 
 
-def write_annotated_script(path: Path, engine: str, cues_map: dict[str, dict[str, Any]]) -> None:
-    """Metadata-only cues keyed by segment ID; no second text copy."""
-    path.write_text(json.dumps(
-        {
-            "engine": engine,
-            "segments": {
-                seg_id: {
-                    "cues": entry.get("cues"),
-                    "state_after": entry.get("state_after"),
-                    "error": entry.get("error"),
-                }
-                for seg_id, entry in cues_map.items()
-            },
+def write_annotated_script(
+    path: Path,
+    engine: str,
+    cues_map: dict[str, dict[str, Any]],
+    pronunciation: dict[str, Any] | None = None,
+) -> None:
+    """Metadata-only cues keyed by segment ID; no second text copy.
+
+    The pronunciation component (#352) is metadata too: per-segment entries
+    anchored to clean-script word spans and the recipe's declared uptake.
+    """
+    record: dict[str, Any] = {
+        "engine": engine,
+        "segments": {
+            seg_id: {
+                "cues": entry.get("cues"),
+                "state_after": entry.get("state_after"),
+                "error": entry.get("error"),
+            }
+            for seg_id, entry in cues_map.items()
         },
-        indent=2,
-    ))
+    }
+    if pronunciation is not None:
+        record["pronunciation"] = pronunciation
+    path.write_text(json.dumps(record, indent=2))

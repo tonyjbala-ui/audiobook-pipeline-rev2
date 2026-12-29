@@ -962,6 +962,7 @@ class TestQualityProfileArtifactClasses:
         assert set(profile["conditional"]) == {"abbyy_quality", "ocr_quality"}
         assert set(profile["optional"]) == {
             "fidelity_report", "pronunciations", "declared_inventory", "adjudication",
+            "pronunciation_lexicon_pls", "pronunciation_lexicon_json",
         }
 
     def test_undeclared_conditions_do_not_require_conditional_artifacts(self):

@@ -45,6 +45,29 @@ prosody_control:
     Punctuation influences pauses and intonation.
 
 # ---------------------------------------------------------------------------
+# Pronunciation uptake (#352): HOW a per-book operator lexicon is honored in
+# the performance layer (annotated-script pronunciation component, never
+# script.json or the EPUB). This engine has a phoneme path, so phonemes are
+# rendered as CosyVoice3 tokenizer phoneme tokens; alias respelling is NOT
+# applied (execution mode is phoneme-only).
+# ---------------------------------------------------------------------------
+pronunciation:
+  phoneme:
+    supported: true
+    renderer: "bracket_tokens"
+    alphabets: ["cmu", "pinyin"]
+    evidence: >
+      CosyVoice 3 paper section 2.3 (pronunciation inpainting); model card
+      "Pronunciation Inpainting"; CosyVoice3Tokenizer registers bracketed
+      CMU phoneme and pinyin tokens ([AA]..[ZH], [a]..[ǜ]) and the upstream
+      hotfix example uses `[j][ǐ]` inline in text.
+  alias_respelling:
+    supported: false
+    reason: >
+      Engine has a phoneme path; alias-only entries are rejected loudly
+      rather than silently rewritten into text.
+
+# ---------------------------------------------------------------------------
 # The annotation contract the SYSTEM reads (#112): recipe/common/annotation.py
 # loads this block and builds the LLM annotation prompt from it — the
 # prompt's tag vocabulary, direction guidance, punctuation rules, and

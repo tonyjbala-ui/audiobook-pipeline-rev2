@@ -70,6 +70,12 @@ from common.audio import (
 from common.pkg import build_m4b_from_wav, chapter_filename, output_layout
 from common.text import chunk_text, filter_narrated_chapters
 from common import leak_gate
+from common.lexicon import (
+    LexiconError,
+    apply_pronunciation,
+    lexicon_summary,
+    load_pronunciation_component,
+)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("recipe")
@@ -899,6 +905,20 @@ def main() -> int:
     duration_factor = declared_speed()
     chaining = chaining_enabled()
 
+    # #352: operator per-book pronunciation lexicon -> annotated script's
+    # pronunciation component (metadata only; clean script/EPUB untouched).
+    try:
+        pronunciation = load_pronunciation_component(INPUT_DIR, script, CAPABILITIES_PATH)
+    except LexiconError as exc:
+        log.error("Pronunciation lexicon rejected: %s", exc)
+        return 1
+    if pronunciation.get("entries"):
+        log.info(
+            "Pronunciation lexicon: %d entries, uptake=%s, applied=%s",
+            len(pronunciation["entries"]), pronunciation["uptake"].get("engine"),
+            pronunciation.get("applied"),
+        )
+
     log.info("Book: %s by %s (%d chapters), style=%s, seed=%d, bf16=%s, qwen_emo=%s, workers=%d, emo_alpha=%.2f, duration_factor=%.2f, chaining=%s",
              title, author, len(script["chapters"]), style, seed, bf16, use_qwen_emo,
              n_parallel, emo_alpha, duration_factor, chaining)
@@ -947,9 +967,15 @@ def main() -> int:
                         annotation_cues.update(cues_map)
                         merge_annotation_stats(annotation_stats, stats)
             log.info("Annotation pass complete: %s", annotation_stats)
-            write_annotated_script(OUTPUT_DIR / "annotated-script.json", contract.engine, annotation_cues)
     elif llm_settings:
         log.info("LLM set but the engine declares no annotation contract — clean text")
+
+    write_annotated_script(
+        OUTPUT_DIR / "annotated-script.json",
+        contract.engine,
+        annotation_cues,
+        pronunciation,
+    )
 
     temp_dir = tempfile.mkdtemp(prefix="recipe-")
 
@@ -1037,8 +1063,10 @@ def main() -> int:
                 continue
             direction = direction_from_cues((annotation_cues.get(seg_id) or {}).get("cues"),
                                             contract.max_direction_words) if contract.configured else None
-            for j, chunk in enumerate(chunk_text(text)):
-                wav_name = f"{seg_id}-{j:02d}.wav" if len(chunk_text(text)) > 1 else f"{seg_id}.wav"
+            tts_text = apply_pronunciation(text, pronunciation, seg_id)
+            chunks = chunk_text(tts_text)
+            for j, chunk in enumerate(chunks):
+                wav_name = f"{seg_id}-{j:02d}.wav" if len(chunks) > 1 else f"{seg_id}.wav"
                 wav_path = ch_temp_dir / wav_name
                 chapter_chain.append((next_idx, chunk, direction, str(wav_path), seed))
                 wav_list.append(wav_path)
@@ -1303,6 +1331,7 @@ def main() -> int:
             "endpoint": llm_endpoint,
             "stats": annotation_stats,
         },
+        "pronunciation": lexicon_summary(pronunciation),
         "device": "cuda",
         "elapsed_seconds": round(time.time() - start_time, 1),
     }, indent=2))

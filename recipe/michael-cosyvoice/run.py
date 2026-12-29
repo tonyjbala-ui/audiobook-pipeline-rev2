@@ -58,6 +58,11 @@ from common.annotate_exec import (
     load_llm_settings,
     merge_annotation_stats,
 )
+from common.lexicon import (
+    LexiconError,
+    lexicon_summary,
+    load_pronunciation_component,
+)
 from common.audio import (
     acx_verdict,
     concat_wavs,
@@ -1539,6 +1544,7 @@ def annotation_record(
     contract_configured: bool,
     chapters_to_annotate: list[Any],
     checkpoint_count: int | None = None,
+    pronunciation: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Explicit annotation record for THIS run (#181 req 4).
 
@@ -1566,7 +1572,7 @@ def annotation_record(
         state = "no-annotations-produced"
     else:
         state = "annotated"
-    return {
+    record = {
         "engine": engine,
         "state": state,
         "segments": {
@@ -1578,6 +1584,9 @@ def annotation_record(
             for seg_id, entry in cues.items()
         },
     }
+    if pronunciation is not None:
+        record["pronunciation"] = pronunciation
+    return record
 
 
 def write_annotation_record(
@@ -1588,12 +1597,13 @@ def write_annotation_record(
     contract_configured: bool,
     chapters_to_annotate: list[Any],
     checkpoint_count: int | None = None,
+    pronunciation: dict[str, Any] | None = None,
 ) -> None:
     """Write annotated-script.json unconditionally."""
     path.write_text(json.dumps(
         annotation_record(
             engine, cues, llm_settings, contract_configured,
-            chapters_to_annotate, checkpoint_count,
+            chapters_to_annotate, checkpoint_count, pronunciation,
         ),
         indent=2,
     ))
@@ -1728,6 +1738,20 @@ def main() -> int:
     seed = int(os.environ.get("RECIPE_SEED", str(declared_seed())))
     flags = engine_flags()
     n_parallel = parallel_workers()
+
+    # #352: operator per-book pronunciation lexicon -> annotated script's
+    # pronunciation component (metadata only; clean script/EPUB untouched).
+    try:
+        pronunciation = load_pronunciation_component(INPUT_DIR, script, CAPABILITIES_PATH)
+    except LexiconError as exc:
+        log.error("Pronunciation lexicon rejected: %s", exc)
+        return 1
+    if pronunciation.get("entries"):
+        log.info(
+            "Pronunciation lexicon: %d entries, uptake=%s, applied=%s",
+            len(pronunciation["entries"]), pronunciation["uptake"].get("engine"),
+            pronunciation.get("applied"),
+        )
 
     log.info(
         "Book: %s by %s (%d chapters), style=%s, seed=%d, fp16=%s, trt=%s, workers=%d",
@@ -1869,6 +1893,7 @@ def main() -> int:
         annotated_path, contract.engine, annotation_cues,
         llm_settings, contract.configured, chapters_to_annotate,
         len(existing_checkpoints),
+        pronunciation=pronunciation,
     )
     log.info("Annotation record (%d segments) -> %s", len(annotation_cues), annotated_path)
 
@@ -1922,7 +1947,9 @@ def main() -> int:
             # second text copy. No cues -> the clean text as written.
             entry = annotation_cues.get(seg_id) or {}
             cues = entry.get("cues") or {}
-            tts_text = compose_tts_text(text, cues)
+            tts_text = compose_tts_text(
+                text, cues, pronunciation=pronunciation, segment_id=seg_id,
+            )
 
             # Per-segment instruct: style base plus the cue direction,
             # wrapped per the engine's declared instruct format.
@@ -2224,6 +2251,7 @@ def main() -> int:
             "engine_contract": contract.engine if contract.configured else None,
             "stats": annotation_stats,
         },
+        "pronunciation": lexicon_summary(pronunciation),
         "device": device,
         "elapsed_seconds": round(time.time() - start_time, 1),
     }

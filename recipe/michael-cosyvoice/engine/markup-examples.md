@@ -40,11 +40,17 @@ The paper (§2.5) describes a word-emphasis marker wrapping a word in the
 input text. Not exercised in the MVP path; validate against the
 frontend tokenizer before the annotation layer emits it.
 
-## Pronunciation inpainting (walk phase)
+## Pronunciation inpainting (performance layer, #352)
 
 Chinese Pinyin (tone numbers) and English CMU phonemes are supported
 in-text for exact pronunciation control — the carrier for the pipeline's
-pronunciation-performance layer.
+pronunciation-performance layer. CosyVoice3Tokenizer registers bracketed
+phoneme tokens (`[AA]`..`[ZH]`, `[a]`..`[ǜ]`); the upstream hotfix example
+uses `[j][ǐ]` inline. Operator `lexicon.pls` / `lexicon.json` phoneme
+entries are rendered in this form in the performance layer only (e.g.
+CMU `SH IY1` -> `[SH][IY1]`); the clean narrator script and EPUB are never
+edited. Alias respelling is not used because this engine has a phoneme
+path.
 
 ## What is NOT markup
 

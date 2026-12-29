@@ -215,6 +215,52 @@ image:
 | `annotation_prompt` | string | Yes | Path to LLM annotation prompt template |
 | `chunk_size` | string | Yes | Chunking strategy: `paragraph` or `sentence_count` |
 
+### Pronunciation lexicon uptake (#352)
+
+Each recipe's `engine/capabilities.yaml` declares a `pronunciation` block so
+uptake is explicit, never implied by text edits:
+
+```yaml
+pronunciation:
+  phoneme:
+    supported: true
+    renderer: "angle_inline"          # "bracket_tokens" (CosyVoice) or "angle_inline" (IndexTTS)
+    template: "<{word}|{reading}>"    # angle_inline only
+    alphabets: ["cmu", "pinyin", "kana"]
+  alias_respelling:
+    supported: false
+    reason: "phoneme path exists; alias-only entries are rejected loudly"
+```
+
+- **Per-book input:** operator-authored `lexicon.pls` (W3C PLS 1.0) and/or
+  `lexicon.json` (JSON glossary mapping or list of entries) supplied as
+  optional top-level files in the book package; both are optional artifacts in
+  the package contract. No per-recipe or global lexicon layer is defined.
+- **Performance-layer only (principle 3):** entries are validated against the
+  clean narrator script, compiled into the annotated script's `pronunciation`
+  component (metadata keyed by segment ID and clean-script word span with a
+  declared `uptake` record), and rendered only when the recipe composes TTS
+  input. The clean script, book EPUB, and narrator script are never edited;
+  cues never reach the EPUB.
+- **Uptake:** if `phoneme.supported` is true, entries must supply a phoneme
+  reading in a declared alphabet and it is rendered by the declared renderer
+  (`bracket_tokens` wraps each phoneme token for CosyVoice; `angle_inline`
+  renders `<word|reading>` for IndexTTS). Alias respelling is applied only
+  when the engine declares no phoneme path and `alias_respelling.supported`
+  is true — currently `openai-tts`, whose plain-text `/v1/audio/speech` request
+  has no phoneme or instruct channel. That decision is explicit in its
+  capabilities, never silent text editing.
+- **Validation fails loud:** malformed files, conflicting entries (same
+  grapheme with different readings), entries with invalid word surfaces,
+  entries matching nothing in the clean script, unsupported phoneme alphabets,
+  and entries the recipe engine cannot honor all fail the recipe before
+  synthesis; nothing is silently dropped or shipped. The successful run records
+  a compact `pronunciation` summary (entry/occurrence counts and uptake) in
+  `qc-report.json` and the full component in `annotated-script.json`.
+- **Real-engine quality:** phoneme rendering is verified by unit/integration
+  tests on the bridge; audible pronunciation quality still requires an ear
+  verdict on a GPU/sandbox run.
+
 ### styles
 
 | Field | Type | Required | Description |

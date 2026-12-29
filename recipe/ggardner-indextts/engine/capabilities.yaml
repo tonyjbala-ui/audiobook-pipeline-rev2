@@ -59,6 +59,29 @@ inline_markup: none
 # of the annotation vocabulary below.
 pronunciation_inpainting: "<word|reading> inline (Pinyin / CMU phonemes / Japanese Kana) — carrier for the pronunciation-performance layer"
 
+# ---------------------------------------------------------------------------
+# Pronunciation uptake (#352): HOW a per-book operator lexicon is honored in
+# the performance layer (annotated-script pronunciation component, never
+# script.json or the EPUB). This engine has a phoneme path, so phonemes are
+# rendered as <word|reading>; alias respelling is NOT applied (execution
+# mode is phoneme-only).
+# ---------------------------------------------------------------------------
+pronunciation:
+  phoneme:
+    supported: true
+    renderer: "angle_inline"
+    template: "<{word}|{reading}>"
+    alphabets: ["cmu", "pinyin", "kana"]
+    evidence: >
+      IndexTTS-2.5 HF model card ("Pronunciation control: Pinyin, CMU
+      phonemes, or Kana in <word|reading> form"); indextts/infer_v2_5.py
+      @ d9e41aac PRONUNCIATION_ANNOTATION_PATTERN = <word|reading>.
+  alias_respelling:
+    supported: false
+    reason: >
+      Engine has a phoneme path; alias-only entries are rejected loudly
+      rather than silently rewritten into text.
+
 # Speed semantics are INVERTED vs CosyVoice: duration_factor > 1.0
 # SLOWS DOWN, < 1.0 speeds up; valid range 0.5-2.0.
 speed:
