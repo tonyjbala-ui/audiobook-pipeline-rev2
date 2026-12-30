@@ -34,8 +34,9 @@ and the worker configures the recipe container with `TTS_API_*` env vars
 (`TTS_API_BASE_URL`, `TTS_API_KEY`, `TTS_API_MODEL`, `TTS_API_VOICE`,
 `TTS_API_RESPONSE_FORMAT` default `wav`, `TTS_API_TIMEOUT_SECONDS` default
 `120`, optional `TTS_API_CHUNK_SIZE` when the endpoint declares a
-`chunk_size` override). A GPU-less node keeps the `convert` queue while the
-coordinator has a live endpoint model.
+`chunk_size` override, and `TTS_API_RETAIN_CHUNK_WAVS` when the convert job
+sets `metadata.retain_chunk_wavs`, #374). A GPU-less node keeps the
+`convert` queue while the coordinator has a live endpoint model.
 
 ### Resilience, chunk sizing, and resumability (#362, #363)
 
@@ -72,7 +73,7 @@ coordinator has a live endpoint model.
   HTTP-date) is honored exactly; non-transient 4xx is not retried. Exhaustion
   fails loudly with status, attempts, max retries, last Retry-After/backoff,
   and body detail.
-- **Per-chunk checkpoints (#362, #373):** each completed packed chunk is
+- **Per-chunk checkpoints (#362, #373, #374):** each completed packed chunk is
   written atomically to `CHECKPOINT_DIR/chapter-NNN-chunk-IIII-<hash>.wav`; a
   packed chunk is one checkpoint unit. The identity hash (v2) covers the
   rendered packed chunk text, constituent segment IDs, style, direction, and
@@ -87,8 +88,30 @@ coordinator has a live endpoint model.
   checkpoints use the unchanged format/name and still load. The flat
   `chapter-*.wav` names ride the existing worker checkpoint persistence/
   restore. When a chapter masters, chunks roll up into mastered
-  `chapter-NNN.wav` and are removed; existing chapter checkpoints still load
-  and orphan chunk files are cleaned.
+  `chapter-NNN.wav` and are removed by default; existing chapter checkpoints
+  still load and orphan chunk files are cleaned.
+- **Optional raw chunk retention (#374):** `recipe.yaml tts.retain_chunk_wavs`
+  defaults to `false`; a convert job can set `metadata.retain_chunk_wavs`
+  (boolean, forwarded by the TTS worker as `TTS_API_RETAIN_CHUNK_WAVS=1/0`;
+  env override > recipe declaration > off). When on, rollup retains the raw
+  chunk WAVs instead of deleting them under the job output tree at
+  `retained-chunks/chapter-NNN-chunk-IIII-<hash>.wav` (existing checkpoint
+  name: chapter number, zero-based packed chunk index, cache hash).
+  `retained-chunks/manifest.json` records chapter association, chunk order,
+  file bytes, join parameters (`crossfade_join`, `overlap_ms`, sample rate,
+  pack rate), and mastering targets/room-tone settings. When on,
+  `qc-report.json` includes `retained_chunks` with `count`, `bytes`,
+  `location`, and `manifest`; when off the report and behavior are unchanged.
+  Retained chunks are never silently auto-deleted. Prune explicitly with
+  `prune_retained_chunks(output_dir)` or
+  `run.py --prune-retained-chunks <job_output_dir>`; prune removes only
+  retained chunk files matching the documented naming plus the manifest and
+  leaves all other artifacts untouched. Retained chunks plus the manifest are
+  sufficient for an operator to re-master each chapter with zero TTS calls by
+  rejoining ordered chunks with `overlap_ms` and re-running mastering with the
+  manifest's targets (not a one-command full re-package; credits are not
+  retained). Scope is openai-tts chunk retention only; the general
+  artifact-retention policy remains #123.
 
 ## Storage
 
@@ -176,6 +199,7 @@ tts:
   bitrate: "192k"
   chunk_size: 300           # Characters per TTS call
   overlap_ms: 200           # Crossfade between chunks
+  retain_chunk_wavs: false  # Keep raw chunk WAVs after rollup (openai-tts, #374)
 
 # Optional narrator display name where tts.voices does not map the voice.
 # packaging:
@@ -328,6 +352,7 @@ pronunciation:
 | `retry.max_retries` | int | No | Retries after the first attempt on HTTP 429/5xx (openai-tts default 4) |
 | `retry.base_delay_seconds` | float | No | Exponential backoff base (openai-tts default 1.0) |
 | `retry.max_delay_seconds` | float | No | Exponential backoff cap (openai-tts default 30.0; explicit Retry-After is honored as-is) |
+| `retain_chunk_wavs` | bool | No | Retain raw per-chunk WAVs under `retained-chunks/` after rollup instead of deleting them (openai-tts default `false`; env `TTS_API_RETAIN_CHUNK_WAVS` and job `metadata.retain_chunk_wavs` override; #374) |
 
 ### mastering
 

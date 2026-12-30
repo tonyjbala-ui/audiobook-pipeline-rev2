@@ -311,6 +311,7 @@ DECLARATIONS["recipe/openai-tts/recipe.yaml"] = {
     "tts.hard_max_chars": "recipe/openai-tts/run.py",
     "tts.overlap_ms": "recipe/openai-tts/run.py",
     "tts.bitrate": "recipe/openai-tts/run.py",
+    "tts.retain_chunk_wavs": "recipe/openai-tts/run.py",
     "tts.retry.max_retries": "recipe/openai-tts/tts_api.py",
     "tts.retry.base_delay_seconds": "recipe/openai-tts/tts_api.py",
     "tts.retry.max_delay_seconds": "recipe/openai-tts/tts_api.py",

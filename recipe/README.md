@@ -93,7 +93,8 @@ Contract between the TTS worker and the recipe container:
   node runs an annotation LLM, and the `TTS_API_*` variables (`TTS_API_BASE_URL`,
   `TTS_API_KEY`, `TTS_API_MODEL`, `TTS_API_VOICE`, `TTS_API_RESPONSE_FORMAT`,
   `TTS_API_TIMEOUT_SECONDS`, optional `TTS_API_CHUNK_SIZE` endpoint override,
-  and retry overrides `TTS_API_MAX_RETRIES` / `TTS_API_RETRY_BASE_SECONDS` /
+  optional `TTS_API_RETAIN_CHUNK_WAVS` from convert `metadata.retain_chunk_wavs`
+  (#374), and retry overrides `TTS_API_MAX_RETRIES` / `TTS_API_RETRY_BASE_SECONDS` /
   `TTS_API_RETRY_MAX_SECONDS`) for the `openai-tts` API engine — these come
   from the coordinator's claim-time endpoint handoff, not node config.
 
@@ -113,7 +114,10 @@ Inside the container, `run.py` runs four stages in order:
 
 Output layout under `/output` (the pipeline's standard audiobook package):
 `m4b/audiobook.m4b`, `mp3/chapter-NNN.mp3` with `opening-credits.mp3`,
-`closing-credits.mp3`, `retail-sample.mp3`, `metadata.json`, `qc-report.json`.
+`closing-credits.mp3`, `retail-sample.mp3`, `metadata.json`, `qc-report.json`,
+and (only when the openai-tts recipe's raw chunk retention is enabled, #374)
+`retained-chunks/` with `manifest.json` and raw `chapter-NNN-chunk-IIII-<hash>.wav`
+files.
 
 That is the whole plug: the pipeline hands the recipe a voice-agnostic book
 package and a performance style; the recipe hands back narration that passes

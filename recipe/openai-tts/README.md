@@ -33,6 +33,7 @@ claim handoff; no node-level endpoint config exists.
 | `TTS_API_MAX_RETRIES` | `4` | Retries after the first attempt on HTTP 429/5xx (`recipe.yaml tts.retry.max_retries` default) |
 | `TTS_API_RETRY_BASE_SECONDS` | `1.0` | Base delay for capped exponential backoff |
 | `TTS_API_RETRY_MAX_SECONDS` | `30.0` | Cap for computed exponential backoff (explicit `Retry-After` is honored as-is) |
+| `TTS_API_RETAIN_CHUNK_WAVS` | `false` | Keep raw per-chunk WAVs after rollup (#374). Precedence: this env override > `recipe.yaml tts.retain_chunk_wavs` > `false`. The worker sets it to `1`/`0` from convert job `metadata.retain_chunk_wavs`. |
 
 ## Job shape
 
@@ -110,8 +111,38 @@ Everything else stays GPU-or-fail.
   unchanged format/name and still load. The flat `chapter-*.wav` naming is
   persisted/restored by the existing worker checkpoint mechanism. Once a
   chapter masters, the chunk files roll up into the existing mastered
-  `chapter-NNN.wav` checkpoint and are removed; loading an existing chapter
-  checkpoint ignores chunk files and cleans orphans.
+  `chapter-NNN.wav` checkpoint and are removed by default; loading an existing
+  chapter checkpoint ignores chunk files and cleans orphans.
+- Raw chunk retention (#374): off by default. Enable per convert job with
+  `metadata.retain_chunk_wavs: true` (the worker forwards it as
+  `TTS_API_RETAIN_CHUNK_WAVS=1`; `false` forwards `0`), or change the declared
+  `recipe.yaml tts.retain_chunk_wavs: false` default in a rebuilt recipe image.
+  When on, rollup copies each raw packed chunk WAV to the job's output artifact
+  tree at `/output/retained-chunks/chapter-NNN-chunk-IIII-<hash>.wav` (host/S3:
+  `audio/{job_id}/retained-chunks/`), keeping the existing chunk checkpoint
+  name, chapter number `NNN`, zero-based packed chunk index `IIII`, and cache
+  hash. `retained-chunks/manifest.json` records chapter association, chunk
+  order, per-file bytes, join parameters (`overlap_ms`, sample rate, pack
+  rate), and mastering targets/room-tone settings. `qc-report.json` gains a
+  `retained_chunks` block with `count`, `bytes`, `location`, and `manifest`
+  only when retention is on; with it off the report and disk behavior are
+  unchanged. Retained chunks are never auto-deleted. Prune them explicitly
+  with `prune_retained_chunks(output_dir)` or the recipe CLI:
+  `python3 recipe/openai-tts/run.py --prune-retained-chunks <job_output_dir>`
+  (or in the container, `docker run --rm -v <job_output_dir>:/out
+  audiobook-recipe-openai-tts:local --prune-retained-chunks /out`). Prune
+  removes only files matching the retained-chunk naming plus the manifest,
+  and leaves every other artifact untouched.
+  The retained chunks + manifest are sufficient for an operator to re-master
+  each chapter with zero TTS calls: load `manifest.json`, call
+  `common.audio.crossfade_join` on each chapter's ordered `chunks[].file` with
+  `join.overlap_ms`, then `common.audio.master_wav` with
+  `mastering.target_lufs`, `join.pack_sample_rate`, and
+  `room_tone_af(mastering.room_tone_head_ms, mastering.room_tone_tail_ms)`.
+  This delivers the sufficiency path, not a one-command full re-package; the
+  opening/closing credits are synthesized separately and are not chunk
+  checkpoints. This is openai-tts chunk retention only; the general
+  artifact-retention policy remains #123.
 - Pronunciation lexicon uptake (#352) is declared explicitly in
   `engine/capabilities.yaml`: this plain-text-only endpoint has no phoneme or
   instruct channel, so operator alias respellings are applied in the
@@ -149,6 +180,37 @@ Everything else stays GPU-or-fail.
   change the chapter chain's priming reference.
 - Mastering stays the pipeline-standard shared chain — no per-recipe mastering
   hook; leveling/seam QA is pre-join chunk processing + QC.
+
+### Re-mastering from retained chunks (zero TTS calls)
+
+After a run with retention on, rejoin and re-master each chapter from the
+retained raw chunks without calling TTS:
+
+```python
+import json, pathlib, sys
+sys.path.insert(0, "recipe")  # repo checkout, or container /opt/recipe
+from common.audio import crossfade_join, master_wav, room_tone_af
+
+out = pathlib.Path("/var/lib/audiobook/audio/<job_id>")
+manifest = json.loads((out / "retained-chunks" / "manifest.json").read_text())
+join, mastering = manifest["join"], manifest["mastering"]
+dest = out / "remaster"
+for chapter in manifest["chapters"]:
+    chunks = [out / chunk["file"] for chunk in chapter["chunks"]]
+    joined = dest / f"chapter-{chapter['chapter']:03d}-joined.wav"
+    crossfade_join(chunks, joined, join["overlap_ms"])
+    master_wav(
+        joined,
+        dest / f"chapter-{chapter['chapter']:03d}.wav",
+        mastering["target_lufs"],
+        join["pack_sample_rate"],
+        room_tone_af(mastering["room_tone_head_ms"], mastering["room_tone_tail_ms"]),
+    )
+```
+
+The existing `metadata.json`, credits, and packaging inputs remain in the job
+output tree for repackaging. Retained chunks are narrated chapter chunks;
+opening/closing credits are not chunk checkpoints.
 
 ## Build and test
 

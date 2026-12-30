@@ -133,6 +133,38 @@ def test_api_engine_forwards_endpoint_chunk_size_override(tmp_path, monkeypatch)
     assert runner.calls[0]["env"]["TTS_API_CHUNK_SIZE"] == "500"
 
 
+def test_api_engine_forwards_job_retain_chunk_wavs_flag(tmp_path, monkeypatch):
+    base_true = tmp_path / "true"
+    base_true.mkdir()
+    runner = StubRunner(code=0)
+    worker, package = _worker(base_true, monkeypatch, runner)
+    job = _job({})
+    job["package_url"] = "file://" + package + "/"
+    job["metadata"] = {"retain_chunk_wavs": True}
+
+    worker.process_job(job)
+    assert runner.calls[0]["env"]["TTS_API_RETAIN_CHUNK_WAVS"] == "1"
+
+    base_false = tmp_path / "false"
+    base_false.mkdir()
+    runner = StubRunner(code=0)
+    worker, package = _worker(base_false, monkeypatch, runner)
+    job = _job({})
+    job["package_url"] = "file://" + package + "/"
+    job["metadata"] = {"retain_chunk_wavs": False}
+    worker.process_job(job)
+    assert runner.calls[0]["env"]["TTS_API_RETAIN_CHUNK_WAVS"] == "0"
+
+    base_absent = tmp_path / "absent"
+    base_absent.mkdir()
+    runner = StubRunner(code=0)
+    worker, package = _worker(base_absent, monkeypatch, runner)
+    job = _job({})
+    job["package_url"] = "file://" + package + "/"
+    worker.process_job(job)
+    assert "TTS_API_RETAIN_CHUNK_WAVS" not in runner.calls[0]["env"]
+
+
 def test_normal_job_keeps_gpu_required_and_does_not_receive_tts_env(tmp_path, monkeypatch):
     monkeypatch.setenv("GPU_DEVICE", "0")
     runner = StubRunner(code=0)

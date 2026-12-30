@@ -47,6 +47,7 @@ tts:
   hard_max_chars: 4096   # absolute endpoint limit; merge never exceeds this
   overlap_ms: 200        # seam blend between chunks (same as the GPU recipes)
   bitrate: "192k"
+  retain_chunk_wavs: false  # #374: keep raw per-chunk WAVs after rollup (default off)
   retry:                 # #363: bounded retry/backoff in tts_api.py
     max_retries: 4       # retries after the first attempt (5 attempts total)
     base_delay_seconds: 1.0

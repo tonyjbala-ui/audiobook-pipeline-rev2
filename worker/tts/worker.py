@@ -720,6 +720,15 @@ class TTSWorker:
                 "COVER_ART": "/input/cover.jpg",
                 "CHECKPOINT_DIR": "/checkpoint",
             }
+            metadata = job.get("metadata") if isinstance(job.get("metadata"), dict) else {}
+            if "retain_chunk_wavs" in metadata:
+                retain = metadata["retain_chunk_wavs"]
+                if not isinstance(retain, bool):
+                    raise NonRetryableError(
+                        "metadata.retain_chunk_wavs must be a boolean",
+                        error_code="invalid_request",
+                    )
+                env["TTS_API_RETAIN_CHUNK_WAVS"] = "1" if retain else "0"
             env.update(llm_env(llm_settings_from_job(job, self.settings)))
             if isinstance(endpoint, dict):
                 env.update(

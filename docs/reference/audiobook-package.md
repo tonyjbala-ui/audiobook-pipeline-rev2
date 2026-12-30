@@ -27,8 +27,18 @@ s3://audiobook-pipeline/audio/{job_id}/
 │   ├── closing-credits.mp3    ← Closing credits ("The End")
 │   └── retail-sample.mp3      ← Retail sample (1–5 minutes)
 ├── metadata.json              ← Package metadata
-└── qc-report.json             ← Quality control report
+├── qc-report.json             ← Quality control report
+└── retained-chunks/           ← Optional (#374): raw openai-tts chunk WAVs + manifest.json
+    ├── manifest.json          ← Chunk order, chapter association, join/mastering params
+    └── chapter-NNN-chunk-IIII-<hash>.wav
 ```
+
+`retained-chunks/` appears only when the `openai-tts` convert job enables raw
+chunk retention (`metadata.retain_chunk_wavs: true` / `TTS_API_RETAIN_CHUNK_WAVS`
+/ `recipe.yaml tts.retain_chunk_wavs: true`). It is never auto-deleted; prune
+it explicitly via `run.py --prune-retained-chunks <output_dir>` or
+`prune_retained_chunks(output_dir)`. General artifact retention is tracked in
+#123.
 
 ## M4B Container Specification
 
@@ -376,6 +386,21 @@ The `qc-report.json` file contains the detailed quality control results.
   },
   "errors": [],
   "warnings": []
+}
+```
+
+When raw chunk retention is on (#374), `qc-report.json` also includes a
+`retained_chunks` block with the retained chunk `count`, total `bytes`,
+`location` (`retained-chunks`), and `manifest` path; with retention off the
+block is absent and the report is unchanged:
+
+```json
+"retained_chunks": {
+  "enabled": true,
+  "location": "retained-chunks",
+  "manifest": "retained-chunks/manifest.json",
+  "count": 142,
+  "bytes": 105381888
 }
 ```
 

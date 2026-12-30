@@ -104,6 +104,7 @@ The job status moves to `prep_complete` and `package_url` is stored.
 | `metadata` | object | No | Optional. See below. |
 | `metadata.performance_style` | string | No | Performance style (default `neutral`) |
 | `metadata.voice_recipe` | object | Yes (convert) | Recipe selection from the coordinator manifest, e.g. `{"name": "openai-tts", "voice": "alloy"}`; resolved by the coordinator and handed to the worker at claim time (#303). |
+| `metadata.retain_chunk_wavs` | boolean | No | For `openai-tts`: retain raw per-chunk WAVs under `retained-chunks/` in the job output after rollup instead of deleting them (default `false`; forwarded as `TTS_API_RETAIN_CHUNK_WAVS`; #374) |
 | `debug` | boolean | No | Per-job debug mode (default `false`); uploads structured logs and intermediate working files/checkpoints under `audio/{job_id}/debug/` on success and failure (#315) |
 | `llm_endpoint` | string | No | Optional coordinator LLM endpoint id override (also `metadata.llm_endpoint`); defaults to the active/default endpoint. Submission fails fast when no usable LLM endpoint is configured (#327) |
 

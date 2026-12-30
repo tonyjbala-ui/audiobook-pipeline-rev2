@@ -23,7 +23,9 @@ Stages:
      (24000) with ffmpeg before the pipeline's standard mastering.
   3. Mastering (ffmpeg loudnorm to -18 LUFS + room tone). On chapter
      completion the per-chunk checkpoints roll up into the mastered
-     chapter-NNN.wav checkpoint and are cleaned up.
+     chapter-NNN.wav checkpoint and are cleaned up, unless
+     tts.retain_chunk_wavs / TTS_API_RETAIN_CHUNK_WAVS is enabled (#374), in
+     which case the raw chunk WAVs are retained under /output/retained-chunks/.
   4. Packaging (M4B with stik=2 + nero chapters, per-chapter MP3s, credits,
      retail sample).
 """
@@ -124,6 +126,9 @@ DEFAULT_MIN_CHUNK_CHARS = 35
 DEFAULT_HARD_MAX_CHARS = 4096
 RETAIL_SAMPLE_SECONDS = 60
 _CHAPTER_CHECKPOINT_RE = re.compile(r"^chapter-(\d+)\.wav$")
+RETAINED_CHUNKS_DIRNAME = "retained-chunks"
+RETAINED_MANIFEST_FILENAME = "manifest.json"
+_RETAINED_CHUNK_RE = re.compile(r"^chapter-(\d{3})-chunk-(\d{4})-[0-9a-f]{16}\.wav$")
 # #373: packed chunks have their own checkpoint identity (constituent segment
 # IDs + style + direction + rendered endpoint text). Bumping from v1 makes
 # pre-packing checkpoints for multi-segment chapters invalid rather than
@@ -182,6 +187,38 @@ def configured_min_chunk_chars(recipe_tts: dict | None = None) -> int:
 def configured_hard_max_chars(recipe_tts: dict | None = None) -> int:
     tts = recipe_tts if isinstance(recipe_tts, dict) else T
     return _positive_int(tts.get("hard_max_chars"), DEFAULT_HARD_MAX_CHARS)
+
+
+def _parse_bool(value: Any) -> bool | None:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return None
+    text = str(value).strip().lower()
+    if text in ("1", "true", "yes", "on"):
+        return True
+    if text in ("0", "false", "no", "off"):
+        return False
+    return None
+
+
+def declared_retain_chunk_wavs(recipe_tts: dict | None = None) -> bool:
+    tts = recipe_tts if isinstance(recipe_tts, dict) else T
+    parsed = _parse_bool(tts.get("retain_chunk_wavs"))
+    return bool(parsed) if parsed is not None else False
+
+
+def configured_retain_chunk_wavs(
+    environ: dict | None = None, recipe_tts: dict | None = None
+) -> bool:
+    """Retention precedence: env override > recipe.yaml > default off (#374)."""
+    env = environ if environ is not None else os.environ
+    raw = env.get("TTS_API_RETAIN_CHUNK_WAVS")
+    if raw is not None and str(raw).strip() != "":
+        parsed = _parse_bool(raw)
+        if parsed is not None:
+            return parsed
+    return declared_retain_chunk_wavs(recipe_tts)
 
 
 MAX_CHARS_PER_TTS = declared_chunk_size()
@@ -323,12 +360,30 @@ def chunk_checkpoint_is_complete(path: pathlib.Path) -> bool:
         return False
 
 
+def retained_chunks_dir(output_dir: pathlib.Path) -> pathlib.Path:
+    return pathlib.Path(output_dir) / RETAINED_CHUNKS_DIRNAME
+
+
 def cleanup_chapter_chunk_checkpoints(
-    checkpoint_dir: pathlib.Path, chapter_num: int
+    checkpoint_dir: pathlib.Path,
+    chapter_num: int,
+    retain_to: pathlib.Path | None = None,
 ) -> int:
+    """Remove a chapter's per-chunk checkpoints, or retain them first (#374).
+
+    With retain_to set, each raw chunk WAV is copied to the deterministic
+    retained location before the checkpoint copy is removed. The retained
+    copy is never auto-deleted; the operator prunes it explicitly.
+    """
+    paths = sorted(pathlib.Path(checkpoint_dir).glob(f"chapter-{chapter_num:03d}-chunk-*.wav"))
+    if retain_to is not None:
+        retain_to = pathlib.Path(retain_to)
+        retain_to.mkdir(parents=True, exist_ok=True)
     removed = 0
-    for path in pathlib.Path(checkpoint_dir).glob(f"chapter-{chapter_num:03d}-chunk-*.wav"):
+    for path in paths:
         try:
+            if retain_to is not None:
+                shutil.copy2(path, retain_to / path.name)
             path.unlink()
             removed += 1
         except FileNotFoundError:
@@ -672,6 +727,7 @@ def rollup_chapter_checkpoint(
     checkpoint_dir: pathlib.Path,
     chapter_num: int,
     mastered_wav: pathlib.Path,
+    retain_dir: pathlib.Path | None = None,
 ) -> pathlib.Path:
     """Atomically install the mastered chapter checkpoint, then clean its chunks."""
     cp_path = pathlib.Path(checkpoint_dir) / f"chapter-{chapter_num:03d}.wav"
@@ -681,13 +737,136 @@ def rollup_chapter_checkpoint(
         os.replace(tmp_path, cp_path)
     finally:
         tmp_path.unlink(missing_ok=True)
-    removed = cleanup_chapter_chunk_checkpoints(checkpoint_dir, chapter_num)
+    removed = cleanup_chapter_chunk_checkpoints(
+        checkpoint_dir, chapter_num, retain_to=retain_dir
+    )
     if removed:
-        log.info(
-            "Chapter %d: rolled up and removed %d per-chunk checkpoint(s)",
-            chapter_num, removed,
-        )
+        if retain_dir is not None:
+            log.info(
+                "Chapter %d: rolled up and retained %d per-chunk checkpoint(s) in %s",
+                chapter_num, removed, retain_dir,
+            )
+        else:
+            log.info(
+                "Chapter %d: rolled up and removed %d per-chunk checkpoint(s)",
+                chapter_num, removed,
+            )
     return cp_path
+
+
+def write_retained_chunks_manifest(
+    output_dir: pathlib.Path,
+    chapter_info: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Write retained-chunks/manifest.json and return the QC disk-usage summary.
+
+    The manifest records chapter association, chunk order, per-file bytes, and
+    the join/mastering parameters so an operator can re-master retained chunk
+    WAVs with zero TTS calls (#374).
+    """
+    retained_dir = retained_chunks_dir(output_dir)
+    retained_dir.mkdir(parents=True, exist_ok=True)
+    by_chapter: dict[int, list[tuple[int, str, int]]] = {}
+    for path in sorted(retained_dir.iterdir()):
+        if not path.is_file():
+            continue
+        match = _RETAINED_CHUNK_RE.fullmatch(path.name)
+        if not match:
+            continue
+        chapter_num = int(match.group(1))
+        chunk_index = int(match.group(2))
+        by_chapter.setdefault(chapter_num, []).append(
+            (chunk_index, path.name, path.stat().st_size)
+        )
+    total_count = sum(len(chunks) for chunks in by_chapter.values())
+    total_bytes = sum(size for chunks in by_chapter.values() for _, _, size in chunks)
+    chapters: list[dict[str, Any]] = []
+    for ch in chapter_info:
+        ch_num = int(ch["chapter"])
+        chunks = sorted(by_chapter.get(ch_num, []), key=lambda item: (item[0], item[1]))
+        if not chunks:
+            continue
+        chapters.append({
+            "chapter": ch_num,
+            "title": ch.get("title", f"Chapter {ch_num}"),
+            "word_count": ch.get("word_count"),
+            "chunks": [
+                {
+                    "index": chunk_index,
+                    "file": f"{RETAINED_CHUNKS_DIRNAME}/{name}",
+                    "bytes": size,
+                }
+                for chunk_index, name, size in chunks
+            ],
+        })
+    manifest = {
+        "version": 1,
+        "recipe": "openai-tts",
+        "location": RETAINED_CHUNKS_DIRNAME,
+        "naming": "chapter-NNN-chunk-IIII-<hash>.wav",
+        "join": {
+            "method": "crossfade_join",
+            "overlap_ms": declared_overlap_ms(),
+            "sample_rate": TTS_SAMPLE_RATE,
+            "pack_sample_rate": PACK_SAMPLE_RATE,
+        },
+        "mastering": {
+            "target_lufs": declared_target_lufs(),
+            "room_tone_head_ms": declared_room_tone_head_ms(),
+            "room_tone_tail_ms": declared_room_tone_tail_ms(),
+        },
+        "chapters": chapters,
+        "totals": {"count": total_count, "bytes": total_bytes},
+    }
+    (retained_dir / RETAINED_MANIFEST_FILENAME).write_text(
+        json.dumps(manifest, indent=2)
+    )
+    return {
+        "enabled": True,
+        "location": RETAINED_CHUNKS_DIRNAME,
+        "manifest": f"{RETAINED_CHUNKS_DIRNAME}/{RETAINED_MANIFEST_FILENAME}",
+        "count": total_count,
+        "bytes": total_bytes,
+    }
+
+
+def prune_retained_chunks(output_dir: pathlib.Path) -> dict[str, Any]:
+    """Explicitly delete retained chunk WAVs (#374) and nothing else.
+
+    Only files matching the documented retained-chunk naming under
+    OUTPUT_DIR/retained-chunks/ are removed, together with its manifest. Other
+    job artifacts (m4b, mp3, metadata, qc-report) and any unrecognized file
+    are left untouched.
+    """
+    retained_dir = retained_chunks_dir(output_dir)
+    result: dict[str, Any] = {
+        "location": str(retained_dir),
+        "removed": 0,
+        "bytes": 0,
+    }
+    if not retained_dir.is_dir():
+        return result
+    for path in sorted(retained_dir.iterdir()):
+        if not path.is_file() or not _RETAINED_CHUNK_RE.fullmatch(path.name):
+            continue
+        size = path.stat().st_size
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            continue
+        result["removed"] += 1
+        result["bytes"] += size
+    manifest = retained_dir / RETAINED_MANIFEST_FILENAME
+    if manifest.is_file():
+        manifest.unlink()
+        result["manifest_removed"] = True
+    else:
+        result["manifest_removed"] = False
+    try:
+        retained_dir.rmdir()
+    except OSError:
+        pass
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -759,11 +938,14 @@ def main() -> int:
     chunk_size = configured_chunk_size()
     min_chunk_chars = configured_min_chunk_chars()
     hard_max_chars = configured_hard_max_chars()
+    retain_chunk_wavs = configured_retain_chunk_wavs()
+    retain_dir = retained_chunks_dir(OUTPUT_DIR) if retain_chunk_wavs else None
     log.info(
         "TTS config: chunk_size=%d min_chunk_chars=%d hard_max_chars=%d "
-        "max_retries=%d retry_backoff=%.1fs..%.1fs",
+        "max_retries=%d retry_backoff=%.1fs..%.1fs retain_chunk_wavs=%s",
         chunk_size, min_chunk_chars, hard_max_chars,
         settings.max_retries, settings.retry_base_seconds, settings.retry_max_seconds,
+        retain_chunk_wavs,
     )
 
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -852,7 +1034,9 @@ def main() -> int:
         word_count = chapter_word_count(chapter)
         if ch_num in existing_checkpoints:
             cp_wav = existing_checkpoints[ch_num]
-            cleanup_chapter_chunk_checkpoints(CHECKPOINT_DIR, ch_num)
+            cleanup_chapter_chunk_checkpoints(
+                CHECKPOINT_DIR, ch_num, retain_to=retain_dir
+            )
             chapter_info.append({
                 "chapter": ch_num, "title": ch_title, "word_count": word_count,
                 "temp_dir": None, "wav": cp_wav, "mastered": cp_wav,
@@ -966,7 +1150,9 @@ def main() -> int:
         # Stage 3: Mastering
         mastered = mastered_dir / f"chapter-{ch_num:03d}.wav"
         master_wav(ch_wav, mastered, audio_filter=mastering_af, room_tone_af=rt_af)
-        rollup_chapter_checkpoint(CHECKPOINT_DIR, ch_num, mastered)
+        rollup_chapter_checkpoint(
+            CHECKPOINT_DIR, ch_num, mastered, retain_dir=retain_dir
+        )
         ch["mastered"] = mastered
         log.info("Chapter %d mastered and checkpointed", ch_num)
 
@@ -1063,8 +1249,12 @@ def main() -> int:
     log.info("Duration gate: passed=%s band=%s reason=%s",
              duration_gate["passed"], duration_gate["band"], duration_gate["reason"])
 
+    retained_summary = (
+        write_retained_chunks_manifest(OUTPUT_DIR, chapter_info)
+        if retain_chunk_wavs else None
+    )
     chunk_qc_block = build_chunk_qc_report(chunk_qc_chapters, chunk_qc_config)
-    layout["qc_report"].write_text(json.dumps({
+    qc_report = {
         "acx_compliant": acx["acx_compliant"],
         "acx_measurements": acx["measured"],
         "acx_checks": acx["checks"],
@@ -1093,7 +1283,10 @@ def main() -> int:
         "annotation": {"engine_contract": contract.engine if contract.configured else None, "stats": annotation_stats},
         "pronunciation": lexicon_summary(pronunciation),
         "elapsed_seconds": round(time.time() - start_time, 1),
-    }, indent=2))
+    }
+    if retained_summary is not None:
+        qc_report["retained_chunks"] = retained_summary
+    layout["qc_report"].write_text(json.dumps(qc_report, indent=2))
 
     shutil.rmtree(temp_dir, ignore_errors=True)
 
@@ -1114,5 +1307,25 @@ def main() -> int:
     return 0
 
 
+def cli(argv: list[str] | None = None) -> int:
+    """Recipe entry point; `--prune-retained-chunks DIR` is the operator prune."""
+    args = list(sys.argv[1:] if argv is None else argv)
+    if not args:
+        return main()
+    import argparse
+
+    parser = argparse.ArgumentParser(prog="run.py")
+    parser.add_argument(
+        "--prune-retained-chunks",
+        metavar="OUTPUT_DIR",
+        required=True,
+        help="remove retained chunk WAVs under OUTPUT_DIR/retained-chunks",
+    )
+    parsed = parser.parse_args(args)
+    result = prune_retained_chunks(pathlib.Path(parsed.prune_retained_chunks))
+    print(json.dumps(result, sort_keys=True))
+    return 0
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(cli())
