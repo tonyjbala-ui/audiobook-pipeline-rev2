@@ -56,18 +56,16 @@ from the lower bound only; the upper bound and whole-book gate still apply.
 
 ```
 recipe/michael-cosyvoice/
-├── recipe.yaml              ← Recipe manifest (model pin, styles, packaging)
+├── recipe.yaml              ← Recipe manifest (model pin, styles, tts, qc, image)
 ├── run.py                   ← Entry point (annotation → TTS → mastering → packaging)
 ├── requirements.txt         ← Pinned engine dependencies (torch installed in the image)
 ├── voices/
 │   └── Michael.wav          ← Reference voice clip (7.65 s)
 ├── engine/
-│   ├── capabilities.yaml    ← CosyVoice 3 capabilities (instruct, tags, cloning)
+│   ├── capabilities.yaml    ← CosyVoice 3 annotation contract and pronunciation uptake
 │   ├── markup-examples.md   ← Engine markup reference
 │   └── annotation-prompt.j2 ← LLM annotation prompt (punctuation-only, MVP)
 ├── styles/                  ← Performance styles; doubles as the instruct text
-├── mastering-chain.yaml     ← ACX loudness/peak targets
-├── packaging.yaml           ← M4B/MP3 packaging configuration
 └── tests/                   ← Pure-helper unit tests (no torch required)
 ```
 

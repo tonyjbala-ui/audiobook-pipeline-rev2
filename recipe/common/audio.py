@@ -215,9 +215,8 @@ def master_wav(
     """Loudnorm to the declared target, resample to the pack rate, and
     append the declared room tone (adelay/apad filter chain).
 
-    A recipe whose mastering chain is declared in mastering-chain.yaml
-    (e.g. CosyVoice: I=-19.5, linear=true, its own room tone) passes the
-    complete filter it built from that declaration as `audio_filter`.
+    A recipe's shared mastering declaration (common/mastering.py) builds the
+    complete filter and passes it as `audio_filter`.
     """
     if audio_filter is not None:
         af = audio_filter
@@ -296,17 +295,23 @@ def measure_noise_floor(wav_path: pathlib.Path) -> float | None:
     return audible[rank]
 
 
-def acx_verdict(full_wav: pathlib.Path) -> dict:
+def acx_verdict(
+    full_wav: pathlib.Path,
+    max_peak_db: float = -3.0,
+    max_noise_floor_db: float = -60.0,
+) -> dict:
     """Measure the final audiobook against the documented ACX spec:
     -23..-18 LUFS, true peak <= -3 dB, noise floor <= -60 dB. Measured,
-    never asserted. A file with no non-silent windows has no measurable
-    floor (None) and fails the noise-floor check."""
+    never asserted. The peak/floor thresholds default to the ACX spec and
+    are passed from the shared mastering declaration by each recipe. A file
+    with no non-silent windows has no measurable floor (None) and fails the
+    noise-floor check."""
     loud = measure_loudness(full_wav)
     floor = measure_noise_floor(full_wav)
     lufs, peak = loud.get("integrated_lufs"), loud.get("true_peak_db")
     ok_loudness = lufs is not None and -23.0 <= lufs <= -18.0
-    ok_peak = peak is not None and peak <= -3.0
-    ok_floor = floor is not None and floor <= -60.0
+    ok_peak = peak is not None and peak <= max_peak_db
+    ok_floor = floor is not None and floor <= max_noise_floor_db
     return {
         "measured": {"integrated_lufs": lufs, "true_peak_db": peak, "noise_floor_db": floor},
         "checks": {"loudness_-23_-18": ok_loudness, "true_peak_<=_-3": ok_peak, "noise_floor_<=_-60": ok_floor},

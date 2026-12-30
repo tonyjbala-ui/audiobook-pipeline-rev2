@@ -104,7 +104,7 @@ def _install(monkeypatch, tmp_path, chapters, durations):
     )
     monkeypatch.setattr(
         run, "acx_verdict",
-        lambda path: {
+        lambda *args, **kwargs: {
             "acx_compliant": True,
             "measured": {
                 "integrated_lufs": -19.0,

@@ -190,7 +190,7 @@ def _install_fakes(monkeypatch, tmp_path, state, *, empty_chapter: bool = False,
     )
     monkeypatch.setattr(
         run, "acx_verdict",
-        lambda path: {
+        lambda *args, **kwargs: {
             "acx_compliant": True,
             "measured": {"integrated_lufs": -19.0, "true_peak_db": -3.0, "noise_floor_db": -60.0},
             "checks": {},

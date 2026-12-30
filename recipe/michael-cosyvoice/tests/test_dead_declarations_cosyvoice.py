@@ -1,46 +1,45 @@
-"""Dead-declaration guards (#181).
+"""Dead-declaration guards (#181, #375).
 
-The recipe manifest declared a mastering target_rms_db that nothing
-read — the code reads the chain file's loudnorm I instead. The packaging
-manifest declared a retail-sample duration_seconds that nothing read —
-the code uses RETAIL_SAMPLE_SECONDS. These tests pin the contract:
-nothing reads the dead symbols, and the packaging duration matches the
-code.
+Mastering now has one pipeline-standard declaration shared by every recipe;
+per-recipe mastering-chain.yaml and packaging.yaml files are gone, and the
+manifest carries no dead mastering/packaging knobs.
 """
 
-import sys
 import pathlib
+import sys
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent))
+import yaml
+
+RECIPE_ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(RECIPE_ROOT))
+sys.path.insert(0, str(RECIPE_ROOT.parent))
 
 sys.modules.pop("run", None)
 
-import yaml  # noqa: E402
 import run  # noqa: E402
 
-RECIPE_ROOT = pathlib.Path(__file__).resolve().parent.parent
 
-
-def test_manifest_declares_no_dead_target_rms_db():
+def test_manifest_declares_no_per_recipe_mastering_block():
     manifest = yaml.safe_load((RECIPE_ROOT / "recipe.yaml").read_text())
-    assert "target_rms_db" not in manifest.get("mastering", {}), (
-        "recipe.yaml must not declare target_rms_db — nothing reads it; "
-        "the code reads mastering-chain.yaml's loudnorm I"
+    assert "mastering" not in manifest, (
+        "mastering lives once in recipe/common/mastering-chain.yaml; "
+        "recipe.yaml must not duplicate it"
     )
 
 
-def test_run_py_never_reads_target_rms_db():
+def test_run_py_reads_target_loudness_only_from_shared_mastering():
     source = (RECIPE_ROOT / "run.py").read_text()
-    assert "target_rms_db" not in source, (
-        "run.py must not reference target_rms_db — the dead declaration"
-    )
+    assert 'MANIFEST.get("mastering")' not in source
+    assert "MASTERING.target_rms_db" in source
 
 
-def test_packaging_duration_matches_code():
-    packaging = yaml.safe_load((RECIPE_ROOT / "packaging.yaml").read_text())
-    declared = packaging["formats"]["mp3"]["extras"]["retail_sample"]["duration_seconds"]
-    assert declared == run.RETAIL_SAMPLE_SECONDS, (
-        f"packaging.yaml declares retail duration {declared}s but the code "
-        f"uses RETAIL_SAMPLE_SECONDS={run.RETAIL_SAMPLE_SECONDS}"
-    )
+def test_no_per_recipe_mastering_or_packaging_config_files():
+    assert not (RECIPE_ROOT / "mastering-chain.yaml").exists()
+    assert not (RECIPE_ROOT / "packaging.yaml").exists()
+    manifest = yaml.safe_load((RECIPE_ROOT / "recipe.yaml").read_text())
+    assert "packaging" not in manifest
+
+
+def test_retail_sample_duration_lives_in_code_only():
+    # packaging.yaml is deleted; the 60s convention is a code constant.
+    assert run.RETAIL_SAMPLE_SECONDS == 60

@@ -42,6 +42,7 @@ Local file storage under `STORAGE_ROOT`, default `/var/lib/audiobook`. Prep pack
 ### Secrets
 
 - `API_KEY_OPERATOR` in `/etc/audiobook/coordinator.env` (coordinator host)
+- `API_KEY_AGENT` (optional preseeded agent key, separate from the operator key) in `/etc/audiobook/coordinator.env`; preserved across reinstalls
 - `API_KEY` (node key) in `/etc/audiobook/node.env` (node host)
 - `REDIS_PASSWORD` in both env files
 
@@ -165,6 +166,8 @@ sudo cp deploy/examples/node.example.yaml /etc/audiobook/node.yaml
    - `operator_api_key` to `API_KEY_OPERATOR`, so a later uninstall can drain the node
    - `redis.host` to the coordinator's private IP
    - `redis.password` to `REDIS_PASSWORD`
+   - optional `coordinator_ca_file` for a private CA bundle (rendered into
+     `/etc/audiobook/node.env` as `COORDINATOR_CA_FILE`)
    - optional `working_hours` block, seeded into `config/supervisor.yaml`
      (the file the supervisor reads); omitted or `enabled: false` installs
      no working-hours gate (#319)

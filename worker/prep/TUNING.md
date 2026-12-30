@@ -45,6 +45,9 @@ Only the keys you include are overridden; the rest use the host defaults.
 | `running_header_min_pages` | int | 3 | Minimum number of pages a line must appear on (in the same position) to be classified as a running header. Raise to avoid false positives on short books. |
 | `running_header_max_words` | int | 12 | Maximum words in a line to be considered a running header candidate. Raise for longer book titles in headers. |
 | `header_title_similarity` | float | 0.9 | Minimum similarity (0-1) between a header line and the book title for it to be recognized as a running header. Lower to catch headers with extra text (e.g., "BOOK TITLE — Chapter 3"); raise to avoid false matches. |
+| `header_band_tolerance_pt` | float | 12.0 | Vertical-band tolerance (points) for matching a repeated opening line as a running header across pages (#175). |
+| `header_max_chars` | int | 60 | Maximum characters in a repeated opening line to be stripped as a running header. |
+| `header_min_body_chars` | int | 120 | Minimum body characters below the candidate header line; shorter pages keep the line (unknown is not evidence). |
 
 ## Host-level config
 
@@ -60,12 +63,15 @@ normalization:
   running_header_min_pages: 3
   running_header_max_words: 12
   header_title_similarity: 0.9
+  header_band_tolerance_pt: 12.0
+  header_max_chars: 60
+  header_min_body_chars: 120
 ```
 
 After editing, restart the prep worker container for changes to take effect.
 
 Only keys already known to the settings dataclass are applied; unknown keys
-are silently ignored (`worker/prep/normalization_settings.py:84-87`).
+are silently ignored (`worker/prep/normalization_settings.py`).
 
 ## Tuning workflow
 

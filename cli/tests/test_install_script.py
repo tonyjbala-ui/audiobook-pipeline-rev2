@@ -67,7 +67,7 @@ def test_coordinator_advertise_shapes_urls() -> None:
     assert state["api_url"] == "http://10.0.0.5:8000/api/v1"
     assert state["redis_bind"] == "10.0.0.5"
     assert state["redis_advertise"] == "10.0.0.5"
-    assert state["tls"] == {"mode": "off"}
+    assert "tls" not in state
 
 
 def test_node_state_from_flags() -> None:

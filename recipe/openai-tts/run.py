@@ -55,10 +55,10 @@ from common.audio import (
     crossfade_join,
     get_audio_duration,
     master_wav,
-    room_tone_af,
     trim_to_duration,
     wav_to_mp3,
 )
+from common.mastering import load_mastering_config
 from common.pkg import build_m4b_from_wav, chapter_filename, output_layout
 from common.qc import (
     WpmBandError,
@@ -99,11 +99,11 @@ ANNOTATION_PROMPT_PATH = RECIPE_DIR / ENGINE_MANIFEST.get("annotation_prompt", "
 MARKUP_EXAMPLES_PATH = RECIPE_DIR / ENGINE_MANIFEST.get("markup_examples", "engine/markup-examples.md")
 
 T = MANIFEST.get("tts") or {}
-M = MANIFEST.get("mastering") or {}
 P = MANIFEST.get("packaging") or {}
+MASTERING = load_mastering_config("openai-tts")
 
 TTS_SAMPLE_RATE = int(T.get("sample_rate", 24000) or 24000)
-PACK_SAMPLE_RATE = 44100
+PACK_SAMPLE_RATE = MASTERING.resample_rate
 MP3_BITRATE = str(T.get("bitrate", "192k"))
 AAC_BITRATE = "96k"
 DEFAULT_CHUNK_SIZE = 1200
@@ -167,26 +167,15 @@ def declared_overlap_ms() -> int:
 
 
 def declared_target_lufs() -> float:
-    try:
-        return float(M.get("target_rms_db", -18.0))
-    except (TypeError, ValueError):
-        return -18.0
+    return MASTERING.target_rms_db
 
 
 def declared_room_tone_head_ms() -> int:
-    rt = M.get("room_tone_ms") or {}
-    try:
-        return max(0, int(rt.get("head", 0)))
-    except (TypeError, ValueError):
-        return 0
+    return MASTERING.room_tone_head_ms
 
 
 def declared_room_tone_tail_ms() -> int:
-    rt = M.get("room_tone_ms") or {}
-    try:
-        return max(0, int(rt.get("tail", 0)))
-    except (TypeError, ValueError):
-        return 0
+    return MASTERING.room_tone_tail_ms
 
 
 def style_description(style: str) -> str:
@@ -621,7 +610,8 @@ def main() -> int:
     synthesis_seconds = 0.0
     mastered_dir = pathlib.Path(temp_dir) / "mastered"
     mastered_dir.mkdir(parents=True, exist_ok=True)
-    rt_af = room_tone_af(declared_room_tone_head_ms(), declared_room_tone_tail_ms())
+    rt_af = MASTERING.room_tone_af()
+    mastering_af = MASTERING.filter()
 
     # Synthesize, join, master, and roll up one chapter at a time: chapter 1
     # becomes a mastered chapter checkpoint with its per-chunk state removed
@@ -651,7 +641,7 @@ def main() -> int:
 
         # Stage 3: Mastering
         mastered = mastered_dir / f"chapter-{ch_num:03d}.wav"
-        master_wav(ch_wav, mastered, declared_target_lufs(), PACK_SAMPLE_RATE, rt_af)
+        master_wav(ch_wav, mastered, audio_filter=mastering_af, room_tone_af=rt_af)
         rollup_chapter_checkpoint(CHECKPOINT_DIR, ch_num, mastered)
         ch["mastered"] = mastered
         log.info("Chapter %d mastered and checkpointed", ch_num)
@@ -670,8 +660,8 @@ def main() -> int:
             log.warning("%s credits TTS failed (%s), using silence", name, exc)
             make_silence_wav_stub(wav, 2.0)
     synthesis_seconds += time.time() - credits_start
-    master_wav(opening_wav, mastered_opening, declared_target_lufs(), PACK_SAMPLE_RATE, rt_af)
-    master_wav(closing_wav, mastered_closing, declared_target_lufs(), PACK_SAMPLE_RATE, rt_af)
+    master_wav(opening_wav, mastered_opening, audio_filter=mastering_af, room_tone_af=rt_af)
+    master_wav(closing_wav, mastered_closing, audio_filter=mastering_af, room_tone_af=rt_af)
 
     mastered_chapters = [ch["mastered"] for ch in chapter_info]
 
@@ -724,7 +714,11 @@ def main() -> int:
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }, indent=2))
 
-    acx = acx_verdict(full_wav)
+    acx = acx_verdict(
+        full_wav,
+        max_peak_db=MASTERING.max_peak_db,
+        max_noise_floor_db=MASTERING.max_noise_floor_db,
+    )
     log.info("ACX measured: LUFS=%s peak=%s dB floor=%s dB -> compliant=%s",
              acx["measured"]["integrated_lufs"], acx["measured"]["true_peak_db"],
              acx["measured"]["noise_floor_db"], acx["acx_compliant"])

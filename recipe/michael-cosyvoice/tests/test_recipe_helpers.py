@@ -217,20 +217,11 @@ def test_output_layout():
 
 
 
-def test_mastering_chain_reads_yaml():
-    # The mastering-chain.yaml is the single source of truth for the chain.
-    chain = run.mastering_chain()
-    assert chain, "mastering_chain() returned empty"
-    stages = {s.get("filter"): s.get("params") or {} for s in chain.get("chain") or []}
-    assert "loudnorm" in stages
-    assert "aresample" in stages
-
-
-def test_mastering_target_lufs_from_yaml():
+def test_mastering_target_lufs_from_shared_declaration():
     assert run.mastering_target_lufs() == -19.5
 
 
-def test_mastering_loudnorm_params_from_yaml():
+def test_mastering_loudnorm_params_from_shared_declaration():
     params = run.mastering_loudnorm_params()
     assert params.get("I") == -19.5
     assert params.get("TP") == -3
@@ -238,7 +229,7 @@ def test_mastering_loudnorm_params_from_yaml():
     assert params.get("linear") is True
 
 
-def test_mastering_filter_uses_yaml_values():
+def test_mastering_filter_uses_shared_declaration_values():
     af = run.mastering_filter()
     assert "I=-19.5" in af
     assert "TP=-3" in af
@@ -247,6 +238,8 @@ def test_mastering_filter_uses_yaml_values():
     assert "aresample=44100" in af
 
 
-def test_mastering_target_lufs_falls_back_when_missing(monkeypatch):
-    monkeypatch.setattr(run, "mastering_chain", lambda: {})
-    assert run.mastering_target_lufs() == -18.0
+def test_shared_mastering_loader_fails_loud_for_unknown_recipe():
+    import pytest
+
+    with pytest.raises(ValueError, match="no loudness entry"):
+        run.load_mastering_config("does-not-exist")

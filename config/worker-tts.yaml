@@ -1,7 +1,6 @@
 # TTS Worker Configuration
 
 worker:
-  id: "${WORKER_ID}"
   node_id: "${NODE_ID}"
   type: "tts"
 
@@ -26,11 +25,3 @@ storage:
 # POST /api/v1/llm-endpoints; the worker forwards the resolved endpoint from
 # the authenticated job claim as LLM_* env into the recipe container. Do not
 # add an `llm:` block or LLM_* env here.
-
-queues:
-  - "convert"
-
-logging:
-  level: "INFO"
-  format: "json"
-  file: "/var/log/worker-tts.log"

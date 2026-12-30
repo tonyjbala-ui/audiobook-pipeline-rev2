@@ -1,29 +1,26 @@
-# OpenAI-compatible TTS API engine capabilities
-# Used by the (optional) LLM annotation pass to know what the engine can
-# consume. This engine is a remote HTTP endpoint, not a local model: there
-# is no zero-shot cloning and no reference clip — the voice is an optional
-# named voice id supplied by the coordinator claim handoff (TTS_API_VOICE);
-# when unset the endpoint serves its own default voice.
+# OpenAI-compatible TTS API engine capabilities.
+# Machine-read sections: top-level `engine`, `pronunciation`, and
+# `annotation_contract` (consumed by recipe/common/annotation.py and
+# recipe/common/lexicon.py). Other engine notes live here as comments so
+# there is no unread config declaration (#375).
+#
+# This engine is a remote HTTP endpoint, not a local model: output rate
+# 24000 Hz (declared in recipe.yaml tts.sample_rate); no zero-shot cloning
+# and no reference clip — the voice is an optional named voice id supplied
+# by the coordinator claim handoff (TTS_API_VOICE); when unset the endpoint
+# serves its own default voice. No inline narrative tags, no instruct/
+# emotion channel, no cross-chunk prosody; max input characters per request
+# is bounded by the endpoint (recipe chunks at 1200 chars by default,
+# configurable per recipe or endpoint; hard max 4096). No phoneme path:
+# operator pronunciation uptake is alias respelling only.
 
 engine: "openai-tts-api"
-output_rate: 24000
-
-voice:
-  method: "optional named voice id supplied by the coordinator claim handoff (TTS_API_VOICE); endpoint default when unset"
-  transcript_required: false
-  zero_shot_clone: false
-  reference_clip: false
-
-# No inline narrative tags, no instruct/emotion channel, no cross-chunk
-# prosody: the endpoint receives plain text plus a voice id.
-inline_markup: none
 
 # ---------------------------------------------------------------------------
 # Pronunciation uptake (#352): this engine is plain-text-only — no markup or
-# instruct channel exists to carry phonemes. That makes the respelling
-# decision explicit here: alias respellings ARE declared, applied ONLY in
-# the performance layer (TTS request input), never to script.json/EPUB.
-# Phoneme entries cannot be honored and fail loudly.
+# instruct channel exists to carry phonemes. Alias respellings ARE declared,
+# applied ONLY in the performance layer (TTS request input), never to
+# script.json/EPUB. Phoneme entries fail loudly.
 # ---------------------------------------------------------------------------
 pronunciation:
   phoneme:
@@ -39,17 +36,11 @@ pronunciation:
       the performance layer only (composed TTS request text), declared
       explicitly because no phoneme path exists.
 
-limitations:
-  - "No inline tags, no instruct/emotion channel, no inline pause markers — plain text only"
-  - "No cross-chunk prosody: each speech call is independent; chapters are the seam"
-  - "Max input characters per request bounded by the endpoint (this recipe chunks at 1200 chars by default; configurable per recipe or endpoint; hard max 4096)"
-  - "No zero-shot cloning: the voice is the configured named voice id"
-  - "No phoneme path; operator pronunciation uptake is alias respelling only, declared in pronunciation.alias_respelling"
-
 # ---------------------------------------------------------------------------
 # The annotation contract the SYSTEM reads (#112). This engine consumes no
 # markup: an empty inline vocabulary, no instruct channel. An unconfigured
-# contract means clean text with no cues — which is correct for this engine.
+# contract means clean text with no cues — correct for this engine.
+# ---------------------------------------------------------------------------
 annotation_contract:
   inline_tags: []
   punctuation_rules: []

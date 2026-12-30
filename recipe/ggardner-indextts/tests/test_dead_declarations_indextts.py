@@ -1,15 +1,11 @@
-"""Dead-declaration guards (#181).
+"""Dead-declaration guards (#181, #375).
 
-The recipe's mastering-chain.yaml is the declared ACX contract: the ACX
-guard (tests/test_mastering_chain_acx.py) globs recipe/*/mastering-chain.yaml
-and must not lose the ggardner case. run.py itself never reads the chain
-file — it reads recipe.yaml's target_rms_db instead. These tests pin the
-contract: the chain file stays (ACX guard coverage), the manifest does not
-declare a mastering.config pointing at it, and run.py never references it.
+The recipe's dead per-recipe mastering-chain.yaml and packaging.yaml are
+gone; mastering comes from the shared declaration every recipe reads.
 """
 
-import sys
 import pathlib
+import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent))
@@ -22,21 +18,16 @@ import run  # noqa: E402
 RECIPE_ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 
-def test_mastering_chain_file_exists_for_acx_guard():
-    assert (RECIPE_ROOT / "mastering-chain.yaml").exists(), (
-        "mastering-chain.yaml must stay — the ACX guard globs chain files "
-        "and must not lose the ggardner case"
-    )
-
-
-def test_manifest_declares_no_mastering_chain_config():
+def test_no_per_recipe_mastering_or_packaging_config_files():
+    assert not (RECIPE_ROOT / "mastering-chain.yaml").exists()
+    assert not (RECIPE_ROOT / "packaging.yaml").exists()
     manifest = yaml.safe_load((RECIPE_ROOT / "recipe.yaml").read_text())
-    assert "config" not in manifest.get("mastering", {}), (
-        "recipe.yaml must not declare mastering.config — run.py never reads it"
-    )
+    assert "mastering" not in manifest
+    assert set(manifest.get("packaging", {})) == {"metadata"}
 
 
-def test_run_py_never_reads_mastering_chain():
-    source = (RECIPE_ROOT / "run.py").read_text()
-    assert "mastering-chain" not in source
-    assert "mastering_chain" not in source
+def test_run_reads_shared_mastering_declaration():
+    assert run.MASTERING.recipe == "ggardner-indextts"
+    assert run.declared_target_lufs() == -18.0
+    assert "I=-18.0" in run.MASTERING.filter()
+    assert "linear=true" not in run.MASTERING.filter()

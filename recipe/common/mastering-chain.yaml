@@ -1,0 +1,35 @@
+# Pipeline-standard mastering chain: the ONE declaration every recipe reads.
+# Loaded by recipe/common/mastering.py (recipe images ship recipe/common).
+#
+# Per-recipe loudness/linear entries preserve the shipped behavior as of the
+# dead-config audit (#375): CosyVoice masters at -19.5 LUFS linear for AAC
+# headroom, IndexTTS/openai master at -18.0 non-linear. Whether that loudness
+# split should be unified is a product decision tracked in the #375 PR.
+
+chain:
+  loudnorm:
+    tp: -3
+    lra: 11
+  resample_rate: 44100
+  limiter:
+    limit: 0.645
+    level: false
+
+loudness:
+  michael-cosyvoice:
+    target_rms_db: -19.5
+    linear: true
+  ggardner-indextts:
+    target_rms_db: -18.0
+    linear: false
+  openai-tts:
+    target_rms_db: -18.0
+    linear: false
+
+qc:
+  max_peak_db: -3.0
+  max_noise_floor_db: -60.0
+
+room_tone_ms:
+  head: 1000
+  tail: 3000

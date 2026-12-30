@@ -1,9 +1,9 @@
-"""Every recipe's mastering-chain.yaml must declare loudness inside the ACX window.
+"""The shared mastering declaration must stay inside the ACX loudness window.
 
-The ACX window is -23.0 to -18.0 LUFS inclusive (docs/reference/voice-recipe.md).
-A declared loudnorm I above -18 (e.g. -16) is outside the window and would fail
-the ACX gate. This test scans every recipe/*/mastering-chain.yaml in the repo —
-it is not tied to any one recipe's behaviour.
+The ACX window is -23.0 to -18.0 LUFS inclusive (docs/reference/audio...).
+recipe/common/mastering-chain.yaml is the ONE mastering declaration every
+recipe reads (#375); every recipe entry must declare loudness inside the
+ACX window.
 """
 
 from pathlib import Path
@@ -13,31 +13,37 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ACX_WINDOW = (-23.0, -18.0)
+CHAIN_PATH = REPO_ROOT / "recipe" / "common" / "mastering-chain.yaml"
 
 
-def _mastering_chain_files():
-    return sorted(REPO_ROOT.glob("recipe/*/mastering-chain.yaml"))
+def _chain():
+    return yaml.safe_load(CHAIN_PATH.read_text())
 
 
-def test_repo_has_mastering_chain_files():
-    assert _mastering_chain_files(), "expected at least one recipe/mastering-chain.yaml"
+def test_shared_mastering_declaration_exists():
+    assert CHAIN_PATH.exists()
+    assert yaml.safe_load(CHAIN_PATH.read_text()).get("chain")
 
 
-@pytest.mark.parametrize("path", _mastering_chain_files(), ids=lambda p: p.parent.name)
-def test_declared_loudness_within_acx_window(path):
-    data = yaml.safe_load(path.read_text())
-    chain = data.get("chain") or []
-    loudnorm = next((s for s in chain if s.get("filter") == "loudnorm"), None)
-    assert loudnorm is not None, f"{path}: no loudnorm stage declared"
-    i = float(loudnorm["params"]["I"])
+def test_every_recipe_has_its_own_loudness_entry():
+    data = _chain()
+    recipe_names = sorted(p.parent.name for p in (REPO_ROOT / "recipe").glob("*/recipe.yaml"))
+    entries = sorted((data.get("loudness") or {}).keys())
+    assert entries == recipe_names
+    per_recipe = [
+        p for p in REPO_ROOT.glob("recipe/*/mastering-chain.yaml")
+        if p.parent.name != "common"
+    ]
+    assert per_recipe == []
+
+
+@pytest.mark.parametrize("name", sorted(
+    p.parent.name for p in (REPO_ROOT / "recipe").glob("*/recipe.yaml")
+))
+def test_declared_loudness_within_acx_window(name):
+    data = _chain()
+    entry = (data.get("loudness") or {}).get(name) or {}
+    i = float(entry["target_rms_db"])
     assert ACX_WINDOW[0] <= i <= ACX_WINDOW[1], (
-        f"{path}: declared loudnorm I={i} is outside the ACX window {ACX_WINDOW}"
+        f"{name}: declared loudness {i} is outside the ACX window {ACX_WINDOW}"
     )
-
-    qc = data.get("qc") or {}
-    target = qc.get("target_loudness_lufs")
-    if target is not None:
-        target = float(target)
-        assert ACX_WINDOW[0] <= target <= ACX_WINDOW[1], (
-            f"{path}: qc target_loudness_lufs={target} is outside the ACX window {ACX_WINDOW}"
-        )

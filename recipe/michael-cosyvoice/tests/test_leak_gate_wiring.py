@@ -166,7 +166,7 @@ def _install(monkeypatch, tmp_path, transcripts, *, fail_names=(), seconds_check
     )
     monkeypatch.setattr(
         run, "acx_verdict",
-        lambda path: {
+        lambda *args, **kwargs: {
             "acx_compliant": True,
             "measured": {"integrated_lufs": -19.0, "true_peak_db": -3.0, "noise_floor_db": -60.0},
             "checks": {},

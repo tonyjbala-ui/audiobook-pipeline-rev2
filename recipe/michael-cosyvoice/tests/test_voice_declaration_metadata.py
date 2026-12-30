@@ -81,7 +81,7 @@ def test_metadata_json_narrator_follows_declared_voice(monkeypatch):
 
 
 def test_no_second_reader_name_declaration():
-    for name in ("recipe.yaml", "packaging.yaml", "run.py"):
+    for name in ("recipe.yaml", "run.py"):
         text = (RECIPE_ROOT / name).read_text()
         assert "Michael (CosyVoice 3)" not in text, (
             f"{name} still declares the old reader name — it can drift from tts.voices"

@@ -237,6 +237,7 @@ s3_bucket: "$(yq "$S3_BUCKET")"
 s3_access_key: "$(yq "$S3_ACCESS_KEY")"
 s3_secret_key: "$(yq "$S3_SECRET_KEY")"
 operator_api_key: ""
+agent_api_key: ""
 queues: [$(yq "$QUEUES")]
 gpu_images: $GPU_IMAGES_YAML
 working_hours:
@@ -261,15 +262,13 @@ s3_secret_key: "$(yq "$S3_SECRET_KEY")"
 operator_api_key: ""
 redis_password: ""
 postgres_password: ""
-tls:
-  mode: "off"
+agent_api_key: ""
 EOF
       ;;
     node)
       cat <<EOF
 role: node
 node_id: "$(yq "$NODE_ID")"
-display_name: "$(yq "$NODE_ID")"
 coordinator_url: "$(yq "$COORDINATOR_URL")"
 coordinator_id: "$(yq "$COORDINATOR_ID")"
 coordinator_ca_file: ""

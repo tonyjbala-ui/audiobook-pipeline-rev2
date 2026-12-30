@@ -28,9 +28,14 @@ redis_advertise: 127.0.0.1
 # both together (with s3_access_key and s3_secret_key) for external S3.
 s3_endpoint: ""
 s3_bucket: ""
+s3_access_key: ""
+s3_secret_key: ""
 
 # Leave empty to let the CLI generate the operator API key.
 operator_api_key: ""
+
+# Optional preseeded agent key (#106); separate from the operator key.
+agent_api_key: ""
 
 # Queues the local node may serve. Keep [prep, convert] on a GPU-less host
 # too: the coordinator keeps convert in effective_queues only when the node

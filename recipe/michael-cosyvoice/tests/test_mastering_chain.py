@@ -1,43 +1,36 @@
-"""mastering-chain.yaml drives the mastering step (#181 slice 1).
+"""Shared mastering-chain declaration drives the mastering step (#375).
 
-The chain file declares the loudnorm params and resample rate; the code
-must read them, not hardcode I=-19.5.
+Every recipe reads recipe/common/mastering-chain.yaml through
+common/mastering.py; no recipe carries a private mastering-chain.yaml.
 """
 
-import sys
 import pathlib
+import sys
 
-# Same import bootstrap as the sibling test files.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent))
 
 sys.modules.pop("run", None)
 
-from run import mastering_chain, mastering_filter, mastering_loudnorm_params  # noqa: E402
+from common.mastering import MASTERING_CHAIN_PATH, load_mastering_config  # noqa: E402
+from run import mastering_filter, mastering_loudnorm_params, mastering_target_lufs  # noqa: E402
 
 # Documented ACX window: -23.0 to -18.0 LUFS inclusive.
 ACX_WINDOW = (-23.0, -18.0)
 
 
-def test_mastering_chain_loads_chain_file():
-    chain = mastering_chain()
-    assert chain.get("chain"), "mastering-chain.yaml must declare a chain"
-    loudnorm = next(s for s in chain["chain"] if s.get("filter") == "loudnorm")
-    assert loudnorm["params"]["I"] == -19.5
+def test_shared_mastering_declaration_exists_and_has_this_recipe_entry():
+    cfg = load_mastering_config("michael-cosyvoice")
+    assert cfg.recipe == "michael-cosyvoice"
+    assert cfg.target_rms_db == -19.5
+    assert MASTERING_CHAIN_PATH.exists()
 
 
 def test_declared_loudness_within_acx_window():
-    params = mastering_loudnorm_params()
-    i = float(params["I"])
+    i = float(mastering_loudnorm_params()["I"])
     assert ACX_WINDOW[0] <= i <= ACX_WINDOW[1], (
         f"declared loudnorm I={i} is outside the ACX window {ACX_WINDOW}"
     )
-
-
-def test_qc_target_matches_declared_loudness():
-    chain = mastering_chain()
-    qc = chain.get("qc") or {}
-    assert float(qc.get("target_loudness_lufs")) == float(mastering_loudnorm_params()["I"])
 
 
 def test_mastering_filter_carries_declared_loudness():
@@ -46,4 +39,6 @@ def test_mastering_filter_carries_declared_loudness():
     assert f"I={params['I']}" in af
     assert "TP=-3" in af
     assert "LRA=11" in af
+    assert "linear=true" in af
     assert "aresample=44100" in af
+    assert mastering_target_lufs() == params["I"]

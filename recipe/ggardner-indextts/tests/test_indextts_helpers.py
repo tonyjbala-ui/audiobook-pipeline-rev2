@@ -72,6 +72,30 @@ def test_declarations_read_from_recipe_yaml():
     assert run.INDEXTTS_REVISION == "c39ce5ba981572cb187443877ff559dfb246ce63"
 
 
+def test_declared_tts_model_and_style_values_come_from_recipe_yaml(monkeypatch):
+    manifest = yaml.safe_load(
+        (pathlib.Path(__file__).resolve().parent.parent / "recipe.yaml").read_text()
+    )
+    assert run.TTS_SAMPLE_RATE == manifest["tts"]["sample_rate"]
+    assert run.MP3_BITRATE == manifest["tts"]["bitrate"]
+    assert run.declared_seed() == manifest["tts"]["seed"]
+    assert run.declared_chunk_size() == manifest["tts"]["chunk_size"]
+    assert run.INDEXTTS_REPO == manifest["model"]["repo"]
+    assert run.INDEXTTS_REVISION == manifest["model"]["revision"]
+    assert run.declared_style_prompt("neutral") == manifest["styles"][0]["prompt"]
+
+    monkeypatch.setattr(run, "_TTS_DECL", {"seed": 4321, "chunk_size": 250})
+    assert run.declared_seed() == 4321
+    assert run.declared_chunk_size() == 250
+    monkeypatch.setattr(
+        run,
+        "MANIFEST",
+        {"styles": [{"name": "neutral", "prompt": "styles/noir-mystery.j2"}]},
+    )
+    assert run.declared_style_prompt("neutral") == "styles/noir-mystery.j2"
+    assert "ominous" in run.style_text("neutral").lower()
+
+
 def test_reference_and_transcript_ship_with_the_recipe():
     assert run.VOICE_PATH.exists()
     assert pathlib.Path(str(run.VOICE_PATH) + ".transcript.txt").exists()

@@ -1,8 +1,8 @@
-"""Requirement-5 reader-coverage guard for the #181 declaration slice.
+"""Requirement-5 reader-coverage guard for the #181 declaration slice (#375).
 
 Every declared key in this slice must either have a reader in run.py or be
-absent. The allowlist is for keys intentionally consumed by another component;
-it is empty here — all scoped keys belong to this recipe's runtime.
+absent. The allowlist is empty here — all scoped keys belong to this
+recipe's runtime.
 """
 
 import inspect
@@ -18,7 +18,6 @@ sys.path.insert(0, str(RECIPE_ROOT.parent))
 sys.modules.pop("run", None)
 import run  # noqa: E402
 
-# Documented allowlist: {} — no scoped declaration is consumed elsewhere.
 ALLOWLIST: dict[str, str] = {}
 
 READERS = {
@@ -31,15 +30,12 @@ READERS = {
     "styles.prompt": "declared_style_prompt",
 }
 
-# Deleted declarations: no component reads them; packaging.yaml owns the
-# output bitrate/format and the duplicate cover max_size.
-REMOVED = {
-    "packaging.cover_art.min_size": ("recipe.yaml", ("packaging", "cover_art", "min_size")),
-    "packaging.cover_art.max_size": ("recipe.yaml", ("packaging", "cover_art", "max_size")),
-    "tts.bitrate": ("recipe.yaml", ("tts", "bitrate")),
-    "tts.format": ("recipe.yaml", ("tts", "format")),
-    "formats.m4b.cover_art.max_size": ("packaging.yaml", ("formats", "m4b", "cover_art", "max_size")),
+EXPECTED_TTS_KEYS = {
+    "sample_rate", "synthesis_mode", "speed", "priming", "priming_tail_ms",
+    "priming_whole_max_ms", "overlap_ms", "chunk_size", "voice", "voices",
+    "seed", "engine_flags",
 }
+EXPECTED_STYLE_KEYS = {"name", "description", "prompt"}
 
 
 def _load(name):
@@ -55,23 +51,12 @@ def _declared(config, path):
     return True
 
 
-EXPECTED_TTS_KEYS = {
-    "sample_rate", "synthesis_mode", "speed", "priming", "priming_tail_ms",
-    "priming_whole_max_ms", "overlap_ms", "chunk_size", "voice", "voices",
-    "seed", "engine_flags",
-}
-EXPECTED_STYLE_KEYS = {"name", "description", "prompt"}
-
-
 def test_scoped_declarations_have_readers():
     manifest = _load("recipe.yaml")
-    packaging = _load("packaging.yaml")
     assert not (set(READERS) & set(ALLOWLIST)), "allowlisted keys must not claim run.py readers"
     for key, reader_name in READERS.items():
         parts = key.split(".")
-        if key.startswith("formats."):
-            assert _declared(packaging, parts), f"{key}: declared key missing from packaging.yaml"
-        elif parts[0] == "styles":
+        if parts[0] == "styles":
             assert all("prompt" in entry for entry in manifest.get("styles", [])), (
                 f"{key}: every style must declare a prompt"
             )
@@ -96,7 +81,14 @@ def test_no_unread_keys_in_scoped_sections():
         assert not extra, f"styles[] keys with no declared reader: {sorted(extra)}"
 
 
-def test_dead_scoped_declarations_are_gone():
-    configs = {name: _load(name) for name in ("recipe.yaml", "packaging.yaml")}
-    for key, (name, path) in REMOVED.items():
-        assert not _declared(configs[name], path), f"{name} still declares dead key {key}"
+def test_dead_declarations_are_gone():
+    manifest = _load("recipe.yaml")
+    assert "mastering" not in manifest
+    assert "packaging" not in manifest
+    assert not (RECIPE_ROOT / "packaging.yaml").exists()
+    assert not (RECIPE_ROOT / "mastering-chain.yaml").exists()
+    assert "dockerfile" not in manifest.get("image", {})
+    assert "chunk_size" not in manifest.get("engine", {})
+    assert "files" not in manifest.get("model", {})
+    assert "format" not in manifest.get("tts", {})
+    assert "bitrate" not in manifest.get("tts", {})

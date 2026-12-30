@@ -845,7 +845,7 @@ class PrepWorker:
             if hasattr(self.analyzer, "client"):
                 llm_client = self.analyzer.client
             # Get OCR settings from config
-            from worker.prep.ocr_cleanup import OcrQualitySettings
+            from worker.prep.ocr_cleanup import OcrQualitySettings, default_ocr_language
 
             ocr_settings = OcrQualitySettings.from_config(self.settings)
             # Checkpoint dir for resumable OCR (#196): resume state lives
@@ -893,7 +893,7 @@ class PrepWorker:
                 ocr_dpi=int((self.settings.get("ocr") or {}).get("dpi") or 300),
                 progress_callback=lambda page, total: self._ocr_progress(job_id, page, total),
                 llm_client=llm_client,
-                language=job.get("metadata", {}).get("language") or "eng",
+                language=job.get("metadata", {}).get("language") or default_ocr_language(self.settings),
                 ocr_settings=ocr_settings,
                 checkpoint_dir=checkpoint_dir,
                 start_page=start_page,

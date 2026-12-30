@@ -5,10 +5,18 @@ from pathlib import Path
 import yaml
 
 
+VALID_ROLES = ("coordinator", "node", "standalone")
+
+
 def load_state(path: str | Path) -> dict:
     data = yaml.safe_load(Path(path).read_text())
     if not isinstance(data, dict):
         raise SystemExit("state file must be a mapping")
+    role = data.get("role")
+    if role is not None and role not in VALID_ROLES:
+        raise SystemExit(
+            f"state file has unknown role {role!r}; expected one of: {', '.join(VALID_ROLES)}"
+        )
     return data
 
 

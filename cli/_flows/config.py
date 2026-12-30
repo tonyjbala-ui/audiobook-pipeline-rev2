@@ -74,6 +74,9 @@ def render_coordinator_env(state: dict, existing: dict) -> dict:
     return {
         "COORDINATOR_ID": _keep(existing, state.get("coordinator_id") or "", "COORDINATOR_ID"),
         "API_KEY_OPERATOR": _keep(existing, state.get("operator_api_key") or "", "API_KEY_OPERATOR"),
+        # Optional preseeded agent key (#106). Preserve an operator-set value
+        # across reinstalls; never generate one unless state sets it.
+        "API_KEY_AGENT": state.get("agent_api_key") or existing.get("API_KEY_AGENT") or "",
         "POSTGRES_PASSWORD": _keep(existing, state.get("postgres_password") or "", "POSTGRES_PASSWORD"),
         "REDIS_PASSWORD": _keep(existing, state.get("redis_password") or "", "REDIS_PASSWORD"),
         "API_URL": state.get("api_url") or "http://127.0.0.1:8000/api/v1",
@@ -265,6 +268,7 @@ def render_node_env(state: dict, llm: dict | None = None) -> dict:
         "OPERATOR_API_KEY": state.get("operator_api_key") or "",
         "COORDINATOR_URL": state.get("coordinator_url") or "",
         "COORDINATOR_ID": state.get("coordinator_id") or "",
+        "COORDINATOR_CA_FILE": state.get("coordinator_ca_file") or "",
         "REDIS_HOST": str(redis_cfg.get("host") or ""),
         "REDIS_PORT": str(redis_cfg.get("port") or 6379),
         "REDIS_PASSWORD": str(redis_cfg.get("password") or ""),

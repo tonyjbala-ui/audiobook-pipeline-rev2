@@ -1,48 +1,23 @@
-# CosyVoice 3 engine capabilities
-# Used by the LLM annotation prompt to know what markup is supported.
+# CosyVoice 3 engine capabilities.
+# Machine-read sections: top-level `engine`, `pronunciation`, and
+# `annotation_contract` (consumed by recipe/common/annotation.py and
+# recipe/common/lexicon.py). Other engine notes live here as comments so
+# there is no unread config declaration (#375).
 #
-# Evidence: FunAudioLLM/Fun-CosyVoice3-0.5B-2512 model card; CosyVoice 3
+# Provenance: FunAudioLLM/Fun-CosyVoice3-0.5B-2512 model card; CosyVoice 3
 # paper (arXiv 2505.17589) §2.5, §5.6; QwenAudio/CosyVoice@074ca6dc
 # cosyvoice/cli/cosyvoice.py (inference_instruct2, inference_zero_shot).
+# CosyVoice 3 is a Qwen2-LLM-based TTS with zero-shot voice cloning and a
+# natural-language instruction channel. Inline tags: [breath]/[laughter].
+# Voice cloning: zero-shot; reference transcript required for the zero-shot
+# path; 3-10 s reference recommended (recipe uses 7.65 s). Determinism: one
+# fixed seed per take, re-applied before every inference call.
+# Limitations: no per-word emphasis tag exercised in the MVP path; no
+# explicit pause-duration control (use punctuation); timbre not
+# instruct-controllable (paper §5.6); no text normalizer in the container;
+# singing not supported; long texts chunked by the recipe.
 
 engine: "cosyvoice3"
-version: "0.5B-2512"
-repo: "QwenAudio/CosyVoice"
-
-# CosyVoice 3 is a Qwen2-LLM-based TTS with zero-shot voice cloning and a
-# natural-language instruction channel. The MVP synthesis path feeds
-# plain text; the capabilities below are what the engine can honor when
-# the annotation layer starts emitting engine markup.
-
-instruct_channel:
-  method: "inference_instruct2"
-  format: "You are a helpful assistant. <delivery direction><|endofprompt|>"
-  controls: ["emotions", "speed", "volume", "dialects", "accents", "role", "tone"]
-  note: >
-    The recipe's styles/*.j2 templates are the instruct text. The
-    reference clip supplies timbre; instruct directs delivery. Timbre
-    itself is not instruct-controllable (paper §5.6).
-
-supported_markup:
-  - type: "inline_tags"
-    tags: ["[breath]", "[laughter]"]
-    description: >
-      Natively interpreted paralinguistic tokens (paper §2.5). Not part
-      of the MVP annotation vocabulary; the walk phase emits them.
-  - type: "instruct"
-    description: "Natural-language delivery direction via inference_instruct2."
-  - type: "pronunciation_inpainting"
-    description: >
-      Chinese Pinyin and English CMU phonemes in-text (model card:
-      "suitable for production use"). Carrier for the pipeline's
-      pronunciation-performance layer.
-
-prosody_control:
-  inline: true          # [breath]/[laughter] only; no [pause Nms] control
-  via_instruct: true
-  via_punctuation: true
-  notes: >
-    Punctuation influences pauses and intonation.
 
 # ---------------------------------------------------------------------------
 # Pronunciation uptake (#352): HOW a per-book operator lexicon is honored in
@@ -56,11 +31,6 @@ pronunciation:
     supported: true
     renderer: "bracket_tokens"
     alphabets: ["cmu", "pinyin"]
-    evidence: >
-      CosyVoice 3 paper section 2.3 (pronunciation inpainting); model card
-      "Pronunciation Inpainting"; CosyVoice3Tokenizer registers bracketed
-      CMU phoneme and pinyin tokens ([AA]..[ZH], [a]..[ǜ]) and the upstream
-      hotfix example uses `[j][ǐ]` inline in text.
   alias_respelling:
     supported: false
     reason: >
@@ -73,6 +43,7 @@ pronunciation:
 # prompt's tag vocabulary, direction guidance, punctuation rules, and
 # response retry count all come from HERE, never from recipe code. Swap
 # engines -> the prompt follows this declaration.
+# ---------------------------------------------------------------------------
 annotation_contract:
   inline_tags:
     - tag: "[breath]"
@@ -93,23 +64,3 @@ annotation_contract:
     - "Use em dashes (—) for a sharp interruption or aside"
     - "Question marks only where the source words already ask"
   retries: 2
-
-voice_cloning:
-  method: "zero-shot"
-  reference_required: true
-  reference_length: "3-10 seconds recommended (recipe uses 7.65 s)"
-  transcript: "not required for inference_instruct2 (required for inference_zero_shot)"
-
-determinism:
-  seed: true
-  note: >
-    One fixed seed per take, re-applied before every inference call —
-    advancing the RNG per call rotates the sampled speaker mid-take.
-
-limitations:
-  - "No per-word emphasis tag exercised in the MVP path"
-  - "No explicit pause duration control (use punctuation)"
-  - "Timbre is not instruct-controllable (paper §5.6)"
-  - "No text normalizer in the container (wetext dropped: its data downloads from ModelScope at model load); numbers/dates read as written — prep-stage text normalization owns them"
-  - "Singing not supported (paper §5.6)"
-  - "Long texts should be chunked (recipe: 300 chars per call)"

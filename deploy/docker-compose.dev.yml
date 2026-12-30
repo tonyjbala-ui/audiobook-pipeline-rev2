@@ -29,6 +29,7 @@ services:
     environment:
       COORDINATOR_ID: ${COORDINATOR_ID}
       API_KEY_OPERATOR: ${API_KEY_OPERATOR}
+      API_KEY_AGENT: ${API_KEY_AGENT}
       REDIS_PASSWORD: ${REDIS_PASSWORD}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       # Storage is external and black-box (#289): installs never deploy S3.

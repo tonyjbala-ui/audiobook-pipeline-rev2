@@ -1,7 +1,6 @@
 # Prep Worker Configuration
 
 worker:
-  id: "${WORKER_ID}"
   node_id: "${NODE_ID}"
   type: "prep"
 
@@ -23,21 +22,7 @@ storage:
 # model, reasoning_effort, timeout/slots/retry) arrives in the authenticated
 # job claim response. Do not add an `llm:` block or LLM_* env here.
 
-queues:
-  - "prep"
-
-processing:
-  max_concurrent_jobs: 1
-  progress_interval_pages: 10
-  temp_dir: "/tmp/prep"
-
-pdf:
-  max_pages: 5000
-  text_extraction: "pymupdf"
-  image_dpi: 300
-
 ocr:
-  enabled: true
   dpi: 200
   language: "eng"
   # Quality thresholds — pages below these are flagged for LLM cleanup
@@ -104,22 +89,10 @@ normalization:
   header_max_chars: 60
   header_min_body_chars: 120
 
-epub:
-  max_files: 1000
-  preserve_images: true
-
 validation:
-  page_parity: true
-  epub_valid: true
-  script_valid: true
   # Publication bar (#340): PRINCIPLES.md:10 allows at most 3 minor typos
   # per book, and no chapter, front-matter, OCR or scanner-garbage defect.
   # The gate consumes declared-inventory.json and adjudication.json.
   quality_bar:
     max_minor_typos: 3
     allow_garbage: false
-
-logging:
-  level: "INFO"
-  format: "json"
-  file: "/var/log/worker-prep.log"

@@ -8,8 +8,7 @@ A voice recipe is a **self-contained bundle** that defines everything needed to 
 - Encapsulate voice-specific parameters (model, engine, preprocessing)
 - Encapsulate engine capabilities and annotation markup examples
 - Encapsulate performance style prompts
-- Encapsulate mastering parameters (EQ, compression, loudness, noise floor)
-- Encapsulate packaging parameters (formats, codec, chapters, metadata, cover art)
+- Declare per-recipe TTS/QC settings; mastering and packaging are pipeline-standard (`recipe/common/mastering-chain.yaml` and `recipe/common/pkg.py`)
 - Enable versioning and rollback
 - Support multiple TTS stacks (CosyVoice 3, Higgs V3, Piper, etc.)
 
@@ -82,8 +81,8 @@ The recipe **schema** is fixed and versioned. The schema is defined in this repo
 | Asset | Location |
 |-------|----------|
 | Recipe source (yaml, scripts, Dockerfile) | Separate git repo |
-| Built Docker images | Docker registry (pinned by digest) |
-| Model weights | S3 or HuggingFace (checksummed) |
+| Built Docker images | Docker registry (pinned tag/digest) |
+| Model weights | HuggingFace snapshot at the declared revision |
 | base.wav samples | With recipe (Git LFS or S3) |
 
 ## Structure
@@ -104,11 +103,14 @@ voice-recipe/
 │   ├── childrens-story.j2   ← Performance style prompt: children's story
 │   ├── noir-mystery.j2      ← Performance style prompt: noir mystery
 │   └── action-thriller.j2   ← Performance style prompt: action thriller
-├── mastering-chain.yaml     ← DSP chain configuration
-├── packaging.yaml           ← M4B/MP3 packaging configuration
-├── Dockerfile               ← Exact runtime environment (TTS + LLM + FFmpeg + tools)
-└── checksums.sha256         ← Verify integrity
+└── Dockerfile               ← Exact runtime environment (TTS + LLM + FFmpeg + tools)
 ```
+
+The mastering chain is **not** a per-recipe file: every recipe reads the one
+pipeline-standard `recipe/common/mastering-chain.yaml` through
+`common/mastering.py`. Packaging parameters are likewise fixed in
+`recipe/common/pkg.py`; `recipe.yaml` declares only an optional
+`packaging.metadata.narrator` where `tts.voices` does not map it.
 
 ## Recipe YAML
 
@@ -129,91 +131,55 @@ model:
   source: "huggingface"
   repo: "myorg/deep-male-voice"
   revision: "abc123def"
-  files:
-    - "model.bin"
-    - "config.json"
-  checksum: "sha256:abc123..."
 
 # Engine capabilities and annotation
 engine:
   capabilities: "engine/capabilities.yaml"
   markup_examples: "engine/markup-examples.md"
   annotation_prompt: "engine/annotation-prompt.j2"
-  chunk_size: "paragraph"    # paragraph, or sentence_count with value
 
 # Performance styles
 styles:
   - name: "neutral"
     description: "Even delivery, neutral tone, conversational register"
     prompt: "styles/neutral.j2"
-    
+
   - name: "childrens-story"
     description: "Bright, energetic, playful tone, light mood"
     prompt: "styles/childrens-story.j2"
-    
+
   - name: "noir-mystery"
     description: "Slow, gravelly, ominous tone, dark mood, elevated register"
     prompt: "styles/noir-mystery.j2"
-    
-  - name: "action-thriller"
-    description: "Fast-paced, intense, urgent tone, high energy"
-    prompt: "styles/action-thriller.j2"
 
 # TTS parameters
 tts:
   sample_rate: 44100
   bitrate: "192k"
-  format: "mp3"
   chunk_size: 300           # Characters per TTS call
   overlap_ms: 200           # Crossfade between chunks
 
-# Mastering chain (applied to TTS output before packaging)
-mastering:
-  config: "mastering-chain.yaml"
-  target_rms_db: -20.0      # ACX target: -23 to -18 dB
-  max_peak_db: -3.5         # True peak ceiling (safety margin below -3 dB)
-  max_noise_floor_db: -60   # ACX requirement: ≤ -60 dB RMS
-  room_tone_ms:
-    head: 1000              # 1–5 seconds of room tone at chapter start
-    tail: 3000              # 1–5 seconds of room tone at chapter end
-
-# Packaging (final audiobook assembly)
-packaging:
-  config: "packaging.yaml"
-  formats:
-    - type: "m4b"           # For direct playback (Apple Music, VLC, Google)
-      codec: "aac"
-      bitrate: "96k"
-      chapters:
-        style: "both"       # quicktime (Apple Books), nero (VLC/Android), or both
-        read_header: true   # Read chapter title aloud at start of each chapter
-    - type: "mp3"           # For platform submission (Spotify, ACX)
-      codec: "mp3"
-      bitrate: "192k"
-      cbr: true
-  metadata:
-    template: "metadata-template.j2"  # Jinja2 template for metadata
-  cover_art:
-    required: true
-    min_size: 600           # Minimum square pixels
-    max_size: 1400
-    format: "jpeg"
+# Optional narrator display name where tts.voices does not map the voice.
+# packaging:
+#   metadata:
+#     narrator: "Deep Male"
 
 # Quality control
 qc:
-  reference_hash: "sha256:abc123..."
-  acx_compliant: true       # Run full ACX spec check before accepting
   wpm_band:                 # Finished audio duration vs clean script words
     min_wpm: 90             # Default 90; inclusive lower bound
     max_wpm: 220            # Default 220; inclusive upper bound
 
-# Docker image (pre-built, versioned)
+# Docker image (name/tag served by the coordinator)
 image:
-  registry: "registry.example.com"
-  repo: "audiobook/voice-deep-male-v2"
+  name: "audiobook-recipe-deep-male"
   tag: "2.1.0"
-  digest: "sha256:def456..."
 ```
+
+Mastering is pipeline-standard and lives in
+`recipe/common/mastering-chain.yaml`; it is not authored in `recipe.yaml`.
+Packaging parameters are fixed in `recipe/common/pkg.py` and are not
+per-recipe config.
 
 ## Field Definitions
 
@@ -242,8 +208,6 @@ image:
 | `id` | string | endpoint only | Model id advertised by the endpoint (for example `fish_audio`); the recipe is enabled only while that model is live |
 | `repo` | string | local only | Repository/URL |
 | `revision` | string | No | Specific revision/commit |
-| `files` | array | local only | Files to download |
-| `checksum` | string | local only | SHA-256 of model files |
 
 ### engine
 
@@ -252,7 +216,6 @@ image:
 | `capabilities` | string | Yes | Path to engine capabilities YAML |
 | `markup_examples` | string | Yes | Path to markup examples document |
 | `annotation_prompt` | string | Yes | Path to LLM annotation prompt template |
-| `chunk_size` | string | Yes | Chunking strategy: `paragraph` or `sentence_count` |
 
 ### Pronunciation lexicon uptake (#352)
 
@@ -315,15 +278,14 @@ pronunciation:
 |-------|------|----------|-------------|
 | `name` | string | Yes | Style identifier (e.g., `neutral`, `noir-mystery`) |
 | `description` | string | Yes | Human-readable description |
-| `prompt` | string | Yes | Path to performance style prompt template |
+| `prompt` | string | No | Path to performance style prompt template (declared where the recipe reads it) |
 
 ### tts
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `sample_rate` | int | Yes | Audio sample rate (Hz) |
-| `bitrate` | string | Yes | Audio bitrate |
-| `format` | string | Yes | Output format: `mp3`, `wav`, `m4a` |
+| `bitrate` | string | No | Audio bitrate where the recipe reads it (ggardner/openai) |
 | `chunk_size` | int | No | Characters per TTS call (openai-tts default 1200; GPU recipes default 300; endpoint override wins for openai-tts) |
 | `min_chunk_chars` | int | No | Merge shorter fragments into a neighbour chunk (openai-tts default 35; 0 disables) |
 | `hard_max_chars` | int | No | Absolute ceiling for a merged chunk (openai-tts default 4096) |
@@ -334,32 +296,21 @@ pronunciation:
 
 ### mastering
 
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `config` | string | Yes | Path to mastering chain YAML (DSP parameters) |
-| `target_rms_db` | float | Yes | Target RMS loudness in dB (ACX: -23 to -18) |
-| `max_peak_db` | float | Yes | True peak ceiling in dB (ACX: ≤ -3) |
-| `max_noise_floor_db` | float | Yes | Maximum noise floor in dB RMS (ACX: ≤ -60), measured as the 10th-percentile 0.1 s window RMS over non-digital-zero audio |
-| `room_tone_ms.head` | int | Yes | Room tone duration at chapter start (ms) |
-| `room_tone_ms.tail` | int | Yes | Room tone duration at chapter end (ms) |
+Mastering is pipeline-standard, not a `recipe.yaml` block:
+`recipe/common/mastering-chain.yaml` is the one declaration every recipe
+reads (`common/mastering.py`). It declares the shared loudnorm TP/LRA,
+resample rate, limiter, ACX peak/noise-floor thresholds, room tone, and each
+recipe's target loudness/linear entry.
 
 ### packaging
 
+Packaging is pipeline-standard and fixed in `recipe/common/pkg.py` (M4B,
+MP3, credits, retail sample, output layout). `recipe.yaml` carries only an
+optional narrator name where `tts.voices` does not map it:
+
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `config` | string | Yes | Path to packaging YAML (container parameters) |
-| `formats` | array | Yes | List of output formats (m4b, mp3) |
-| `formats[].type` | string | Yes | Format type: `m4b`, `mp3` |
-| `formats[].codec` | string | Yes | Audio codec: `aac`, `mp3` |
-| `formats[].bitrate` | string | Yes | Codec bitrate |
-| `formats[].cbr` | bool | No | Constant bit rate (for MP3) |
-| `formats[].chapters.style` | string | No | Chapter marker style: `quicktime`, `nero`, `both` |
-| `formats[].chapters.read_header` | bool | No | Read chapter title aloud at start |
-| `metadata.template` | string | Yes | Jinja2 template for metadata |
-| `cover_art.required` | bool | Yes | Whether cover art is mandatory |
-| `cover_art.min_size` | int | No | Minimum cover art size in pixels |
-| `cover_art.max_size` | int | No | Maximum cover art size in pixels |
-| `cover_art.format` | string | No | Cover art format: `jpeg`, `png` |
+| `packaging.metadata.narrator` | string | No | Narrator display name for the M4B metadata and metadata.json |
 
 ### qc
 
@@ -395,10 +346,9 @@ the worker's output validator additionally refuses to mark complete unless
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `registry` | string | Yes | Docker registry URL |
-| `repo` | string | Yes | Image repository |
+| `name` | string | Yes | Image repository name (or `registry` + `repo`) |
 | `tag` | string | Yes | Image tag |
-| `digest` | string | Yes | Image digest (pinned) |
+| `digest` | string | No | Optional image digest pin (overrides tag in the resolved image reference) |
 
 ## Worker Execution Flow
 
@@ -406,19 +356,15 @@ The TTS worker runs the full pipeline inside the recipe's Docker container: LLM 
 
 ```python
 def process_with_recipe(job, recipe):
-    # 1. Pull the exact Docker image (pinned by digest)
-    docker.pull(f"{recipe['image']['registry']}/{recipe['image']['repo']}@{recipe['image']['digest']}")
+    # 1. Pull the resolved recipe image
+    docker.pull(recipe['image'])
     
-    # 2. Verify model checksum
-    download_model(recipe['model'], '/models/')
-    verify_checksum('/models/', recipe['model']['checksum'])
-    
-    # 3. Run the container
+    # 2. Run the container
     #    - Mounts the book package + cover art
     #    - Container has everything: TTS model, LLM, engine docs, FFmpeg, mastering tools
     #    - Runs: LLM annotation → TTS generation → mastering → packaging
     docker.run(
-        image=f"{recipe['image']['registry']}/{recipe['image']['repo']}@{recipe['image']['digest']}",
+        image=recipe['image'],
         volumes={
             '/jobs/input': {'bind': '/input', 'mode': 'ro'},
             '/jobs/output': {'bind': '/output', 'mode': 'rw'}
@@ -432,10 +378,10 @@ def process_with_recipe(job, recipe):
         devices=['/dev/nvidia0'] if recipe['min_hardware']['gpu'] else []
     )
     
-    # 4. Quality check (ACX compliance + duration-vs-word-count gate)
+    # 3. Quality check (ACX compliance + duration-vs-word-count gate)
     verify_qc('/jobs/output/', recipe['qc'], recipe['qc'].get('wpm_band'))
     
-    # 5. Report success
+    # 4. Report success
 ```
 
 ### Internal Container Flow
@@ -488,11 +434,11 @@ def process_with_recipe(job, recipe):
 ## Consistency Guarantees
 
 1. **Pinned Docker image** — Same OS, libraries, TTS harness, LLM, FFmpeg version
-2. **Pinned model weights** — Checksum verified, no drift
+2. **Pinned model weights** — Snapshot downloaded at the declared revision, no drift
 3. **Deterministic preprocessing** — Script decoration is code, not manual
-4. **Fixed TTS parameters** — Sample rate, bitrate, chunk size all in recipe
-5. **Fixed mastering chain** — DSP parameters in recipe, not worker-dependent
-6. **Fixed packaging** — Format, codec, chapter style, metadata template all in recipe
+4. **Fixed TTS parameters** — Sample rate, bitrate, chunk size in recipe
+5. **Fixed mastering chain** — DSP parameters in the shared pipeline declaration, not worker-dependent
+6. **Fixed packaging** — Format, codec, chapter style, and metadata fixed in `recipe/common/pkg.py`
 7. **Quality check** — Worker verifies output against ACX spec and the recipe's duration-vs-word-count gate (`duration_gate.passed` must be true) before accepting/completing
 
 **Any worker, anywhere, with sufficient hardware, produces byte-identical output** for the same input + recipe.

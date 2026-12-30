@@ -106,7 +106,9 @@ Supervisor heartbeat response:
 4. Create the S3 bucket on the operator-provided external S3 endpoint and supply its name, endpoint, and credentials at install (`--s3-bucket`, `--s3-endpoint`, `--s3-access-key`, `--s3-secret-key`; endpoint and bucket must be set together). The product stack does not deploy storage; provision the store out of band (see [S3 provisioning](../how-to/s3-provisioning.md)).
 5. Open the coordinator port to operators. The dev stand publishes Redis on `127.0.0.1` only. Public TLS is an operator proxy in front of port 8000.
 
-`config/coordinator.yaml` today lists `${API_KEY_1}` and `${API_KEY_2}` as if every key were static config. Implementation replaces that list with operator keys only. Node keys go in the `nodes` table, per ADR-005.
+`config/coordinator.yaml` declares `auth.operator_api_keys` (from
+`API_KEY_OPERATOR`) and optional preseeded `auth.agent_api_keys` (from
+`API_KEY_AGENT`). Node keys go in the `nodes` table, per ADR-005.
 
 ### Accept the coordinator
 

@@ -2,7 +2,6 @@
 
 node:
   id: "${NODE_ID}"
-  name: "vps-1"
 
 coordinator:
   url: "http://127.0.0.1:8000/api/v1"
@@ -12,7 +11,7 @@ coordinator:
 
 redis:
   host: "127.0.0.1"
-  port: 6379
+  port: "${REDIS_PORT:-6379}"
   password: "${REDIS_PASSWORD}"
   db: 0
 
@@ -23,7 +22,6 @@ redis:
 # resolved config arrives on each job claim; nodes hold no LLM credentials.
 
 docker:
-  socket: "/var/run/docker.sock"
   images:
     prep: "${PREP_IMAGE:-audiobook-worker-prep:local}"
     tts: "${TTS_IMAGE:-audiobook-worker-tts:local}"
@@ -37,7 +35,6 @@ working_hours:
 
 idle:
   timeout_minutes: 5
-  check_interval_seconds: 30
 
 heartbeat:
   interval_seconds: 30
@@ -58,5 +55,4 @@ resilience:
 
 logging:
   level: "INFO"
-  format: "json"
   file: "/var/log/supervisor.log"

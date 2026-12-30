@@ -73,8 +73,8 @@ from common.audio import (
     trim_to_duration,
 )
 from common.audio import master_wav as _common_master_wav
-from common.audio import room_tone_af
 from common.audio import wav_to_mp3 as _common_wav_to_mp3
+from common.mastering import load_mastering_config
 from common.pkg import build_m4b_from_wav as _common_build_m4b_from_wav
 from common.pkg import chapter_filename
 from common.pkg import m4b_report
@@ -154,49 +154,24 @@ def narrator_name() -> str:
     return str(voices[voice])
 
 
-# Mastering chain: mastering-chain.yaml is the single declaration of the
-# mastering step (#181 slice 1) — the loudnorm params and resample rate
-# are read from it, never hardcoded. The ACX check below still uses the
-# documented -23..-18 range (a separate slice).
-def mastering_chain() -> dict[str, Any]:
-    """The recipe's mastering chain declaration (mastering-chain.yaml)."""
-    try:
-        return yaml.safe_load((RECIPE_DIR / "mastering-chain.yaml").read_text()) or {}
-    except Exception:
-        return {}
+# Mastering chain: the pipeline-standard declaration in
+# recipe/common/mastering-chain.yaml is the single source of truth (#375);
+# all recipes read it through common.mastering.
+MASTERING = load_mastering_config("michael-cosyvoice")
 
 
 def mastering_loudnorm_params() -> dict[str, Any]:
-    """The loudnorm stage's params from mastering-chain.yaml."""
-    chain = mastering_chain().get("chain") or []
-    loudnorm = next((s for s in chain if isinstance(s, dict) and s.get("filter") == "loudnorm"), None) or {}
-    return loudnorm.get("params") or {}
+    """The loudnorm stage's params from the shared mastering declaration."""
+    return MASTERING.loudnorm_params()
 
 
 def mastering_target_lufs() -> float:
-    try:
-        return float(mastering_loudnorm_params().get("I", -18.0))
-    except (TypeError, ValueError):
-        return -18.0
+    return MASTERING.target_rms_db
 
 
 def mastering_filter() -> str:
-    """Build the loudnorm+resample filter from mastering-chain.yaml."""
-    params = mastering_loudnorm_params()
-    i = params.get("I", -18.0)
-    tp = params.get("TP", -3.0)
-    lra = params.get("LRA", 11)
-    linear = params.get("linear", False)
-    chain = mastering_chain().get("chain") or []
-    resample = next((s for s in chain if isinstance(s, dict) and s.get("filter") == "aresample"), None) or {}
-    freq = (resample.get("params") or {}).get("frequency", PACK_SAMPLE_RATE)
-    af = f"loudnorm=I={i}:TP={tp}:LRA={lra}"
-    if linear:
-        af += ":linear=true"
-    # Post-resample ceiling (-3.8 dBFS, level=false) absorbs resampling and AAC
-    # inter-sample overshoot so the packaged M4B stays <= -3.0 dBTP (ACX).
-    af += f",aresample={freq},alimiter=limit=0.645:level=false"
-    return af
+    """Build the loudnorm+resample filter from the shared declaration."""
+    return MASTERING.filter()
 
 
 # CosyVoice 3 outputs 24 kHz mono; we master to 44.1 kHz for packaging.
@@ -481,10 +456,10 @@ def wav_to_mp3(input_path: pathlib.Path, output_path: pathlib.Path) -> None:
 def master_wav(input_path: pathlib.Path, output_path: pathlib.Path) -> None:
     """Apply mastering chain: loudnorm + resample to the declared rate.
 
-    The loudnorm params and resample rate come from mastering-chain.yaml
-    (#181 slice 1) — never hardcoded. Room tone at chapter boundaries
-    per the docs' room_tone_ms. The ffmpeg call itself is the shared
-    recipe/common/audio.py implementation (#117).
+    The loudnorm params and resample rate come from the shared
+    recipe/common/mastering-chain.yaml declaration — never hardcoded.
+    Room tone at chapter boundaries also comes from that declaration. The
+    ffmpeg call itself is the shared recipe/common/audio.py implementation (#117).
     """
     af = mastering_filter()
     room_tone = _room_tone_filter()
@@ -494,12 +469,8 @@ def master_wav(input_path: pathlib.Path, output_path: pathlib.Path) -> None:
 
 
 def _room_tone_filter() -> str:
-    """Room tone insertion per the docs' mastering.room_tone_ms
-    (voice-recipe.md: head at chapter start, tail at chapter end)."""
-    rt = ((MANIFEST.get("mastering") or {}).get("room_tone_ms")) or {}
-    head_ms = max(0, int(rt.get("head", 0)))
-    tail_ms = max(0, int(rt.get("tail", 0)))
-    return room_tone_af(head_ms, tail_ms)
+    """Room tone insertion from the shared mastering declaration."""
+    return MASTERING.room_tone_af()
 
 
 
@@ -2194,7 +2165,11 @@ def main() -> int:
     # pre-encode WAV (#183): the AAC encode inside the M4B can move loudness
     # and true peak across the window, so the verdict must read the bytes
     # that actually ship.
-    acx = acx_verdict(layout["m4b"])
+    acx = acx_verdict(
+        layout["m4b"],
+        max_peak_db=MASTERING.max_peak_db,
+        max_noise_floor_db=MASTERING.max_noise_floor_db,
+    )
     log.info(
         "ACX measured: LUFS=%s peak=%s dB floor=%s dB -> compliant=%s",
         acx["measured"]["integrated_lufs"], acx["measured"]["true_peak_db"],

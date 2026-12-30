@@ -14,9 +14,6 @@ role: node
 # The ID you passed to `node invite`. Must match exactly.
 node_id: gpu-study
 
-# Free text. Shows in the node list.
-display_name: study GPU box
-
 # The same URL you passed to `node invite`.
 coordinator_url: https://coordinator.example:8000/api/v1
 

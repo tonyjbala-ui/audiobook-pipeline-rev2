@@ -68,6 +68,11 @@ class OcrQualitySettings:
         )
 
 
+def default_ocr_language(config: dict) -> str:
+    """Default OCR language from worker-prep.yaml ocr.language (eng fallback)."""
+    return str(((config or {}).get("ocr") or {}).get("language") or "eng").strip() or "eng"
+
+
 def judge_ocr_quality(ocr_result: dict, settings: OcrQualitySettings) -> dict:
     """Judge the quality of an OCR result.
 

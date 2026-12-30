@@ -63,10 +63,10 @@ from common.audio import (
     get_audio_duration,
     make_silence_wav,
     master_wav,
-    room_tone_af,
     trim_to_duration,
     wav_to_mp3,
 )
+from common.mastering import load_mastering_config
 from common.pkg import build_m4b_from_wav, chapter_filename, output_layout
 from common.qc import (
     WpmBandError,
@@ -110,19 +110,34 @@ MARKUP_EXAMPLES_PATH = RECIPE_DIR / ENGINE_MANIFEST.get("markup_examples", "engi
 _declared_voice = str((MANIFEST.get("tts") or {}).get("voice") or "voices/ggardner.wav")
 VOICE_PATH = RECIPE_DIR / _declared_voice
 
-TTS_SAMPLE_RATE = 22050      # IndexTTS-2.5 native output
+_TTS_DECL = MANIFEST.get("tts") or {}
+_MODEL_DECL = MANIFEST.get("model") or {}
+TTS_SAMPLE_RATE = int(_TTS_DECL.get("sample_rate", 22050))      # IndexTTS-2.5 native output
 PACK_SAMPLE_RATE = 44100
-MP3_BITRATE = "192k"
+MP3_BITRATE = str(_TTS_DECL.get("bitrate", "192k"))
 AAC_BITRATE = "96k"
-MAX_CHARS_PER_TTS = 300
 RETAIL_SAMPLE_SECONDS = 60   # iteration convention (Ty, 2026-11-22): 60s samples
 
 # Pinned weights: same input + same recipe = same model. The QwenEmotion
 # 0.6B ships inside this snapshot (qwen0.6bemo4-merge/).
-INDEXTTS_REPO = "IndexTeam/IndexTTS-2.5"
-INDEXTTS_REVISION = "c39ce5ba981572cb187443877ff559dfb246ce63"
+INDEXTTS_REPO = str(_MODEL_DECL.get("repo", "IndexTeam/IndexTTS-2.5"))
+INDEXTTS_REVISION = str(_MODEL_DECL.get("revision", "c39ce5ba981572cb187443877ff559dfb246ce63"))
+MASTERING = load_mastering_config("ggardner-indextts")
 
-DEFAULT_SEED = 1234
+
+def declared_seed() -> int:
+    try:
+        return int(_TTS_DECL.get("seed", 1234))
+    except (TypeError, ValueError):
+        return 1234
+
+
+def declared_chunk_size() -> int:
+    try:
+        value = int(_TTS_DECL.get("chunk_size", 300))
+    except (TypeError, ValueError):
+        value = 300
+    return max(1, value)
 
 
 # ---------------------------------------------------------------------------
@@ -294,12 +309,21 @@ def prepend_seam_pauses(wav_list: list[pathlib.Path], temp_dir: pathlib.Path,
     return out
 
 
+def declared_style_prompt(style: str) -> str:
+    """The declared j2 path for a style (recipe.yaml styles[].prompt)."""
+    for entry in MANIFEST.get("styles", []):
+        if entry.get("name") == style:
+            return str(entry.get("prompt") or "")
+    return ""
+
+
 def style_text(style: str) -> str:
     """The raw style guide (styles/*.j2) — fed to the ANNOTATOR as the
     emotional baseline; the engine itself never sees it."""
-    path = STYLES_DIR / f"{style}.j2"
-    if not path.exists():
-        path = STYLES_DIR / "neutral.j2"
+    path_text = declared_style_prompt(style) or declared_style_prompt("neutral")
+    if not path_text:
+        raise ValueError(f"recipe.yaml declares no styles[].prompt for style {style!r}")
+    path = RECIPE_DIR / path_text
     return " ".join(line.strip() for line in path.read_text().splitlines() if line.strip())
 
 
@@ -907,7 +931,7 @@ def main() -> int:
         cover_env = os.environ.get("COVER_ART", "")
         if cover_env and pathlib.Path(cover_env).exists():
             cover_path = pathlib.Path(cover_env)
-    seed = int(os.environ.get("RECIPE_SEED", str(DEFAULT_SEED)))
+    seed = int(os.environ.get("RECIPE_SEED", str(declared_seed())))
 
     use_qwen_emo = qwen_emo_enabled()
     bf16 = bf16_enabled()
@@ -1079,7 +1103,7 @@ def main() -> int:
             direction = direction_from_cues((annotation_cues.get(seg_id) or {}).get("cues"),
                                             contract.max_direction_words) if contract.configured else None
             tts_text = apply_pronunciation(text, pronunciation, seg_id)
-            chunks = chunk_text(tts_text)
+            chunks = chunk_text(tts_text, declared_chunk_size())
             for j, chunk in enumerate(chunks):
                 wav_name = f"{seg_id}-{j:02d}.wav" if len(chunks) > 1 else f"{seg_id}.wav"
                 wav_path = ch_temp_dir / wav_name
@@ -1174,7 +1198,8 @@ def main() -> int:
     log.info("Mastering audio...")
     mastered_dir = pathlib.Path(temp_dir) / "mastered"
     mastered_dir.mkdir(parents=True, exist_ok=True)
-    rt_af = room_tone_af(declared_room_tone_head_ms(), declared_room_tone_tail_ms())
+    rt_af = MASTERING.room_tone_af()
+    mastering_af = MASTERING.filter()
 
     mastered_chapters: list[pathlib.Path] = []
     for ch in chapter_info:
@@ -1182,7 +1207,7 @@ def main() -> int:
             mastered_chapters.append(ch["mastered"])
             continue
         mastered = mastered_dir / f"chapter-{ch['chapter']:03d}.wav"
-        master_wav(ch["wav"], mastered, declared_target_lufs(), PACK_SAMPLE_RATE, rt_af)
+        master_wav(ch["wav"], mastered, audio_filter=mastering_af, room_tone_af=rt_af)
         # #184: gate the mastered chapter BEFORE checkpointing it — a leak
         # found after the copy is a leak the retry ships from the checkpoint.
         try:
@@ -1200,8 +1225,8 @@ def main() -> int:
 
     mastered_opening = mastered_dir / "opening.wav"
     mastered_closing = mastered_dir / "closing.wav"
-    master_wav(opening_wav, mastered_opening, declared_target_lufs(), PACK_SAMPLE_RATE, rt_af)
-    master_wav(closing_wav, mastered_closing, declared_target_lufs(), PACK_SAMPLE_RATE, rt_af)
+    master_wav(opening_wav, mastered_opening, audio_filter=mastering_af, room_tone_af=rt_af)
+    master_wav(closing_wav, mastered_closing, audio_filter=mastering_af, room_tone_af=rt_af)
 
     # #184 / #175: the opening credits must read this book's title and author.
     try:
@@ -1278,7 +1303,11 @@ def main() -> int:
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }, indent=2))
 
-    acx = acx_verdict(full_wav)
+    acx = acx_verdict(
+        full_wav,
+        max_peak_db=MASTERING.max_peak_db,
+        max_noise_floor_db=MASTERING.max_noise_floor_db,
+    )
     log.info("ACX measured: LUFS=%s peak=%s dB floor=%s dB -> compliant=%s",
              acx["measured"]["integrated_lufs"], acx["measured"]["true_peak_db"],
              acx["measured"]["noise_floor_db"], acx["acx_compliant"])
@@ -1395,26 +1424,15 @@ def declared_overlap_ms() -> int:
 
 
 def declared_target_lufs() -> float:
-    try:
-        return float((MANIFEST.get("mastering") or {}).get("target_rms_db", -18.0))
-    except (TypeError, ValueError):
-        return -18.0
+    return MASTERING.target_rms_db
 
 
 def declared_room_tone_head_ms() -> int:
-    rt = ((MANIFEST.get("mastering") or {}).get("room_tone_ms")) or {}
-    try:
-        return max(0, int(rt.get("head", 0)))
-    except (TypeError, ValueError):
-        return 0
+    return MASTERING.room_tone_head_ms
 
 
 def declared_room_tone_tail_ms() -> int:
-    rt = ((MANIFEST.get("mastering") or {}).get("room_tone_ms")) or {}
-    try:
-        return max(0, int(rt.get("tail", 0)))
-    except (TypeError, ValueError):
-        return 0
+    return MASTERING.room_tone_tail_ms
 
 
 if __name__ == "__main__":

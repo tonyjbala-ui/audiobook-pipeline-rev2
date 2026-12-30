@@ -75,11 +75,11 @@ def _install_supervisor_files(host, prefix: str, state: dict | None = None) -> N
     tts_yaml = apply_endpoints_to_config_yaml(tts_yaml, coordinator_url, redis_host)
     # #319: state's working_hours must reach the rendered file — the repo
     # template ships enabled: true (22:00-08:00 America/New_York) while
-    # install state says disabled. Audit of the other state fields this file
-    # reads: queues, node.mode, coordinator_ca_file and redis.port are still
-    # not rendered (dispatch is gated by the coordinator's allowed_queues;
-    # the rest are reported for follow-up), so working_hours is the only
-    # block applied here.
+    # install state says disabled. State queues are enforced by the
+    # coordinator's allowed_queues/effective_queues, and node.mode is not a
+    # state-file field; coordinator_ca_file reaches the supervisor via
+    # node.env (COORDINATOR_CA_FILE) and redis.port via REDIS_PORT env
+    # expansion in config/supervisor.yaml.
     # #327: LLM endpoints are coordinator-owned and delivered on job claim;
     # neither supervisor.yaml nor node.env carries LLM credentials.
     host.write(

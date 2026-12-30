@@ -32,6 +32,8 @@ redis_advertise: 10.0.0.5
 # Set s3_access_key and s3_secret_key with them when S3 is enabled.
 s3_endpoint: ""
 s3_bucket: ""
+s3_access_key: ""
+s3_secret_key: ""
 
 # Leave empty to let the CLI generate the operator API key.
 # The CLI writes it to API_KEY_OPERATOR in coordinator.env.
@@ -47,6 +49,6 @@ redis_password: ""
 # The CLI writes it to POSTGRES_PASSWORD in coordinator.env.
 postgres_password: ""
 
-tls:
-  # off for the dev stand. Any other layout uses HTTPS in front of port 8000.
-  mode: off
+# Optional preseeded agent key (#106); separate from the operator key.
+# Leave empty unless an agent client needs its own key.
+agent_api_key: ""

@@ -261,6 +261,14 @@ def test_synthesize_chunk_writes_atomically_on_success(tmp_path, monkeypatch):
     assert list(tmp_path.glob(".*.tmp.wav")) == []
 
 
+def test_recipe_constants_come_from_manifest_and_shared_mastering():
+    assert recipe_run.TTS_SAMPLE_RATE == recipe_run.T["sample_rate"]
+    assert recipe_run.MP3_BITRATE == recipe_run.T["bitrate"]
+    assert recipe_run.MASTERING.recipe == "openai-tts"
+    assert recipe_run.MASTERING.target_rms_db == -18.0
+    assert "I=-18.0" in recipe_run.MASTERING.filter()
+
+
 def test_configured_chunk_size_precedence_and_recipe_default():
     assert recipe_run.configured_chunk_size({}, {}) == 1200
     assert recipe_run.configured_chunk_size({}, {"chunk_size": 800}) == 800
