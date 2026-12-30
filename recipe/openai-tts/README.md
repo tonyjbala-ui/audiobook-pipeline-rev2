@@ -45,30 +45,44 @@ Everything else stays GPU-or-fail.
 
 ## Contract
 
-- One speech call per chunk. Chunk size precedence is endpoint override
-  (`TTS_API_CHUNK_SIZE` from the coordinator claim `chunk_size`) >
+- One speech call per packed chunk (#373). Chunk size precedence is endpoint
+  override (`TTS_API_CHUNK_SIZE` from the coordinator claim `chunk_size`) >
   `recipe.yaml tts.chunk_size` > 1200 chars. The default was raised from 300
   to 1200 chars (#363): field data from Snow-Shoe Thompson (11,859 words, one
   chapter) showed 330+ API calls at 300 chars (~1 req/3 s on OpenRouter) and
   could not finish within a direct Google Tier 1 100 req/day allowance.
-  1200 chars cuts that book to roughly 80-100 calls with fewer seams and
-  stays well under the 4096-char OpenAI `/v1/audio/speech` input limit.
-  Tradeoff: call count/quota and seam prosody improve with larger chunks while
-  failure granularity grows; per-chunk checkpoints and retry/backoff bound the
-  loss to the in-flight chunk. Operators on endpoints with a lower input cap
-  can set `chunk_size` on the endpoint or in `recipe.yaml`.
-- Short trailing fragments (under `tts.min_chunk_chars`, default 35 chars) are
-  merged into the previous chunk (or the following chunk for a leading
-  fragment) while the result stays within the merge ceiling
-  `min(tts.hard_max_chars, chunk_size + min_chunk_chars)`; `tts.hard_max_chars`
-  defaults to 4096 (the OpenAI speech input limit). If a configured hard
-  ceiling leaves no room, the fragment stays separate rather than exceeding
-  it. Chunk splitting
-  uses a feasible abbreviation guard so `Mr.`, `Dr.`, `U.S.`, `e.g.`, and
-  initials such as `John A. Smith` do not force a boundary. The guard is
-  heuristic: a period after a listed abbreviation or initial that truly ends
-  a sentence is kept with the next text; the word-boundary split still
-  enforces the size cap.
+  At 1200 chars the same book made 142 body calls (63,864 chars) before
+  packing; packing consecutive same-style segments brings that to about 54
+  body calls (plus 2 credits), with fewer seams and well under the 4096-char
+  OpenAI `/v1/audio/speech` input limit. Tradeoff: call count/quota and seam
+  prosody improve with larger chunks while failure granularity grows;
+  per-chunk checkpoints and retry/backoff bound the loss to the in-flight
+  packed chunk. Operators on endpoints with a lower input cap can set
+  `chunk_size` on the endpoint or in `recipe.yaml`.
+- Packing rules (#373): consecutive segments with identical performance style
+  and direction are packed into one speech call up to `chunk_size`, the
+  smaller of the configured `tts.chunk_size` and `tts.hard_max_chars`.
+  Packing never crosses chapter, style, or direction boundaries; opening and
+  closing credits stay separate standalone calls, and non-narrated
+  frontmatter/backmatter is filtered before planning. `chunk_size` is a
+  strict cap measured on the rendered endpoint input (post-pronunciation text,
+  including the single spaces inserted between packed segments). A single
+  segment longer than the cap still splits within itself at sentence/word
+  boundaries. Pronunciation lexicon rendering happens per constituent segment
+  before packing, so each segment's spans apply at their own offsets and the
+  clean script/EPUB are never edited. `annotated-script.json` records a
+  `chunks` list (`chapter`, `index`, `segment_ids`, `style`, `direction`,
+  `checkpoint`) mapping every packed call back to its constituent segment IDs.
+- Short fragments (under `tts.min_chunk_chars`, default 35 chars) merge into
+  a neighbouring chunk only within the same style/direction group and never
+  past the configured chunk cap (the smaller of `tts.chunk_size` and
+  `tts.hard_max_chars`; `tts.hard_max_chars` defaults to 4096, the OpenAI
+  speech input limit). If the cap leaves no room, the fragment stays separate
+  rather than exceeding it. Chunk splitting uses a feasible abbreviation guard
+  so `Mr.`, `Dr.`, `U.S.`, `e.g.`, and initials such as `John A. Smith` do
+  not force a boundary. The guard is heuristic: a period after a listed
+  abbreviation or initial that truly ends a sentence is kept with the next
+  text; the word-boundary split still enforces the size cap.
 - Response bytes are converted to mono WAV at 24000 Hz with ffmpeg before
   the standard mastering chain.
 - Retry/backoff (#363): HTTP 429 and 5xx responses retry up to
@@ -79,23 +93,32 @@ Everything else stays GPU-or-fail.
   never retried. Exhaustion fails loudly with HTTP status, attempt count,
   max retries, last Retry-After/backoff, and response detail; no chunk is
   silently skipped and partial audio is never returned as success.
-- Per-chunk checkpoints (#362): each completed chunk is written atomically
-  (write-then-rename) to a flat
+- Per-chunk checkpoints (#362, #373): each completed packed chunk is written
+  atomically (write-then-rename) to a flat
   `CHECKPOINT_DIR/chapter-NNN-chunk-IIII-<hash>.wav` file before the next call.
-  The hash covers chunk text plus model, voice, base URL, response format,
-  and output sample rate, so changed script/chunking/recipe/voice/endpoint
-  config never silently reuses stale audio; mismatched files are invalidated
-  with a warning and only affected chunks are re-called. Resume skips any
-  completed chunk checkpoint and never re-calls it. The flat
-  `chapter-*.wav` naming is persisted/restored by the existing worker
-  checkpoint mechanism. Once a chapter masters, the chunk files roll up into
-  the existing mastered `chapter-NNN.wav` checkpoint and are removed; loading
-  an existing chapter checkpoint ignores chunk files and cleans orphans.
+  A packed chunk is one checkpoint unit. The identity hash (v2) covers the
+  rendered packed chunk text, its constituent `segment_ids`, style, direction,
+  and audio-determining config (model, voice, base URL, response format,
+  output sample rate), so changed script text, packing, chunk_size,
+  style/direction, lexicon rendering, recipe, voice, or endpoint config never
+  silently reuses stale audio; mismatched files are invalidated with a warning
+  and only affected packed chunks are re-called. Re-planning with the same
+  inputs/config is deterministic and reuses completed packed chunks on resume.
+  Pre-packing v1 per-chunk checkpoints (including those left by an in-flight
+  job on upgrade) are invalidated and re-called, never reused under the new
+  packed identity; completed mastered `chapter-NNN.wav` checkpoints use the
+  unchanged format/name and still load. The flat `chapter-*.wav` naming is
+  persisted/restored by the existing worker checkpoint mechanism. Once a
+  chapter masters, the chunk files roll up into the existing mastered
+  `chapter-NNN.wav` checkpoint and are removed; loading an existing chapter
+  checkpoint ignores chunk files and cleans orphans.
 - Pronunciation lexicon uptake (#352) is declared explicitly in
   `engine/capabilities.yaml`: this plain-text-only endpoint has no phoneme or
   instruct channel, so operator alias respellings are applied in the
-  performance layer only; phoneme entries fail loudly. The clean script and
-  EPUB are never edited.
+  performance layer only; phoneme entries fail loudly. Lexicon spans are
+  applied per constituent segment when composing a packed TTS chunk, so
+  offsets and override/generated behavior are unchanged by packing. The clean
+  script and EPUB are never edited.
 - Fail loudly (nonzero exit) on missing config or a failed speech call; the
   worker reports the endpoint's HTTP status code through `/jobs/{id}/fail`.
 - Run the shared duration-vs-word-count QC gate (#366): finished chapter and

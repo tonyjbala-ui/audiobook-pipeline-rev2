@@ -305,11 +305,16 @@ def write_annotated_script(
     engine: str,
     cues_map: dict[str, dict[str, Any]],
     pronunciation: dict[str, Any] | None = None,
+    *,
+    chunks: list[dict[str, Any]] | None = None,
 ) -> None:
     """Metadata-only cues keyed by segment ID; no second text copy.
 
     The pronunciation component (#352) is metadata too: per-segment entries
     anchored to clean-script word spans and the recipe's declared uptake.
+    Recipes that pack multiple segments into one TTS call (#373) pass
+    ``chunks`` metadata mapping each packed chunk to its constituent segment
+    IDs; the clean script itself is still never copied or edited.
     """
     record: dict[str, Any] = {
         "engine": engine,
@@ -324,4 +329,6 @@ def write_annotated_script(
     }
     if pronunciation is not None:
         record["pronunciation"] = pronunciation
+    if chunks is not None:
+        record["chunks"] = chunks
     path.write_text(json.dumps(record, indent=2))

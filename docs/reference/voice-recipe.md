@@ -39,21 +39,31 @@ coordinator has a live endpoint model.
 
 ### Resilience, chunk sizing, and resumability (#362, #363)
 
-- **Chunk sizing:** precedence is endpoint `chunk_size` (claim handoff to
-  `TTS_API_CHUNK_SIZE`) > `recipe.yaml tts.chunk_size` > 1200 chars. The
-  default was raised from 300 to 1200: field data (Snow-Shoe Thompson, 11,859
-  words, one chapter) made 330+ calls at 300 chars and could not fit a
-  Google Tier 1 100 req/day allowance; 1200 chars brings that book to roughly
-  80-100 calls and stays under the 4096-char OpenAI speech input limit.
-  Larger chunks improve call count/quota and seam prosody but lose more audio
-  per failed call; per-chunk checkpoints and retry cap that loss. Fragments
-  under `tts.min_chunk_chars` (default 35) merge into a neighbour chunk while
-  the result stays within `min(tts.hard_max_chars, chunk_size +
-  min_chunk_chars)` (`hard_max_chars` default 4096), and common abbreviations/initials
-  (`Mr.`, `Dr.`, `U.S.`, `John A.`) do not force boundaries. The abbreviation
-  guard is heuristic; a real sentence end after an abbreviation is kept with
-  the next sentence, while the word-boundary split still enforces the size
-  limit.
+- **Chunk sizing and packing (#373):** precedence is endpoint `chunk_size`
+  (claim handoff to `TTS_API_CHUNK_SIZE`) > `recipe.yaml tts.chunk_size` >
+  1200 chars. The default was raised from 300 to 1200: field data (Snow-Shoe
+  Thompson, 11,859 words, one chapter) made 330+ calls at 300 chars and could
+  not fit a Google Tier 1 100 req/day allowance; 1200 chars made 142 body
+  calls (63,864 chars) before packing, and packing consecutive same-style
+  segments brings that to about 54 body calls (plus 2 credits), staying under
+  the 4096-char OpenAI speech input limit. Consecutive segments with identical
+  style and direction pack into one speech call up to the strict cap
+  `min(tts.chunk_size, tts.hard_max_chars)`; packing never crosses chapter,
+  style, or direction boundaries, and credits remain separate calls. The cap
+  is measured on rendered endpoint input (post-pronunciation text including
+  inter-segment spaces); a single oversized segment still splits within
+  itself. Lexicon spans render per constituent segment before packing, and
+  `annotated-script.json` records a `chunks` mapping from each packed chunk
+  to its constituent segment IDs (chapter, index, segment_ids, style,
+  direction, checkpoint). Larger chunks improve call count/quota and seam
+  prosody but lose more audio per failed call; per-chunk checkpoints and retry
+  cap that loss. Fragments under `tts.min_chunk_chars` (default 35) merge into
+  a neighbour chunk only within the same style/direction group and never past
+  the configured cap (`hard_max_chars` default 4096), and common
+  abbreviations/initials (`Mr.`, `Dr.`, `U.S.`, `John A.`) do not force
+  boundaries. The abbreviation guard is heuristic; a real sentence end after
+  an abbreviation is kept with the next sentence, while the word-boundary
+  split still enforces the size limit.
 - **Retry/backoff:** HTTP 429 and 5xx responses retry up to
   `tts.retry.max_retries` (default 4 retries, 5 attempts) with capped
   exponential backoff (`base_delay_seconds` 1.0, `max_delay_seconds` 30.0),
@@ -62,13 +72,21 @@ coordinator has a live endpoint model.
   HTTP-date) is honored exactly; non-transient 4xx is not retried. Exhaustion
   fails loudly with status, attempts, max retries, last Retry-After/backoff,
   and body detail.
-- **Per-chunk checkpoints:** each completed chunk is written atomically to
-  `CHECKPOINT_DIR/chapter-NNN-chunk-IIII-<hash>.wav`; the hash covers chunk
-  text and audio-determining config (model, voice, base URL, response format,
-  sample rate). Resume skips completed chunks and never re-calls them; stale
-  hashes are invalidated loudly and only affected chunks are re-called. The
-  flat `chapter-*.wav` names ride the existing worker checkpoint
-  persistence/restore. When a chapter masters, chunks roll up into mastered
+- **Per-chunk checkpoints (#362, #373):** each completed packed chunk is
+  written atomically to `CHECKPOINT_DIR/chapter-NNN-chunk-IIII-<hash>.wav`; a
+  packed chunk is one checkpoint unit. The identity hash (v2) covers the
+  rendered packed chunk text, constituent segment IDs, style, direction, and
+  audio-determining config (model, voice, base URL, response format, sample
+  rate). Re-planning with the same inputs/config is deterministic and resume
+  skips completed packed chunks without re-calling them; a changed text,
+  chunk_size, style/direction, lexicon rendering, or endpoint config changes
+  the hash and invalidates stale packed checkpoints loudly, so only affected
+  chunks are re-called and stale audio is never silently reused. Pre-packing
+  v1 per-chunk checkpoints (including an in-flight job's old checkpoints on
+  upgrade) are invalidated and re-called; completed mastered `chapter-NNN.wav`
+  checkpoints use the unchanged format/name and still load. The flat
+  `chapter-*.wav` names ride the existing worker checkpoint persistence/
+  restore. When a chapter masters, chunks roll up into mastered
   `chapter-NNN.wav` and are removed; existing chapter checkpoints still load
   and orphan chunk files are cleaned.
 
@@ -246,8 +264,11 @@ pronunciation:
   clean narrator script, compiled into the annotated script's `pronunciation`
   component (metadata keyed by segment ID and clean-script word span with a
   declared `uptake` record), and rendered only when the recipe composes TTS
-  input. The clean script, book EPUB, and narrator script are never edited;
-  cues never reach the EPUB.
+  input. When `openai-tts` packs consecutive same-style/direction segments
+  (#373), each constituent segment's spans render at their own offsets before
+  the packed call is composed, and `annotated-script.json` records the
+  packed-chunk-to-segment-ID mapping in `chunks`. The clean script, book EPUB,
+  and narrator script are never edited; cues never reach the EPUB.
 - **Uptake:** if `phoneme.supported` is true, entries must supply a phoneme
   reading in a declared alphabet and it is rendered by the declared renderer
   (`bracket_tokens` wraps each phoneme token for CosyVoice; `angle_inline`
@@ -287,8 +308,8 @@ pronunciation:
 | `sample_rate` | int | Yes | Audio sample rate (Hz) |
 | `bitrate` | string | No | Audio bitrate where the recipe reads it (ggardner/openai) |
 | `chunk_size` | int | No | Characters per TTS call (openai-tts default 1200; GPU recipes default 300; endpoint override wins for openai-tts) |
-| `min_chunk_chars` | int | No | Merge shorter fragments into a neighbour chunk (openai-tts default 35; 0 disables) |
-| `hard_max_chars` | int | No | Absolute ceiling for a merged chunk (openai-tts default 4096) |
+| `min_chunk_chars` | int | No | Merge shorter fragments into a neighbour chunk within the same style/direction and chunk cap (openai-tts default 35; 0 disables) |
+| `hard_max_chars` | int | No | Absolute ceiling for a packed/merged chunk; packing caps at `min(chunk_size, hard_max_chars)` (openai-tts default 4096) |
 | `overlap_ms` | int | No | Crossfade between chunks |
 | `retry.max_retries` | int | No | Retries after the first attempt on HTTP 429/5xx (openai-tts default 4) |
 | `retry.base_delay_seconds` | float | No | Exponential backoff base (openai-tts default 1.0) |

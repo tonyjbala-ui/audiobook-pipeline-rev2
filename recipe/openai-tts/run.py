@@ -10,13 +10,17 @@ Stages:
      engine declares no annotation contract (no inline tags, no instruct
      channel), so this pass runs clean-text only.
   2. TTS via the OpenAI-compatible API (recipe/openai-tts/tts_api.py): one
-     speech call per chunk, chunks serial within a chapter. Chunk size and
+     speech call per packed chunk, chunks serial within a chapter (#373).
+     Consecutive segments with identical style/direction pack up to the
+     configured chunk_size (a strict cap on rendered endpoint input); chapters,
+     styles, directions, and credits are hard boundaries. Chunk size and
      retry/backoff are configured from recipe.yaml/env (#363). Each completed
-     chunk is written atomically to a per-chunk checkpoint in CHECKPOINT_DIR
-     keyed by its text and audio-determining config (#362); a resumed run never
-     re-calls a completed chunk. The response bytes are converted to a mono WAV
-     at the declared sample rate (24000) with ffmpeg before the pipeline's
-     standard mastering.
+     packed chunk is written atomically to a per-chunk checkpoint in
+     CHECKPOINT_DIR keyed by its rendered text, constituent segment IDs,
+     style/direction, and audio-determining config (#362); a resumed run never
+     re-calls a completed chunk and invalidates stale packing plans. The
+     response bytes are converted to a mono WAV at the declared sample rate
+     (24000) with ffmpeg before the pipeline's standard mastering.
   3. Mastering (ffmpeg loudnorm to -18 LUFS + room tone). On chapter
      completion the per-chunk checkpoints roll up into the mastered
      chapter-NNN.wav checkpoint and are cleaned up.
@@ -37,6 +41,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from dataclasses import dataclass
 from typing import Any
 
 import yaml
@@ -66,7 +71,7 @@ from common.qc import (
     evaluate_duration_gate,
     load_wpm_band,
 )
-from common.text import chunk_text, filter_narrated_chapters, merge_short_fragments
+from common.text import chunk_text, filter_narrated_chapters
 from common.lexicon import (
     LexiconError,
     apply_pronunciation,
@@ -111,6 +116,21 @@ DEFAULT_MIN_CHUNK_CHARS = 35
 DEFAULT_HARD_MAX_CHARS = 4096
 RETAIL_SAMPLE_SECONDS = 60
 _CHAPTER_CHECKPOINT_RE = re.compile(r"^chapter-(\d+)\.wav$")
+# #373: packed chunks have their own checkpoint identity (constituent segment
+# IDs + style + direction + rendered endpoint text). Bumping from v1 makes
+# pre-packing checkpoints for multi-segment chapters invalid rather than
+# silently reused under a different packed-text identity.
+TTS_PACKING_VERSION = 2
+
+
+@dataclass(frozen=True)
+class PlannedChunk:
+    """One TTS call's rendered input plus its constituent script segments."""
+
+    text: str
+    segment_ids: tuple[str, ...]
+    style: str = ""
+    direction: str | None = None
 
 
 def _positive_int(value: Any, default: int) -> int:
@@ -233,18 +253,28 @@ def make_silence_wav_stub(out_wav: pathlib.Path, seconds: float) -> None:
 
 
 def chunk_cache_key(
-    text: str, settings: TTSSettings, sample_rate: int = TTS_SAMPLE_RATE
+    text: str,
+    settings: TTSSettings,
+    sample_rate: int = TTS_SAMPLE_RATE,
+    *,
+    segment_ids: tuple[str, ...] | list[str] = (),
+    style: str = "",
+    direction: str | None = None,
 ) -> str:
-    """Hash the inputs that determine a chunk's audio (#362).
+    """Hash the inputs that determine a chunk's audio and packing identity (#362, #373).
 
-    A change to the chunk text (script text, chunking, applied pronunciation)
-    or to recipe/endpoint audio config (model, voice, base URL, response
-    format, output sample rate) yields a different key, so stale audio is
-    never silently reused.
+    A change to the packed endpoint text (script text, chunking, applied
+    pronunciation), the constituent segment mapping, packing style/direction,
+    or recipe/endpoint audio config (model, voice, base URL, response format,
+    output sample rate) yields a different key, so stale audio is never
+    silently reused.
     """
     payload = {
-        "version": 1,
+        "version": TTS_PACKING_VERSION,
         "text": text,
+        "segment_ids": [str(segment_id) for segment_id in segment_ids],
+        "style": str(style or ""),
+        "direction": direction if direction else None,
         "model": settings.model,
         "voice": settings.voice,
         "base_url": settings.base_url,
@@ -262,10 +292,17 @@ def chunk_checkpoint_path(
     text: str,
     settings: TTSSettings,
     sample_rate: int = TTS_SAMPLE_RATE,
+    *,
+    segment_ids: tuple[str, ...] | list[str] = (),
+    style: str = "",
+    direction: str | None = None,
 ) -> pathlib.Path:
     """Flat chapter-prefixed name so the worker's chapter-*.wav checkpoint
     persistence/restore handles per-chunk checkpoints without changes."""
-    key = chunk_cache_key(text, settings, sample_rate)
+    key = chunk_cache_key(
+        text, settings, sample_rate,
+        segment_ids=segment_ids, style=style, direction=direction,
+    )
     return pathlib.Path(checkpoint_dir) / (
         f"chapter-{chapter_num:03d}-chunk-{chunk_index:04d}-{key}.wav"
     )
@@ -330,6 +367,253 @@ def load_chapter_checkpoints(
     return existing
 
 
+def _effective_chunk_limit(chunk_size: int, hard_max_chars: int) -> int:
+    """Strict endpoint input cap: the smaller of chunk_size and hard_max_chars."""
+    limit = max(1, int(chunk_size))
+    try:
+        hard_max = int(hard_max_chars)
+    except (TypeError, ValueError):
+        hard_max = limit
+    if hard_max >= 1:
+        limit = min(limit, hard_max)
+    return limit
+
+
+def chapter_default_style(chapter: dict[str, Any], default_style: str = "") -> str:
+    for key in ("style", "performance_style"):
+        value = chapter.get(key)
+        if value is not None and str(value).strip():
+            return str(value).strip()
+    return str(default_style or "").strip()
+
+
+def segment_style(segment: dict[str, Any], default_style: str = "") -> str:
+    for key in ("style", "performance_style"):
+        value = segment.get(key)
+        if value is not None and str(value).strip():
+            return str(value).strip()
+    return str(default_style or "").strip()
+
+
+def segment_direction(
+    segment: dict[str, Any],
+    seg_id: str,
+    annotation_cues: dict[str, dict[str, Any]] | None = None,
+) -> str | None:
+    explicit = segment.get("direction")
+    if explicit is not None and str(explicit).strip():
+        return str(explicit).strip()
+    entry = (annotation_cues or {}).get(seg_id) or {}
+    cues = entry.get("cues") or {}
+    direction = str(cues.get("direction") or "").strip()
+    return direction or None
+
+
+def _combine_chunks(parts: list[PlannedChunk]) -> PlannedChunk:
+    segment_ids: list[str] = []
+    for part in parts:
+        for seg_id in part.segment_ids:
+            if seg_id not in segment_ids:
+                segment_ids.append(seg_id)
+    return PlannedChunk(
+        text=" ".join(part.text for part in parts),
+        segment_ids=tuple(segment_ids),
+        style=parts[0].style,
+        direction=parts[0].direction,
+    )
+
+
+def _merge_short_groups(
+    chunks: list[PlannedChunk],
+    *,
+    max_chars: int,
+    min_chunk_chars: int,
+    hard_max_chars: int,
+) -> list[PlannedChunk]:
+    """Boundary-aware short-fragment merge (#363) under the strict chunk cap.
+
+    Never merges across style/direction groups and never exceeds the effective
+    chunk limit (the smaller of chunk_size and hard_max_chars).
+    """
+    max_chars = max(1, int(max_chars))
+    min_chunk_chars = max(0, int(min_chunk_chars))
+    if min_chunk_chars <= 0 or len(chunks) <= 1:
+        return chunks
+    hard_max_chars = max(max_chars, int(hard_max_chars))
+    merge_ceiling = min(hard_max_chars, max_chars + min_chunk_chars)
+
+    groups: list[list[PlannedChunk]] = []
+    for chunk in chunks:
+        key = (chunk.style, chunk.direction)
+        if groups and (groups[-1][0].style, groups[-1][0].direction) == key:
+            groups[-1].append(chunk)
+        else:
+            groups.append([chunk])
+
+    result: list[PlannedChunk] = []
+    for group in groups:
+        if len(group) <= 1:
+            result.extend(group)
+            continue
+        merged: list[PlannedChunk] = []
+        for chunk in group:
+            if (
+                merged
+                and len(chunk.text) < min_chunk_chars
+                and len(merged[-1].text) + 1 + len(chunk.text) <= merge_ceiling
+            ):
+                merged[-1] = _combine_chunks([merged[-1], chunk])
+            else:
+                merged.append(chunk)
+        combined: list[PlannedChunk] = []
+        for index, chunk in enumerate(merged):
+            if (
+                len(chunk.text) < min_chunk_chars
+                and index + 1 < len(merged)
+                and len(chunk.text) + 1 + len(merged[index + 1].text) <= merge_ceiling
+            ):
+                merged[index + 1] = _combine_chunks([chunk, merged[index + 1]])
+            else:
+                combined.append(chunk)
+        if (
+            len(combined) > 1
+            and len(combined[-1].text) < min_chunk_chars
+            and len(combined[-2].text) + 1 + len(combined[-1].text) <= hard_max_chars
+        ):
+            combined[-2] = _combine_chunks([combined[-2], combined[-1]])
+            combined.pop()
+        result.extend(combined)
+    return result
+
+
+def plan_chapter_chunks(
+    chapter: dict[str, Any],
+    pronunciation: dict[str, Any],
+    chunk_size: int,
+    *,
+    style: str = "",
+    annotation_cues: dict[str, dict[str, Any]] | None = None,
+    min_chunk_chars: int = DEFAULT_MIN_CHUNK_CHARS,
+    hard_max_chars: int = DEFAULT_HARD_MAX_CHARS,
+) -> list[PlannedChunk]:
+    """Pack consecutive same-style/direction segments into TTS calls (#373).
+
+    chunk_size is a strict cap measured on the rendered endpoint input
+    (post-pronunciation text, including the single spaces inserted between
+    packed segments), bounded further by hard_max_chars. Chapters are planned
+    independently, so packing never crosses chapter boundaries. Segments with
+    a different style or direction always start a new chunk. A single segment
+    longer than the cap splits within itself at sentence/word boundaries just
+    as before. Lexicon rendering happens per constituent segment before
+    packing, preserving each segment's own spans and never editing clean text.
+    """
+    limit = _effective_chunk_limit(chunk_size, hard_max_chars)
+    default_style = chapter_default_style(chapter, style)
+    chunks: list[PlannedChunk] = []
+    current: PlannedChunk | None = None
+
+    for i, seg in enumerate(chapter.get("segments", [])):
+        seg_id = str(seg.get("id", f"seg-{i:03d}"))
+        raw_text = str(seg.get("text", ""))
+        if not raw_text.strip():
+            continue
+        rendered = apply_pronunciation(raw_text, pronunciation, seg_id).strip()
+        if not rendered:
+            continue
+        seg_style = segment_style(seg, default_style)
+        seg_direction = segment_direction(seg, seg_id, annotation_cues)
+
+        if len(rendered) > limit:
+            if current is not None:
+                chunks.append(current)
+                current = None
+            for subchunk in chunk_text(
+                rendered,
+                limit,
+                min_chunk_chars=0,
+                hard_max_chars=limit,
+                avoid_abbreviation_splits=True,
+            ):
+                chunks.append(
+                    PlannedChunk(subchunk, (seg_id,), seg_style, seg_direction)
+                )
+            continue
+
+        if current is not None and (
+            current.style != seg_style or current.direction != seg_direction
+        ):
+            chunks.append(current)
+            current = None
+
+        if current is None:
+            current = PlannedChunk(rendered, (seg_id,), seg_style, seg_direction)
+            continue
+
+        candidate_text = f"{current.text} {rendered}"
+        if len(candidate_text) <= limit:
+            current = PlannedChunk(
+                candidate_text,
+                current.segment_ids + (seg_id,),
+                current.style,
+                current.direction,
+            )
+        else:
+            chunks.append(current)
+            current = PlannedChunk(rendered, (seg_id,), seg_style, seg_direction)
+
+    if current is not None:
+        chunks.append(current)
+
+    return _merge_short_groups(
+        chunks,
+        max_chars=limit,
+        min_chunk_chars=min_chunk_chars,
+        hard_max_chars=limit,
+    )
+
+
+def plan_chapter_packing(
+    chapter: dict[str, Any],
+    chapter_num: int,
+    pronunciation: dict[str, Any],
+    settings: TTSSettings,
+    chunk_size: int,
+    checkpoint_dir: pathlib.Path,
+    *,
+    min_chunk_chars: int = DEFAULT_MIN_CHUNK_CHARS,
+    hard_max_chars: int = DEFAULT_HARD_MAX_CHARS,
+    style: str = "",
+    annotation_cues: dict[str, dict[str, Any]] | None = None,
+) -> tuple[list[PlannedChunk], list[pathlib.Path]]:
+    """Plan packed chunks and their checkpoint paths; invalidate stale chunks."""
+    planned = plan_chapter_chunks(
+        chapter,
+        pronunciation,
+        chunk_size,
+        style=style,
+        annotation_cues=annotation_cues,
+        min_chunk_chars=min_chunk_chars,
+        hard_max_chars=hard_max_chars,
+    )
+    wav_list: list[pathlib.Path] = []
+    expected_names: set[str] = set()
+    for chunk_index, planned_chunk in enumerate(planned):
+        cp_path = chunk_checkpoint_path(
+            checkpoint_dir,
+            chapter_num,
+            chunk_index,
+            planned_chunk.text,
+            settings,
+            segment_ids=planned_chunk.segment_ids,
+            style=planned_chunk.style,
+            direction=planned_chunk.direction,
+        )
+        wav_list.append(cp_path)
+        expected_names.add(cp_path.name)
+    cleanup_stale_chapter_chunks(checkpoint_dir, chapter_num, expected_names)
+    return planned, wav_list
+
+
 def plan_chapter_chain(
     chapter: dict[str, Any],
     chapter_num: int,
@@ -341,46 +625,20 @@ def plan_chapter_chain(
     *,
     min_chunk_chars: int = DEFAULT_MIN_CHUNK_CHARS,
     hard_max_chars: int = DEFAULT_HARD_MAX_CHARS,
+    style: str = "",
+    annotation_cues: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[list[tuple[int, str, str]], list[pathlib.Path], int]:
     """Build the chunk chain for one chapter and invalidate stale chunks."""
-    chain: list[tuple[int, str, str]] = []
-    wav_list: list[pathlib.Path] = []
-    expected_names: set[str] = set()
-    next_idx = start_index
-    chunk_index = 0
-    chapter_chunks: list[str] = []
-    for i, seg in enumerate(chapter.get("segments", [])):
-        seg_id = seg.get("id", f"seg-{i:03d}")
-        text = seg.get("text", "").strip()
-        if not text:
-            continue
-        tts_text = apply_pronunciation(text, pronunciation, seg_id)
-        chunks = chunk_text(
-            tts_text,
-            chunk_size,
-            min_chunk_chars=0,
-            hard_max_chars=hard_max_chars,
-            avoid_abbreviation_splits=True,
-        )
-        chapter_chunks.extend(chunks)
-    # Merge short fragments across segment boundaries too (e.g. a trailing
-    # one-word segment such as "uncovered." attaches to the previous chunk).
-    chapter_chunks = merge_short_fragments(
-        chapter_chunks,
-        max_chars=chunk_size,
-        min_chunk_chars=min_chunk_chars,
-        hard_max_chars=hard_max_chars,
+    planned, wav_list = plan_chapter_packing(
+        chapter, chapter_num, pronunciation, settings, chunk_size, checkpoint_dir,
+        min_chunk_chars=min_chunk_chars, hard_max_chars=hard_max_chars,
+        style=style, annotation_cues=annotation_cues,
     )
-    for chunk in chapter_chunks:
-        cp_path = chunk_checkpoint_path(
-            checkpoint_dir, chapter_num, chunk_index, chunk, settings
-        )
-        chain.append((next_idx, chunk, str(cp_path)))
-        wav_list.append(cp_path)
-        expected_names.add(cp_path.name)
+    chain: list[tuple[int, str, str]] = []
+    next_idx = start_index
+    for planned_chunk, cp_path in zip(planned, wav_list):
+        chain.append((next_idx, planned_chunk.text, str(cp_path)))
         next_idx += 1
-        chunk_index += 1
-    cleanup_stale_chapter_chunks(checkpoint_dir, chapter_num, expected_names)
     return chain, wav_list, next_idx
 
 
@@ -540,13 +798,6 @@ def main() -> int:
             annotation_cues.update(cues_map)
             merge_annotation_stats(annotation_stats, stats)
         log.info("Annotation pass complete: %s", annotation_stats)
-    write_annotated_script(
-        OUTPUT_DIR / "annotated-script.json",
-        contract.engine,
-        annotation_cues,
-        pronunciation,
-    )
-
     client = SpeechClient(settings)
 
     temp_dir = tempfile.mkdtemp(prefix="recipe-")
@@ -565,6 +816,7 @@ def main() -> int:
 
     chapter_temp: dict[int, pathlib.Path] = {}
     chains: dict[int, list[tuple]] = {}
+    annotated_chunk_records: list[dict[str, Any]] = []
 
     for chapter in script["chapters"]:
         ch_num = chapter.get("chapter", len(chapter_info) + 1)
@@ -590,14 +842,39 @@ def main() -> int:
             "chapter": ch_num, "title": ch_title, "word_count": word_count,
             "temp_dir": ch_temp_dir,
         })
-        chain, wav_list, next_idx = plan_chapter_chain(
-            chapter, ch_num, next_idx, pronunciation, settings,
+        planned, wav_list = plan_chapter_packing(
+            chapter, ch_num, pronunciation, settings,
             chunk_size, CHECKPOINT_DIR,
             min_chunk_chars=min_chunk_chars, hard_max_chars=hard_max_chars,
+            style=style, annotation_cues=annotation_cues,
+        )
+        chain: list[tuple] = []
+        for chunk_index, (planned_chunk, cp_path) in enumerate(zip(planned, wav_list)):
+            chain.append((next_idx, planned_chunk.text, str(cp_path)))
+            annotated_chunk_records.append({
+                "chapter": ch_num,
+                "index": chunk_index,
+                "segment_ids": list(planned_chunk.segment_ids),
+                "style": planned_chunk.style,
+                "direction": planned_chunk.direction,
+                "checkpoint": cp_path.name,
+            })
+            next_idx += 1
+        log.info(
+            "Chapter %d: %d segments -> %d packed TTS call(s)",
+            ch_num, len(segments), len(planned),
         )
         chapter_wav_lists[ch_num] = wav_list
         if chain:
             chains[ch_num] = chain
+
+    write_annotated_script(
+        OUTPUT_DIR / "annotated-script.json",
+        contract.engine,
+        annotation_cues,
+        pronunciation,
+        chunks=annotated_chunk_records,
+    )
 
     # Credits synthesize through the same path — standalone single-chunk chains.
     credits_dir = pathlib.Path(temp_dir) / "credits"

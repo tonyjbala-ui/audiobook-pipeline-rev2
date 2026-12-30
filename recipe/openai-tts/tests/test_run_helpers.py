@@ -171,7 +171,9 @@ def test_stale_chunk_checkpoint_is_invalidated_when_text_changes(tmp_path, caplo
     cp_dir = tmp_path / "checkpoint"
     cp_dir.mkdir()
     settings = _settings()
-    chapter = _chapter("Alpha text.", "Beta text.")
+    alpha = "Alpha text. " * 5
+    beta = "Beta text. " * 5
+    chapter = _chapter(alpha.strip(), beta.strip())
     chain, wav_list, _ = recipe_run.plan_chapter_chain(
         chapter, 1, 0, {}, settings, 100, cp_dir,
         min_chunk_chars=0, hard_max_chars=100,
@@ -180,12 +182,13 @@ def test_stale_chunk_checkpoint_is_invalidated_when_text_changes(tmp_path, caplo
     calls, fake = _recording_synthesizer()
     monkeypatch.setattr(recipe_run, "synthesize_chunk", fake)
     recipe_run.synthesize_chapter(_FakeClient(), chain)
-    assert calls == ["Alpha text.", "Beta text."]
+    assert calls == [alpha.strip(), beta.strip()]
     old_beta = wav_list[1]
 
     # Only the second segment changes: its hash changes and the old chunk is
     # removed loudly; the unchanged first chunk is reused without a new call.
-    changed = _chapter("Alpha text.", "Beta changed.")
+    changed_beta = ("Beta changed. " * 5).strip()
+    changed = _chapter(alpha.strip(), changed_beta)
     with caplog.at_level("WARNING", logger="recipe.openai-tts"):
         chain2, wav_list2, _ = recipe_run.plan_chapter_chain(
             changed, 1, 0, {}, settings, 100, cp_dir,
@@ -198,7 +201,7 @@ def test_stale_chunk_checkpoint_is_invalidated_when_text_changes(tmp_path, caplo
     calls2, fake2 = _recording_synthesizer()
     monkeypatch.setattr(recipe_run, "synthesize_chunk", fake2)
     recipe_run.synthesize_chapter(_FakeClient(), chain2)
-    assert calls2 == ["Beta changed."]
+    assert calls2 == [changed_beta]
     assert wav_list2[1].is_file()
 
 
@@ -211,10 +214,11 @@ def test_stale_chunk_checkpoint_is_invalidated_when_voice_changes(tmp_path, monk
         chapter, 1, 0, {}, old_settings, 100, cp_dir,
         min_chunk_chars=0, hard_max_chars=100,
     )
+    assert len(chain) == 1  # consecutive same-style segments pack into one call
     calls, fake = _recording_synthesizer()
     monkeypatch.setattr(recipe_run, "synthesize_chunk", fake)
     recipe_run.synthesize_chapter(_FakeClient(), chain)
-    assert calls == ["Alpha text.", "Beta text."]
+    assert calls == ["Alpha text. Beta text."]
 
     new_chain, new_wavs, _ = recipe_run.plan_chapter_chain(
         chapter, 1, 0, {}, _settings(voice="nova"), 100, cp_dir,
@@ -225,7 +229,7 @@ def test_stale_chunk_checkpoint_is_invalidated_when_voice_changes(tmp_path, monk
     calls2, fake2 = _recording_synthesizer()
     monkeypatch.setattr(recipe_run, "synthesize_chunk", fake2)
     recipe_run.synthesize_chapter(_FakeClient(), new_chain)
-    assert calls2 == ["Alpha text.", "Beta text."]
+    assert calls2 == ["Alpha text. Beta text."]
     assert all(p.is_file() for p in new_wavs)
 
 
