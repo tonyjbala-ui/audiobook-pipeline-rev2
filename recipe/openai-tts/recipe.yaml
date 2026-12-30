@@ -63,6 +63,25 @@ qc:
   wpm_band:               # Duration-vs-word-count QC gate (#366); inclusive bounds; invalid config fails loud
     min_wpm: 90
     max_wpm: 220
+  # Shared per-chunk leveling (#376): active-speech RMS -> target with clamp
+  # and peak ceiling; near-silent/too-quiet chunks are flagged dropout.
+  chunk_leveling:
+    target_rms_db: -20.0
+    max_boost_db: 18.0
+    max_attenuation_db: 24.0
+    peak_ceiling_db: -1.0
+    silence_threshold_db: -40.0
+    window_ms: 20
+    dropout_margin_db: 12.0
+  # Shared seam QA (#376): post-leveling jump / silence gap at each join;
+  # mode=flag records flags in qc-report.json and lets the job complete;
+  # mode=fail fails after writing the report. Identical defaults in all recipes.
+  seam_gate:
+    mode: "flag"
+    max_jump_db: 6.0
+    max_silence_gap_ms: 1000.0
+    seam_window_ms: 100
+    retry_attempts: 1
 
 image:
   name: "audiobook-recipe-openai-tts"

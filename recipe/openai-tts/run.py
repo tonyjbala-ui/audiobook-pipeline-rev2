@@ -71,6 +71,14 @@ from common.qc import (
     evaluate_duration_gate,
     load_wpm_band,
 )
+from common.chunk_qc import (
+    ChunkQcConfigError,
+    build_chunk_qc_report,
+    load_chunk_qc_config,
+    prepare_chapter_chunks,
+    seam_gate_failure_message,
+    seam_gate_should_fail,
+)
 from common.text import chunk_text, filter_narrated_chapters
 from common.lexicon import (
     LexiconError,
@@ -725,6 +733,23 @@ def main() -> int:
     except WpmBandError as exc:
         log.error("Invalid QC WPM band configuration: %s", exc)
         return 1
+    try:
+        chunk_qc_config = load_chunk_qc_config(MANIFEST)
+    except ChunkQcConfigError as exc:
+        log.error("Invalid chunk leveling/seam QC configuration: %s", exc)
+        return 1
+    log.info(
+        "Chunk QC: leveling target=%s dB clamp=+%s/-%s peak=%s dB; "
+        "seam gate mode=%s jump>=%s dB gap>%s ms retry_attempts=%d",
+        chunk_qc_config.leveling.target_rms_db,
+        chunk_qc_config.leveling.max_boost_db,
+        chunk_qc_config.leveling.max_attenuation_db,
+        chunk_qc_config.leveling.peak_ceiling_db,
+        chunk_qc_config.seam_gate.mode,
+        chunk_qc_config.seam_gate.max_jump_db,
+        chunk_qc_config.seam_gate.max_silence_gap_ms,
+        chunk_qc_config.seam_gate.retry_attempts,
+    )
 
     settings = TTSSettings.from_env(recipe_tts=T)
     missing = settings.missing()
@@ -889,6 +914,7 @@ def main() -> int:
     mastered_dir.mkdir(parents=True, exist_ok=True)
     rt_af = MASTERING.room_tone_af()
     mastering_af = MASTERING.filter()
+    chunk_qc_chapters: list[dict[str, Any]] = []
 
     # Synthesize, join, master, and roll up one chapter at a time: chapter 1
     # becomes a mastered chapter checkpoint with its per-chunk state removed
@@ -912,6 +938,27 @@ def main() -> int:
         if not wav_list:
             continue
         ch_wav = ch["temp_dir"] / f"chapter-{ch_num:03d}.wav"
+        # #376: level chunks before joining; stateless API calls are safe to
+        # re-synthesize for a flagged level-jump/dropout chunk (bounded by
+        # qc.seam_gate.retry_attempts), atomically updating the chunk
+        # checkpoint when a better take is kept.
+        def synthesize_take(index: int, dest: pathlib.Path, _chain=chain) -> None:
+            try:
+                synthesize_chunk(client, _chain[index][1], dest)
+            except Exception as exc:  # noqa: BLE001 - surfaced by retry helper
+                raise RuntimeError(
+                    f"TTS retry chunk {_chain[index][0]} failed "
+                    f"(endpoint {client.settings.speech_url()}): {exc}"
+                ) from exc
+
+        wav_list, chapter_qc, _ = prepare_chapter_chunks(
+            wav_list,
+            ch["temp_dir"] / "chunk-qc",
+            ch_num,
+            chunk_qc_config,
+            synthesize_take=synthesize_take if chain else None,
+        )
+        chunk_qc_chapters.append(chapter_qc)
         crossfade_join(wav_list, ch_wav, declared_overlap_ms())
         ch["wav"] = ch_wav
         log.info("Chapter %d complete", ch_num)
@@ -1016,11 +1063,13 @@ def main() -> int:
     log.info("Duration gate: passed=%s band=%s reason=%s",
              duration_gate["passed"], duration_gate["band"], duration_gate["reason"])
 
+    chunk_qc_block = build_chunk_qc_report(chunk_qc_chapters, chunk_qc_config)
     layout["qc_report"].write_text(json.dumps({
         "acx_compliant": acx["acx_compliant"],
         "acx_measurements": acx["measured"],
         "acx_checks": acx["checks"],
         "duration_gate": duration_gate,
+        **chunk_qc_block,
         "failed_segments": 0,
         "total_chapters": len(chapter_info),
         "total_duration_seconds": round(full_duration, 1),
@@ -1048,8 +1097,17 @@ def main() -> int:
 
     shutil.rmtree(temp_dir, ignore_errors=True)
 
+    seam_failure = seam_gate_failure_message(chunk_qc_block["seam_gate"])
+    if seam_failure:
+        if seam_gate_should_fail(chunk_qc_block["seam_gate"]):
+            log.error("SEAM GATE FAILED: %s", seam_failure)
+        else:
+            log.warning("Seam gate flagged (mode=flag): %s", seam_failure)
+
     if not duration_gate["passed"]:
         log.error("DURATION GATE FAILED: %s", duration_gate["reason"])
+        return 1
+    if seam_gate_should_fail(chunk_qc_block["seam_gate"]):
         return 1
 
     log.info("Recipe complete in %.1fs: %s", time.time() - start_time, layout["m4b"])

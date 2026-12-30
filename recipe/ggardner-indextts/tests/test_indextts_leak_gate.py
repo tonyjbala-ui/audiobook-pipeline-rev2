@@ -290,3 +290,31 @@ def test_indextts_duration_gate_blocks_job_when_whole_book_is_truncated(monkeypa
     assert all(chapter["passed"] for chapter in gate["chapters"])
     assert gate["whole_book"]["passed"] is False
     assert gate["whole_book"]["wpm"] == 720.0
+
+
+def test_indextts_chunk_leveling_and_seam_gate_reported_flag_mode(monkeypatch, tmp_path):
+    # #376 wiring: chunks are leveled before seam-pause padding/join and the
+    # seam gate block is written; default flag mode lets the job complete.
+    output_dir, _ = _install(monkeypatch, tmp_path, {})
+    assert run.main() == 0
+    qc = json.loads((output_dir / "qc-report.json").read_text())
+    assert qc["chunk_leveling"]["target_rms_db"] == -20.0
+    assert qc["chunk_leveling"]["chunks_leveled"] == 2
+    assert qc["seam_gate"]["mode"] == "flag"
+    assert qc["seam_gate"]["seam_count"] == 0  # one chunk per chapter
+    assert qc["seam_gate"]["passed"] is True
+
+
+def test_indextts_invalid_chunk_qc_config_fails_loud_before_synthesis(monkeypatch, tmp_path):
+    import copy
+
+    output_dir, calls = _install(monkeypatch, tmp_path, {})
+    manifest = copy.deepcopy(run.MANIFEST)
+    manifest["qc"]["seam_gate"]["mode"] = "warn"
+    monkeypatch.setattr(run, "MANIFEST", manifest)
+
+    exit_code = run.main()
+
+    assert exit_code == 1
+    assert calls == []
+    assert not (output_dir / "qc-report.json").exists()

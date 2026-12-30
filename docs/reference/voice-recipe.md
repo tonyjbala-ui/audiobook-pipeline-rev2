@@ -187,6 +187,20 @@ qc:
   wpm_band:                 # Finished audio duration vs clean script words
     min_wpm: 90             # Default 90; inclusive lower bound
     max_wpm: 220            # Default 220; inclusive upper bound
+  chunk_leveling:           # Pre-join active-speech RMS leveling (#376)
+    target_rms_db: -20.0
+    max_boost_db: 18.0
+    max_attenuation_db: 24.0
+    peak_ceiling_db: -1.0
+    silence_threshold_db: -40.0
+    window_ms: 20
+    dropout_margin_db: 12.0
+  seam_gate:                # Per-join level jump / silence gap QA (#376)
+    mode: "flag"            # "flag" (default) or "fail"
+    max_jump_db: 6.0
+    max_silence_gap_ms: 1000.0
+    seam_window_ms: 100
+    retry_attempts: 1
 
 # Docker image (name/tag served by the coordinator)
 image:
@@ -339,6 +353,18 @@ optional narrator name where `tts.voices` does not map it:
 |-------|------|----------|-------------|
 | `wpm_band.min_wpm` | number | No | Inclusive lower bound for the duration-vs-word-count gate; default `90` |
 | `wpm_band.max_wpm` | number | No | Inclusive upper bound for the duration-vs-word-count gate; default `220` |
+| `chunk_leveling.target_rms_db` | number | No | Active-speech RMS target per chunk before joining; default `-20.0` dBFS |
+| `chunk_leveling.max_boost_db` | number | No | Maximum leveling boost; default `18.0` dB |
+| `chunk_leveling.max_attenuation_db` | number | No | Maximum leveling attenuation; default `24.0` dB |
+| `chunk_leveling.peak_ceiling_db` | number | No | Peak ceiling after leveling (never clips); default `-1.0` dBFS |
+| `chunk_leveling.silence_threshold_db` | number | No | Frame RMS threshold below which audio is silence; default `-40.0` dBFS |
+| `chunk_leveling.window_ms` | int | No | Measurement window for active RMS/silence detection; default `20` ms |
+| `chunk_leveling.dropout_margin_db` | number | No | Flag a chunk as dropout when post-leveling active RMS is this far below target (or near-silent); default `12.0` dB |
+| `seam_gate.mode` | string | No | `flag` (default) records flags and lets the job complete; `fail` fails the job after writing the report |
+| `seam_gate.max_jump_db` | number | No | Flag a seam when post-leveling tail/head level jump is `>=` this value; default `6.0` dB |
+| `seam_gate.max_silence_gap_ms` | number | No | Flag a seam when trailing+leading silence exceeds this value; default `1000.0` ms |
+| `seam_gate.seam_window_ms` | number | No | Active-speech window used to measure tail/head level at a seam; default `100` ms |
+| `seam_gate.retry_attempts` | int | No | Bounded re-synthesis attempts for a flagged level-jump/dropout chunk where retry is safe; default `1` (0 disables) |
 
 The recipe's `qc.wpm_band` configures the deterministic duration gate
 (`common/qc.py`, #366): finished audio duration is compared with the clean
@@ -362,6 +388,47 @@ chapter and whole book (word count, duration, measured WPM, band, pass/fail
 and reason). A failure in either a chapter or the whole book fails the job;
 the worker's output validator additionally refuses to mark complete unless
 `duration_gate.passed` is true.
+
+### Chunk leveling and seam QA (#376)
+
+Stateless TTS calls return chunks at different loudness and with different
+leading/trailing pauses. Before joining, every recipe levels each chunk with
+the shared `common/chunk_qc.py` pipeline (all three recipes declare identical
+pipeline-standard defaults):
+
+- **Active-speech leveling:** measure each chunk's frame RMS over
+  `chunk_leveling.window_ms` windows, excluding frames below
+  `silence_threshold_db` (so a chunk with long pauses is not over-amplified).
+  Gain toward `target_rms_db` within `max_boost_db` / `max_attenuation_db`;
+  `peak_ceiling_db` caps the gain so scaling never clips. A near-silent chunk
+  is left unboosted and flagged as a dropout; a chunk whose post-leveling
+  active RMS remains `dropout_margin_db` or more below target is also flagged.
+  Leveling writes temporary leveled copies and never mutates raw chunk
+  checkpoints, so re-leveling on resume is deterministic and idempotent.
+- **Seam QA:** for every join, measure the post-leveling level jump between
+  the tail of chunk N and the head of chunk N+1 over `seam_window_ms` of
+  active speech (pre-leveling jump is recorded too) and the silence gap
+  (trailing silence of N + leading silence of N+1 at `silence_threshold_db`).
+  A seam is flagged when the jump is `>= max_jump_db` or the gap is
+  `> max_silence_gap_ms`; dropout chunks are flagged separately.
+- **Gate mode:** default `mode: flag` records flags in `qc-report.json`
+  (`chunk_leveling` and `seam_gate` blocks: per-chapter and whole-book seam
+  counts, worst jump, flagged seams, silence-gap count/worst gap, dropout
+  chunks, gain range, gate mode/thresholds, retries attempted/succeeded) and
+  lets the job complete. `mode: fail` writes the same report and then exits
+  nonzero with the seam stats in the error. Invalid config fails loudly
+  before synthesis.
+- **Retry scope:** the stateless `openai-tts` recipe re-synthesizes a chunk
+  flagged for a level jump or dropout up to `retry_attempts` times, keeps the
+  better take (not a dropout, then smaller max adjacent jump), and replaces
+  that chunk's checkpoint atomically so resume stays correct. Silence-gap
+  flags are flag-only. The GPU recipes (`michael-cosyvoice`,
+  `ggardner-indextts`) are flag-only: re-synthesizing a chunk inside the
+  chapter chain would change the rolling-reference prime / chaining reference
+  for every later chunk.
+- **Mastering unchanged:** mastering remains the pipeline-standard shared
+  chain (no per-recipe mastering hook); leveling and seam QA are pre-join
+  chunk processing + QC, not a mastering fork.
 
 ### image
 
@@ -423,6 +490,7 @@ def process_with_recipe(job, recipe):
 2. TTS Generation (GPU)
    - Load annotated script
    - Generate audio per chunk using the TTS engine
+   - Level each chunk's active-speech RMS and run seam QA before joining (#376)
    - Assemble chunks into chapters
    - Chapters run in parallel; chunks within a chapter run serially
 

@@ -52,6 +52,24 @@ fails loudly. Out-of-band, zero, or missing measurements exit nonzero and
 cannot mark a job complete. Chapters with fewer than 25 clean words are exempt
 from the lower bound only; the upper bound and whole-book gate still apply.
 
+## QC chunk leveling and seam gate
+
+Before joining, the recipe levels every chunk with the shared
+`common/chunk_qc.py` pipeline (#376): active-speech RMS (20 ms windows,
+frames below −40 dBFS excluded) is gained toward −20 dBFS within +18 / −24 dB
+clamps and a −1 dBFS peak ceiling, and near-silent or still-too-quiet chunks
+are flagged dropout. Each seam is checked post-leveling for a tail/head jump
+≥ 6 dB and a silence gap > 1000 ms; results land in `qc-report.json` under
+`chunk_leveling` and `seam_gate`. Defaults are declared identically in
+`recipe.yaml qc.chunk_leveling` / `qc.seam_gate`; invalid config fails
+loudly before synthesis. `seam_gate.mode` defaults to `flag` (job completes
+with flags recorded); `mode: fail` writes the report and exits nonzero with
+the seam stats in the error. Retries are **flag-only** in this GPU recipe:
+re-synthesizing a chunk inside the chapter chain would change the
+rolling-reference tone prime (#115) for every later chunk. Leveling writes
+temporary leveled copies and never mutates raw chunk files. Mastering stays
+the pipeline-standard shared chain (no per-recipe mastering hook).
+
 ## Layout
 
 ```

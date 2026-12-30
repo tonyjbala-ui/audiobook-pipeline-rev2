@@ -85,6 +85,14 @@ from common.qc import (
     evaluate_duration_gate,
     load_wpm_band,
 )
+from common.chunk_qc import (
+    ChunkQcConfigError,
+    build_chunk_qc_report,
+    load_chunk_qc_config,
+    prepare_chapter_chunks,
+    seam_gate_failure_message,
+    seam_gate_should_fail,
+)
 from common.text import (
     filter_narrated_chapters,
     first_annotation_mismatch,
@@ -1668,6 +1676,16 @@ def main() -> int:
     except WpmBandError as exc:
         log.error("Invalid QC WPM band configuration: %s", exc)
         return 1
+    try:
+        chunk_qc_config = load_chunk_qc_config(MANIFEST)
+    except ChunkQcConfigError as exc:
+        log.error("Invalid chunk leveling/seam QC configuration: %s", exc)
+        return 1
+    log.info(
+        "Chunk QC: leveling=%s seam_gate=%s (flag-only retries on GPU chain)",
+        chunk_qc_config.leveling.as_dict(),
+        chunk_qc_config.seam_gate.as_dict(),
+    )
 
     # Zero-shot cloning is verbatim-transcript-or-fail (upstream's own
     # requirement; mismatch garbles output) — the transcript ships with
@@ -2015,6 +2033,7 @@ def main() -> int:
 
     # Assemble per-chapter WAVs in task order — deterministic regardless of
     # which worker synthesized which chunk.
+    chunk_qc_chapters: list[dict[str, Any]] = []
     for ch in chapter_info:
         if "mastered" in ch:
             continue
@@ -2024,6 +2043,13 @@ def main() -> int:
             log.warning("Skipping empty chapter %d (%s)", ch["chapter"], ch.get("title", ""))
             continue
         ch_wav = ch_temp_dir / f"chapter-{ch['chapter']:03d}.wav"
+        # #376: level chunks and run seam QA before joining. Flag-only for
+        # retries: re-synthesizing a chunk would change the rolling-reference
+        # tone prime (#115) for every later chunk in the chapter chain.
+        wav_list, chapter_qc, _ = prepare_chapter_chunks(
+            wav_list, ch_temp_dir / "chunk-qc", ch["chapter"], chunk_qc_config
+        )
+        chunk_qc_chapters.append(chapter_qc)
         # Crossfade joins per the docs' tts.overlap_ms — the rendered-audio
         # tone handoff between chunks and segments (voice-recipe.md).
         crossfade_join(wav_list, ch_wav, declared_overlap_ms())
@@ -2207,6 +2233,7 @@ def main() -> int:
     # report printed m4b_ftyp/m4b_stik whether or not the patch landed.
     packaging = m4b_report(layout["m4b"])
 
+    chunk_qc_block = build_chunk_qc_report(chunk_qc_chapters, chunk_qc_config)
     qc_report = {
         "acx_compliant": acx["acx_compliant"],
         # Which file the verdict measured (#183): the shipped M4B bytes,
@@ -2216,6 +2243,7 @@ def main() -> int:
         "acx_measurements": acx["measured"],
         "acx_checks": acx["checks"],
         "duration_gate": duration_gate,
+        **chunk_qc_block,
         "segment_failures": segment_failures,
         "prompt_leak_gate": leak_gate.build_report_block(
             needles=needles,
@@ -2276,8 +2304,16 @@ def main() -> int:
         coverage["chapters_checked"], coverage["chapters_total"],
         coverage["audio_checked_s"], coverage["audio_total_s"],
     )
+    seam_failure = seam_gate_failure_message(chunk_qc_block["seam_gate"])
+    if seam_failure:
+        if seam_gate_should_fail(chunk_qc_block["seam_gate"]):
+            log.error("SEAM GATE FAILED: %s", seam_failure)
+        else:
+            log.warning("Seam gate flagged (mode=flag): %s", seam_failure)
     if not duration_gate["passed"]:
         log.error("DURATION GATE FAILED: %s", duration_gate["reason"])
+        return 1
+    if seam_gate_should_fail(chunk_qc_block["seam_gate"]):
         return 1
     log.info("Recipe complete in %.1fs: %s", time.time() - start_time, layout["m4b"])
     return 0

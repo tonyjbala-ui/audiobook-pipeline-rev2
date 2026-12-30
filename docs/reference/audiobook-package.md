@@ -318,6 +318,62 @@ The `qc-report.json` file contains the detailed quality control results.
       "short_chapter_exempt": false
     }
   },
+  "chunk_leveling": {
+    "target_rms_db": -20.0,
+    "chunks_leveled": 142,
+    "gain_min_db": -6.2,
+    "gain_max_db": 8.4,
+    "max_boost_db": 18.0,
+    "max_attenuation_db": 24.0,
+    "peak_ceiling_db": -1.0,
+    "silence_threshold_db": -40.0,
+    "window_ms": 20.0,
+    "dropout_margin_db": 12.0,
+    "dropout_chunks": [],
+    "chapters": [
+      {
+        "chapter": 1,
+        "chunks_leveled": 12,
+        "gain_min_db": -4.1,
+        "gain_max_db": 3.2,
+        "dropout_chunks": []
+      }
+    ]
+  },
+  "seam_gate": {
+    "mode": "flag",
+    "passed": true,
+    "thresholds": {
+      "max_jump_db": 6.0,
+      "max_silence_gap_ms": 1000.0,
+      "seam_window_ms": 100.0,
+      "silence_threshold_db": -40.0,
+      "window_ms": 20.0
+    },
+    "seam_count": 141,
+    "worst_jump_db": 1.8,
+    "flagged_seam_count": 0,
+    "flagged_seams": [],
+    "silence_gap_count": 0,
+    "worst_silence_gap_ms": 240.0,
+    "dropout_chunks": [],
+    "dropout_count": 0,
+    "retries_attempted": 0,
+    "retries_succeeded": 0,
+    "chapters": [
+      {
+        "chapter": 1,
+        "chunk_count": 12,
+        "seam_count": 11,
+        "worst_jump_db": 1.5,
+        "flagged_seams": [],
+        "silence_gap_count": 0,
+        "worst_silence_gap_ms": 180.0,
+        "dropout_chunks": [],
+        "passed": true
+      }
+    ]
+  },
   "errors": [],
   "warnings": []
 }
@@ -340,6 +396,26 @@ bound still applies and the chapter remains in the whole-book totals. All
 recipes exit nonzero on failure and write this report; the worker also
 refuses to mark a job complete unless `duration_gate.passed` is true.
 
+The `chunk_leveling` and `seam_gate` blocks are the pre-join leveling and
+seam QA results (#376). `chunk_leveling` records the target RMS, chunks
+leveled, gain range applied, clamps/peak ceiling, silence-window parameters,
+and dropout chunks (near-silent or still far below target after clamped
+leveling). `seam_gate` records the gate mode and thresholds applied, whole-book
+and per-chapter seam counts, worst post-leveling level jump, flagged seams
+(chapter, seam/chunk index, jump dB, pre-leveling jump dB, silence gap ms,
+reasons), silence-gap count/worst gap, dropout chunks, and retries
+attempted/succeeded. Defaults are declared identically in every recipe's
+`recipe.yaml qc.chunk_leveling` / `qc.seam_gate`; invalid config fails loudly
+before synthesis. Default `seam_gate.mode: flag` records flags and lets the
+job complete (the flags are evidence, not a whole-book failure); `mode: fail`
+writes the report and exits nonzero with the seam stats in the error. Retries
+for level-jump/dropout chunks are bounded by `retry_attempts` and wired only
+in the stateless `openai-tts` recipe (atomic checkpoint update); GPU recipes
+are flag-only because re-synthesis changes the chapter chain's priming
+reference, and silence-gap flags are never retried. Mastering remains the
+pipeline-standard shared chain — leveling/seam QA is pre-join chunk
+processing + QC, not a per-recipe mastering hook.
+
 ## Validation Rules
 
 An audiobook package is valid if and only if:
@@ -355,5 +431,6 @@ An audiobook package is valid if and only if:
 9. **Credits**: Opening and closing credits present
 10. **Sample**: Retail sample present (1–5 minutes)
 11. **Duration vs script**: Per chapter and whole-book measured WPM from finished audio duration and clean script words is inside the recipe's `qc.wpm_band` (default 90–220 WPM inclusive), with no zero/missing inputs; `qc-report.json duration_gate.passed` must be true
+12. **Chunk leveling and seam QA**: `chunk_leveling` and `seam_gate` are recorded per chapter and whole book in `qc-report.json`; invalid config fails loudly before synthesis; `seam_gate.mode: fail` fails the job with seam stats after writing the report, while default `mode: flag` records flags and completes
 
 If any validation fails, the job is marked `convert_failed` with detailed error messages in the QC report.

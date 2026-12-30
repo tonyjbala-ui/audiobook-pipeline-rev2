@@ -5,13 +5,16 @@ All synthesis is mocked — no network, no ffmpeg, no live endpoint.
 
 from __future__ import annotations
 
+import array
 import copy
 import hashlib
 import importlib.util
 import json
+import math
 import pathlib
 import shutil
 import sys
+import wave
 
 import pytest
 
@@ -588,8 +591,26 @@ def _install_main(monkeypatch, tmp_path, chapters, lexicon_json=None):
 
     def fake_synthesize_chunk(client, text, out_wav):
         calls.append(text)
-        pathlib.Path(out_wav).parent.mkdir(parents=True, exist_ok=True)
-        pathlib.Path(out_wav).write_bytes(b"fake wav")
+        path = pathlib.Path(out_wav)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # Valid audible WAV at the default -20 dBFS leveling target so #376
+        # chunk leveling/seam QA runs without flags or retries.
+        sample_rate = 24000
+        samples = array.array(
+            "h",
+            [
+                int(round(
+                    32768.0 * (10.0 ** (-20.0 / 20.0)) * math.sqrt(2.0)
+                    * math.sin(2 * math.pi * 220.0 * i / sample_rate)
+                ))
+                for i in range(int(0.3 * sample_rate))
+            ],
+        )
+        with wave.open(str(path), "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(sample_rate)
+            wav.writeframes(samples.tobytes())
 
     monkeypatch.setattr(run, "synthesize_chunk", fake_synthesize_chunk)
     monkeypatch.setattr(

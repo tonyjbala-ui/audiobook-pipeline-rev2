@@ -74,6 +74,14 @@ from common.qc import (
     evaluate_duration_gate,
     load_wpm_band,
 )
+from common.chunk_qc import (
+    ChunkQcConfigError,
+    build_chunk_qc_report,
+    load_chunk_qc_config,
+    prepare_chapter_chunks,
+    seam_gate_failure_message,
+    seam_gate_should_fail,
+)
 from common.text import chunk_text, filter_narrated_chapters
 from common import leak_gate
 from common.lexicon import (
@@ -902,6 +910,22 @@ def main() -> int:
     except WpmBandError as exc:
         log.error("Invalid QC WPM band configuration: %s", exc)
         return 1
+    try:
+        chunk_qc_config = load_chunk_qc_config(MANIFEST)
+    except ChunkQcConfigError as exc:
+        log.error("Invalid chunk leveling/seam QC configuration: %s", exc)
+        return 1
+    log.info(
+        "Chunk QC: leveling target=%s dB clamp=+%s/-%s peak=%s dB; "
+        "seam gate mode=%s jump>=%s dB gap>%s ms (flag-only retries on GPU chain)",
+        chunk_qc_config.leveling.target_rms_db,
+        chunk_qc_config.leveling.max_boost_db,
+        chunk_qc_config.leveling.max_attenuation_db,
+        chunk_qc_config.leveling.peak_ceiling_db,
+        chunk_qc_config.seam_gate.mode,
+        chunk_qc_config.seam_gate.max_jump_db,
+        chunk_qc_config.seam_gate.max_silence_gap_ms,
+    )
 
     # GPU or fail (#103): synthesis never runs CPU-only.
     try:
@@ -1172,6 +1196,7 @@ def main() -> int:
             log.warning("%s credits TTS failed (%s), using silence", name, errors[idx])
             make_silence_wav(wav, 2.0, TTS_SAMPLE_RATE)
 
+    chunk_qc_chapters: list[dict[str, Any]] = []
     for ch in chapter_info:
         if "mastered" in ch:
             continue
@@ -1179,7 +1204,20 @@ def main() -> int:
         if not wav_list:
             continue
         ch_wav = ch["temp_dir"] / f"chapter-{ch['chapter']:03d}.wav"
-        joined_list = prepend_seam_pauses(wav_list, ch["temp_dir"], ch["chapter"])
+        # #376: level chunks before seam-pause padding and join; seam QA
+        # measures the actual join inputs (padded). Flag-only for retries:
+        # re-synthesizing a chunk would change the chain/tone-carry reference
+        # (#119/#115) for every later chunk in the chapter chain.
+        joined_list, chapter_qc, _ = prepare_chapter_chunks(
+            wav_list,
+            ch["temp_dir"] / "chunk-qc",
+            ch["chapter"],
+            chunk_qc_config,
+            join_transform=lambda paths, _ch=ch: prepend_seam_pauses(
+                paths, _ch["temp_dir"], _ch["chapter"]
+            ),
+        )
+        chunk_qc_chapters.append(chapter_qc)
         crossfade_join(joined_list, ch_wav, declared_overlap_ms())
         try:
             in_durs = [round(get_audio_duration(p), 2) for p in joined_list]
@@ -1334,12 +1372,14 @@ def main() -> int:
         if errors.get(idx) is not None
     }
 
+    chunk_qc_block = build_chunk_qc_report(chunk_qc_chapters, chunk_qc_config)
     layout["qc_report"].write_text(json.dumps({
         "acx_compliant": acx["acx_compliant"],
         "reference_hash": f"sha256:{__import__('hashlib').sha256(VOICE_PATH.read_bytes()).hexdigest()}",
         "acx_measurements": acx["measured"],
         "acx_checks": acx["checks"],
         "duration_gate": duration_gate,
+        **chunk_qc_block,
         "segment_failures": segment_failures,
         "prompt_leak_gate": leak_gate.build_report_block(
             needles=needles,
@@ -1408,8 +1448,17 @@ def main() -> int:
         coverage["audio_checked_s"], coverage["audio_total_s"],
     )
 
+    seam_failure = seam_gate_failure_message(chunk_qc_block["seam_gate"])
+    if seam_failure:
+        if seam_gate_should_fail(chunk_qc_block["seam_gate"]):
+            log.error("SEAM GATE FAILED: %s", seam_failure)
+        else:
+            log.warning("Seam gate flagged (mode=flag): %s", seam_failure)
+
     if not duration_gate["passed"]:
         log.error("DURATION GATE FAILED: %s", duration_gate["reason"])
+        return 1
+    if seam_gate_should_fail(chunk_qc_block["seam_gate"]):
         return 1
 
     log.info("Recipe complete in %.1fs: %s", time.time() - start_time, layout["m4b"])

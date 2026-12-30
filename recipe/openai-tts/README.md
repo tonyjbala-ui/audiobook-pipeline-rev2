@@ -128,6 +128,27 @@ Everything else stays GPU-or-fail.
   `duration_gate`; an out-of-band, zero, or missing result exits nonzero and
   cannot mark the job complete. Chapters under 25 words are exempt from only
   the lower bound; the upper bound and whole-book gate still apply.
+- Run the shared per-chunk leveling and seam QA (#376, `common/chunk_qc.py`):
+  each chunk's active-speech RMS is gained toward `qc.chunk_leveling`
+  `target_rms_db` (default −20 dBFS) within `max_boost_db` / `max_attenuation_db`
+  clamps and a `peak_ceiling_db` (default −1 dBFS) so scaling never clips;
+  near-silent or post-leveling-far-below-target chunks are flagged dropout.
+  After leveling, every join is checked for a level jump ≥ `seam_gate.max_jump_db`
+  (default 6 dB) and a silence gap > `seam_gate.max_silence_gap_ms` (default
+  1000 ms). Leveling runs on temporary leveled copies, so raw per-chunk
+  checkpoints are untouched and re-leveling on resume is idempotent.
+  `seam_gate.mode` defaults to `flag` (flags recorded in `qc-report.json` under
+  `chunk_leveling` / `seam_gate`; the job completes); `mode: fail` writes the
+  report and exits nonzero with the seam stats in the error. Invalid config
+  fails before synthesis.
+- Because this recipe is stateless, it wires the shared bounded retry
+  (`qc.seam_gate.retry_attempts`, default 1): a chunk flagged for a level jump
+  or dropout is re-synthesized, the better take is kept, and that chunk's
+  checkpoint is updated atomically so resume stays correct. Silence-gap flags
+  are flag-only. The GPU recipes remain flag-only because re-synthesis would
+  change the chapter chain's priming reference.
+- Mastering stays the pipeline-standard shared chain — no per-recipe mastering
+  hook; leveling/seam QA is pre-join chunk processing + QC.
 
 ## Build and test
 

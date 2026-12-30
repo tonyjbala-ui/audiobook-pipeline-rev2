@@ -9,9 +9,12 @@ from __future__ import annotations
 import copy
 import importlib.util
 import json
+import math
 import pathlib
 import shutil
+import struct
 import sys
+import wave
 
 RECIPE_DIR = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(RECIPE_DIR.parent))  # recipe/common
@@ -56,8 +59,20 @@ def _install(monkeypatch, tmp_path, chapters, durations):
 
     def fake_synthesize_chunk(client, text, out_wav):
         calls.append(text)
-        pathlib.Path(out_wav).parent.mkdir(parents=True, exist_ok=True)
-        pathlib.Path(out_wav).write_bytes(b"fake wav")
+        path = pathlib.Path(out_wav)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        sr = 24000
+        n = int(0.25 * sr)
+        with wave.open(str(path), "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(sr)
+            frames = bytearray()
+            for i in range(n):
+                frames += struct.pack(
+                    "<h", int(12000 * math.sin(2 * math.pi * 220.0 * i / sr))
+                )
+            wav.writeframes(bytes(frames))
 
     monkeypatch.setattr(run, "synthesize_chunk", fake_synthesize_chunk)
     monkeypatch.setattr(

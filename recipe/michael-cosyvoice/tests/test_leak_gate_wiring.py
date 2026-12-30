@@ -479,3 +479,32 @@ def test_invalid_wpm_band_config_fails_loud_before_synthesis(monkeypatch, tmp_pa
     assert exit_code == 1
     assert calls == []
     assert not (output_dir / "qc-report.json").exists()
+
+
+def test_chunk_leveling_and_seam_gate_reported_flag_mode(monkeypatch, tmp_path):
+    # #376 wiring: every synthesized chunk is leveled before the join and
+    # the seam gate block is written to qc-report.json; default flag mode
+    # lets the job complete.
+    output_dir, _ = _install(monkeypatch, tmp_path, {})
+    assert run.main() == 0
+    qc = _qc(output_dir)
+    assert qc["chunk_leveling"]["target_rms_db"] == -20.0
+    assert qc["chunk_leveling"]["chunks_leveled"] == 3
+    assert qc["seam_gate"]["mode"] == "flag"
+    assert qc["seam_gate"]["seam_count"] == 0  # one chunk per chapter
+    assert qc["seam_gate"]["passed"] is True
+
+
+def test_invalid_chunk_qc_config_fails_loud_before_synthesis(monkeypatch, tmp_path):
+    import copy
+
+    output_dir, calls = _install(monkeypatch, tmp_path, {})
+    manifest = copy.deepcopy(run.MANIFEST)
+    manifest["qc"]["chunk_leveling"]["target_rms_db"] = 0
+    monkeypatch.setattr(run, "MANIFEST", manifest)
+
+    exit_code = run.main()
+
+    assert exit_code == 1
+    assert calls == []
+    assert not (output_dir / "qc-report.json").exists()

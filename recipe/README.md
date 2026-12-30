@@ -235,6 +235,11 @@ definition:
    uptake (`engine/capabilities.yaml`). Parsing structure adapted with credit
    from tonyjbala-ui's fork prototype commit `27125e7`; the prototype's
    text-substitution mechanism is not used.
+7. `common/chunk_qc.py` — per-chunk active-speech RMS leveling and seam QA
+   (#376): levels each chunk toward a declared target (clamped + peak-capped),
+   measures post-leveling level jumps and silence gaps at every join, flags
+   dropout chunks, defines the bounded retry decision/callback, and aggregates
+   the `chunk_leveling` / `seam_gate` blocks of `qc-report.json`.
 
 On the scope boundary: `annotation.py`, `annotate_exec.py`, and `text.py`
 serve the narration side; `audio.py` and `pkg.py` carry the
@@ -312,6 +317,7 @@ recipe's job ends at narration that does.
 | **room tone** | Deliberate silence framing every chapter — 1–5 s at the head and tail, per the ACX file spec | shared `room_tone_ms.head/tail` |
 | **QC** | Measured verification after mastering: loudness, peak, noise floor; chapters that fail are rejected | `recipe/common/audio.py acx_verdict`; `qc-report.json` |
 | **duration / WPM gate** | Finished audio duration vs clean script word count, per chapter and whole book; outside the recipe's plausible WPM band the job fails and cannot mark complete. Default band is 90–220 WPM inclusive; per-recipe override in `recipe.yaml qc.wpm_band`; clean script words only (annotations and pronunciation respellings never change the count) | `recipe/common/qc.py`; `recipe.yaml qc.wpm_band`; `qc-report.json duration_gate` |
+| **chunk leveling / seam QA** | Pre-join active-speech RMS leveling with boost/attenuation clamps and a peak ceiling; per-seam level-jump (default 6 dB) and silence-gap (default 1000 ms) flags; dropout chunk flags. `mode: flag` (default) completes with flags in `qc-report.json`; `mode: fail` fails after writing the report. OpenAI recipe bounds re-synthesis retries for level-jump/dropout chunks; GPU recipes are flag-only (chain priming determinism) | `recipe/common/chunk_qc.py`; `recipe.yaml qc.chunk_leveling` / `qc.seam_gate`; `qc-report.json chunk_leveling` / `seam_gate` |
 
 The ACX numbers the pipeline enforces on every recipe's output:
 
@@ -363,6 +369,56 @@ and a whole-book failure fails the job even when every chapter passes. All
 three recipes write the report and exit nonzero; the worker's output
 validator also refuses to mark a job complete unless `duration_gate.passed`
 is true.
+
+### Per-chunk leveling and seam QA (#376)
+
+Every recipe runs the shared pre-join leveling + seam QA in
+`common/chunk_qc.py` (declared in `recipe.yaml` with identical defaults across
+all three recipes). Each chunk's active-speech RMS is measured over 20 ms
+windows, excluding frames below −40 dBFS so long pauses are not
+over-amplified, and gained toward −20 dBFS within +18 / −24 dB clamps and a
+−1 dBFS peak ceiling (never clips). After leveling, every seam is measured
+for the tail/head level jump (100 ms active window; flagged at ≥6 dB) and the
+silence gap (trailing + leading silence; flagged above 1000 ms). Near-silent
+chunks and chunks still ≥12 dB below target after clamped leveling are
+flagged dropout. Leveling writes temporary leveled copies; raw chunk
+checkpoints are never re-leveled in place, so resume is deterministic and
+idempotent.
+
+```yaml
+qc:
+  chunk_leveling:
+    target_rms_db: -20.0
+    max_boost_db: 18.0
+    max_attenuation_db: 24.0
+    peak_ceiling_db: -1.0
+    silence_threshold_db: -40.0
+    window_ms: 20
+    dropout_margin_db: 12.0
+  seam_gate:
+    mode: "flag"
+    max_jump_db: 6.0
+    max_silence_gap_ms: 1000.0
+    seam_window_ms: 100
+    retry_attempts: 1
+```
+
+Invalid config (unknown key, non-number, out-of-range, bad mode/retry count)
+fails the job loudly before synthesis. `mode: flag` is the default: the job
+completes and flags land in `qc-report.json` under `chunk_leveling` and
+`seam_gate` (per chapter and whole-book seam count, worst jump, flagged seams,
+silence-gap count/worst gap, dropout chunks, gain range, thresholds/mode,
+retries attempted/succeeded). `mode: fail` writes the same report and then
+exits nonzero with the seam stats in the error.
+
+Retries are bounded by `seam_gate.retry_attempts` (default 1). The stateless
+`openai-tts` recipe re-synthesizes a chunk flagged for a level jump or dropout,
+keeps the better take, and replaces its checkpoint atomically so resume stays
+correct. Silence-gap flags are never retried. The GPU recipes
+(`michael-cosyvoice`, `ggardner-indextts`) are flag-only because re-synthesizing
+a chunk inside a chapter chain changes the rolling-reference prime / chaining
+reference for every later chunk. Mastering is unchanged: it remains the
+pipeline-standard shared chain with no per-recipe mastering hook.
 
 ### Retail packaging (the pipeline's output spec)
 
